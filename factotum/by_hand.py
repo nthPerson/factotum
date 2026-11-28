@@ -152,6 +152,9 @@ def add(conn, cfg: dict, *, text: str | None = None, fields: dict | None = None,
     if len(name) > 200:
         raise ValueError("a name is at most 200 characters")
     ch: dict = {"op": "create", "fields": create}
+    plan_day = pv["plan"] if text is not None else None
+    if plan_day:                      # an add with a plan: the create names itself, the plan op follows it, one batch
+        create["ref"] = "new"
     if rems:
         ch["reminders"] = rems
     with _ADD_LOCK, (lock or contextlib.nullcontext()):        # `lock`: the API's commit_lock, taken after _ADD_LOCK
@@ -160,7 +163,8 @@ def add(conn, cfg: dict, *, text: str | None = None, fields: dict | None = None,
             if old:
                 return {"task_id": old[0], "batch_id": None, "already": True, "name": old[1], "parts": [], "refused": [], "skipped": []}
             ch["source_key"] = f"add:{key}"
-        res = batches.apply(conn, [ch], "ui", today, cause=cause)
+        ops = [ch] + ([{"op": "plan", "task_id": "new", "fields": {"day": plan_day}}] if plan_day else [])
+        res = batches.apply(conn, ops, "ui", today, cause=cause)
     if not res.get("created"):
         raise ValueError((res["skipped"][0]["why"] if res.get("skipped") else "the task was not made"))
     return {"task_id": res["created"][0], "batch_id": res["batch_id"], "already": False, "name": name, "parts": parts, "refused": refused, "skipped": res["skipped"]}

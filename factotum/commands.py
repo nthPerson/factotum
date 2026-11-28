@@ -9,6 +9,7 @@
     top 23                -> pin to Top
     drop 12 duplicate of 14 -> not a command (words left over)
     longterm 38           -> mark long-term
+    plan 212 fri          -> planned for Friday (plan 212 none clears it)
 
 parse(text, today) -> list of change dicts, or None when the text is not a command.
 Change dict: {"task_id": int, "op": str, "fields": {...}}
@@ -25,6 +26,7 @@ import re
 from collections.abc import Callable
 from datetime import date, timedelta
 
+from . import plans
 from .dates import resolve_when
 
 VERBS = {
@@ -35,6 +37,7 @@ VERBS = {
     "top": "top", "pin": "top", "unpin": "unpin",
     "longterm": "longterm", "long-term": "longterm", "lt": "longterm",
     "start": "start", "reopen": "reopen",
+    "plan": "plan",
 }
 
 # Verbs that take no date: any word left after the task numbers makes the text not a command.
@@ -79,6 +82,19 @@ def parse(text: str, today: date) -> list[dict] | None:
             if until is None:
                 return None
             changes.append({"task_id": tid, "op": "set", "fields": {"snoozed_until": until.isoformat()}})
+        elif op == "plan":
+            if when_text is None:
+                return None
+            if when_text.strip().lower() == "none":
+                changes.append({"task_id": tid, "op": "plan", "fields": {"day": None}})
+                continue
+            try:
+                d = resolve_when(when_text, today)
+            except ValueError:
+                return None
+            if d is None:
+                return None
+            changes.append({"task_id": tid, "op": "plan", "fields": {"day": d.isoformat()}})
         elif op == "push":
             if when_text:
                 d = resolve_when(when_text, today)
@@ -125,7 +141,8 @@ _LINK_N = re.compile(r"(?:task-)?(\d{1,12})", re.I)      # 12 digits: a long num
 _LINK_WORDS = {"after": "waits_on", "under": "part_of"}
 _KEPT = "; kept in the name"
 _SECOND = {"part_of": "a second under", "waits_on": "a second after", "due": "a second due date",
-           "hard": "a second !", "project": "a second project", "effort": "a second effort"}
+           "hard": "a second !", "project": "a second project", "effort": "a second effort",
+           "plan": "a second plan"}
 
 
 def link_refusal(kind: str, n: int, task: dict | None, under: int | None = None) -> str | None:
@@ -180,6 +197,20 @@ def _date_at(toks: list[str], j: int) -> dict | None:
     return {"kind": "due", "start": start, "end": j, "when": when, "bang": bang}
 
 
+def _plan_at(toks: list[str], i: int) -> dict | None:
+    """The plan candidate that starts at token i ("@thu", "@2026-12-01", "@next fri", "@dec 10"), or None: any other word after
+    an "@" is not a plan and stays in the name."""
+    first = toks[i][1:].lower()
+    nxt = toks[i + 1].lower() if i + 1 < len(toks) else ""
+    if first in _DAY_WORDS or _ISO_DAY.fullmatch(first):
+        return {"kind": "plan", "start": i, "end": i, "when": first}
+    if first == "next" and (nxt in _WEEKDAY_WORDS or nxt == "week"):
+        return {"kind": "plan", "start": i, "end": i + 1, "when": f"next {nxt}"}
+    if first in _MONTH_WORDS and re.fullmatch(r"\d{1,2}", nxt):
+        return {"kind": "plan", "start": i, "end": i + 1, "when": f"{first} {nxt}"}
+    return None
+
+
 def parse_add(text: str, today: date, projects: list[str], efforts: list[str], *, verb: bool = True,
               task: Callable[[int], dict | None] | None = None) -> dict | None:
     """Read an add line. None when `verb` is True and the line does not start with add / new / + (that verb is stripped). With
@@ -204,7 +235,12 @@ def parse_add(text: str, today: date, projects: list[str], efforts: list[str], *
             anywhere[i] = {"kind": "effort", "start": i, "end": i}
         elif tok == "!":
             anywhere[i] = {"kind": "hard", "start": i, "end": i}
-    cands = list(anywhere.values())
+        elif tok.startswith("@") and len(tok) > 1:
+            c = _plan_at(toks, i)
+            if c:
+                for k in range(c["start"], c["end"] + 1):
+                    anywhere[k] = c
+    cands = list({id(c): c for c in anywhere.values()}.values())
 
     # the trailing run: after N / under N, a date phrase, or a token already read above
     j = len(toks) - 1
@@ -213,6 +249,9 @@ def parse_add(text: str, today: date, projects: list[str], efforts: list[str], *
         if j >= 1 and n and toks[j - 1].lower() in _LINK_WORDS:
             cands.append({"kind": _LINK_WORDS[toks[j - 1].lower()], "start": j - 1, "end": j, "n": int(n.group(1))})
             j -= 2
+            continue
+        if j in anywhere and anywhere[j]["kind"] == "plan":      # the day word of an "@day" is its own, never a due date
+            j = anywhere[j]["start"] - 1
             continue
         d = _date_at(toks, j)
         if d:
@@ -283,6 +322,25 @@ def parse_add(text: str, today: date, projects: list[str], efforts: list[str], *
         accept(c, {"kind": "due", "words": said, "value": d.isoformat(),
                    "label": f"{d:%a %b} {d.day}", "legend": "is the due date"})
 
+    plan = None
+    for k, c in enumerate(of_kind("plan")):
+        if k:
+            refuse(c, _SECOND["plan"])
+            continue
+        try:
+            d = resolve_when(c["when"], today)
+        except ValueError:
+            d = None
+        if d is None:
+            refuse(c, f"{words(c)} is not a date")
+            continue
+        bad = plans.problem(d.isoformat(), today)
+        if bad:
+            refuse(c, bad[0].lower() + bad[1:].rstrip("."))
+            continue
+        plan = d.isoformat()
+        accept(c, {"kind": "plan", "words": words(c), "value": plan, "label": f"▸ {d:%a %b} {d.day}", "legend": "is the planned day"})
+
     # "fri!" is a date and a "!": that "!" goes with its date and comes first; a lone "!" needs a due date
     bangs = of_kind("hard")
     if due and due["bang"]:
@@ -327,4 +385,4 @@ def parse_add(text: str, today: date, projects: list[str], efforts: list[str], *
     if not name:
         out_refused.append({"words": "", "why": "a task needs a name"})
     return {"name": name, "fields": {"name": name, **fields}, "after": links["waits_on"], "under": links["part_of"],
-            "parts": [p for _, _, p in sorted(parts, key=lambda p: (p[0], p[1]))], "refused": out_refused}
+            "plan": plan, "parts": [p for _, _, p in sorted(parts, key=lambda p: (p[0], p[1]))], "refused": out_refused}

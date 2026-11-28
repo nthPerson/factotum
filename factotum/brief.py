@@ -1,7 +1,7 @@
 """The morning brief (SPEC.md §7): one email a day, built in Python from the store. Phase 4 adds
 the planner run that writes the verdict and `why_now`; until then the brief is the plain list.
 
-Sections: Top · Overdue hard deadlines · Due today · Due tomorrow · Reminders today · Hard
+Sections: Top · Planned today (the plans for today, and one line counting those planned earlier) · Overdue hard deadlines · Due today · Due tomorrow · Reminders today · Hard
 deadlines this week · Calendar (today and tomorrow, when the calendar is on) · Closed since
 yesterday (with who closed it) · Free since yesterday (open tasks whose last waited-on task closed) ·
 Waiting on · how many items Review holds. A row that waits on an open task says so.
@@ -19,7 +19,7 @@ from datetime import date, datetime, timedelta
 from email.message import EmailMessage
 from html import escape
 
-from . import config as C, definitions, lifecycle, relations, spoken
+from . import config as C, definitions, lifecycle, plans, relations, spoken
 from .dates import parse_date
 from .db import rows
 
@@ -57,6 +57,15 @@ def later_line(n: int, listed: bool = True) -> str:
     return one if n == 1 else many.format(n=spoken._cap(spoken.count_words(n)))
 
 
+PLAN_WORDS = {"title": "Planned today", "earlier": "{n} planned earlier and still open.",
+              "earlier_1": "One planned earlier and still open."}
+
+
+def earlier_line(n: int) -> str:
+    """The one line about plans whose day has passed (the planned day, C6): counted, never listed, never called late."""
+    return PLAN_WORDS["earlier_1"] if n == 1 else PLAN_WORDS["earlier"].format(n=spoken._cap(spoken.count_words(n)))
+
+
 def public_stale_line(conn: sqlite3.Connection, cfg: dict, today: date) -> str | None:
     """Beside `later_line`: the public page's stale line (stats_publish.brief_line), or None; a failure never stops the
     brief (one stderr line, the error's type only)."""
@@ -81,7 +90,7 @@ def _fmt_due(t: dict, today: date, cfg: dict | None = None) -> str:
 
 
 def build(conn: sqlite3.Connection, cfg: dict, today: date, events: list[dict] | None = None, calendar_note: str | None = None, planner: dict | None = None) -> dict:
-    open_tasks = relations.scored(conn, rows(conn, "SELECT * FROM tasks WHERE status = 'open'"), today, cfg)
+    open_tasks = relations.scored(conn, plans.open_rows(conn), today, cfg)
     days = lambda t: definitions.days_to(t, today, cfg)  # noqa: E731  (the owner's day of the due, S6)
     by_score = lambda ts: sorted(ts, key=lambda t: (-(t["score"] or 0), t["id"]))  # noqa: E731
     top = sorted((t for t in open_tasks if definitions.top_rank(t) is not None), key=definitions.top_rank)
@@ -91,6 +100,8 @@ def build(conn: sqlite3.Connection, cfg: dict, today: date, events: list[dict] |
     overdue, overdue_later = group("overdue", False), group("overdue", True)
     due_today, today_later = group("today", False), group("today", True)
     due_tomorrow, tomorrow_later = group("tomorrow", False), group("tomorrow", True)
+    planned_today = by_score(t for t in open_tasks if not later(t) and plans.group_of(t, cls(t), today) == "planned_today")
+    n_earlier = sum(1 for t in open_tasks if not later(t) and plans.group_of(t, cls(t), today) == "planned_earlier")
     week = sorted((t for t in open_tasks if t.get("hard") and days(t) is not None and 1 < days(t) <= 7), key=lambda t: definitions.due_sort(t, cfg))
     waiting = [t for t in open_tasks if t.get("legacy_status") == "Waiting" or t.get("waiting_on")]
     rem = rows(conn, "SELECT r.fire_at, r.label, t.id, t.name FROM reminders r JOIN tasks t ON t.id = r.task_id "
@@ -141,6 +152,7 @@ def build(conn: sqlite3.Connection, cfg: dict, today: date, events: list[dict] |
             note = f"The planner did not run: {planner.get('error') or 'unknown error'}"
             T.append(note); H.append(f'<p style="margin:10px 0;color:#a33;font-size:12px">{escape(note)}</p>')
     section("Top", [row(t) for t in top], "Nothing pinned. Pin up to 7 from the Today tab.")
+    section(PLAN_WORDS["title"], [row(t) for t in planned_today] + ([(earlier_line(n_earlier), "")] if n_earlier else []))
     section("Overdue · hard deadlines", [row(t) for t in overdue], left_out=len(overdue_later))
     section("Due today", [row(t) for t in due_today], "Nothing due today.", left_out=len(today_later))
     section("Due tomorrow", [row(t) for t in due_tomorrow], left_out=len(tomorrow_later))
