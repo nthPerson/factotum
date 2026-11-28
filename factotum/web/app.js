@@ -127,7 +127,7 @@
   const ALOUD_CARD = { title: 'Waiting', today: 'From the assistant · {n}', create: 'Create', edit: 'Edit', discard: 'Discard', undo: 'Undo', justRead: 'just read', made: 'Created Task-{id}', discarded: 'Discarded', back: 'Back', stale: 'That card changed: look again.', gone: 'This card is not waiting any more.', loading: 'Loading the card…', name: 'Name', due: 'Due', project: 'Project', noProject: 'No project', page: 'A card from the assistant', backWait: 'Back to waiting' };
   // Stage 4 (Task 5): every word the page adds for web lookups and findings (the stack's Waiting block, Today, a card's page,
   // the opened task), Settings → Sources, Log → What left and Usage's line; and whose word let a row of What left go.
-  const LOOKUP_WORD = { looking: 'Looking up', asking: 'Look this up?', edit: 'Edit question', send: 'Look up', cancel: 'Stop', failed: 'Did not finish', note: 'Add as note', noteFocus: 'Add to the focus', keep: 'Keep', discard: 'Discard', reading: 'Reading {label}…', whatLeft: 'What left', noSources: 'No sources are declared in the config file.', justRead: 'just read', kept: 'Kept', unsure: 'not sure', disagree: 'other sites disagree', nothing: 'The lookup found nothing it could say.', usage: 'Web lookups: {s} searches, {f} pages read.', fee: "A search's fee may not be in this figure.", lookup: 'Web lookup', source: 'Read from your source', empty: 'Nothing left this machine in the last {n} days.', loading: 'Loading what left…', sent: 'sent', notSent: 'not sent', unknown: 'not known yet', moved: 'That lookup changed: look again.' };
+  const LOOKUP_WORD = { looking: 'Looking up', asking: 'Look this up?', edit: 'Edit question', send: 'Look up', cancel: 'Stop', failed: 'Did not finish', note: 'Add as note', noteFocus: 'Add to the focus', keep: 'Keep', discard: 'Discard', reading: 'Reading {label}…', whatLeft: 'What left', noSources: 'No sources are declared in the config file.', justRead: 'just read', kept: 'Kept', unsure: 'not sure', disagree: 'other sites disagree', nothing: 'The lookup found nothing it could say.', usage: 'Web lookups: {s} searches, {f} pages read.', fee: "A search's fee may not be in this figure.", lookup: 'Web lookup', source: 'Read from your source', empty: 'Nothing left this machine in the last {n} days.', loading: 'Loading what left…', sent: 'sent', notSent: 'not sent', unknown: 'not known yet', moved: 'That lookup changed: look again.', publish: 'Public work record', handoff: 'Hand-off' };
   const LOOKUP_SAY = { own_words: 'your own words', said: 'your spoken yes', tap: 'your tap', own_source: 'your own source', page_tap: 'a tap on the page' };
   // Stage 5 (Task 5): every word the page adds for a prompt for Claude Code (its card in the stack's Waiting block, Today and a
   // card's page; the sheet; Settings → Hand-off; an opened task's hand-offs), a hand-off's states, and the settings' choices.
@@ -170,10 +170,20 @@
   // The Stats tab: `p` the parameters (kept in this browser), `res` GET /api/stats/panels as last answered, `list` GET /api/stats/time/waiting,
   // `seq` the newest load (an older answer is dropped), `at` when `res` came, `tables` the charts shown as tables too, `listAll` every waiting
   // row shown, `listAnswered` the rows already answered shown; `canvasDays` the span Settings → Stats' Canvas read asks for (a page variable,
-  // never a Settings key: 100 days at first); `more` Follow-through's lesser facts unfolded (kept here: a redraw rebuilds the panel).
-  const stv = { p: { period: 'this_month', from: '', to: '', compare: false, split: 'none' }, res: null, list: null, loading: false, error: '', seq: 0, at: 0, tables: new Set(), listAll: false, listAnswered: false, canvasDays: 100, more: false };
+  // never a Settings key: 100 days at first); `more` Follow-through's lesser facts unfolded (kept here: a redraw rebuilds the panel); `publish`
+  // the public work record's preview drawn in the tab's place while the address is /stats/publish (stage 2).
+  const stv = { p: { period: 'this_month', from: '', to: '', compare: false, split: 'none' }, res: null, list: null, loading: false, error: '', seq: 0, at: 0, tables: new Set(), listAll: false, listAnswered: false, canvasDays: 100, more: false, publish: false };
   // Settings → Stats' tags section (stage 1b, Task 6): the way chosen per offer, the open accept box (its text is in `draft`), a refusal's words per place, the tap in flight, Check tags' cards and answers until saved, the last sitting's line, the poll's timer, the full view (GET /api/stats/tags) and its read.
   const tgs = { way: {}, box: null, msg: {}, busy: '', check: null, done: '', poll: 0, view: null, readAt: 0, reading: false, readErr: '' };
+  // Stats stage 2 (Task 5): the public work record's fixed words (the preview at /stats/publish, Publish and Download, highlights, Settings → Stats'
+  // rows, the opened task's line). Every name, label, reason, draft and server sentence drawn beside them is data, through esc.
+  const PUBLIC_WORD = { title: 'Public work record', back: 'Stats', loading: 'Building the preview…', failed: 'The preview could not be read: {why}', retry: 'Try again', nothing: 'No project is visible yet. To show one, give it public: detail and a public_name (or public: aggregate to count it without a name) in taxonomy.projects in your config file, then restart Factotum.', refused: 'The page cannot be built until this is put right in your config file:', wide: 'At full width', phone: 'On a phone (390 px)', card: 'The card for your own page (320 × 260)', frameWide: 'Your public page at full width', framePhone: 'Your public page on a phone', frameCard: 'Your public card', noFrames: 'The preview could not be drawn: the build gave no address for it.', sizes: 'Sizes: {list}.', kb: '{f} {n} KB', mine: 'Only you see these lists: the page names only the projects shown by name.', named: 'Shown by name', unnamed: 'Counted without a name', notCounted: 'Not counted', noneHere: 'None.', asLabel: 'shown as {label}', keepOut: 'To keep a project out of every figure, set it to none.', withheldHead: 'Held back this time', withheld: { follow_outside_floor: 'Commitments to outside deadlines are held back until enough of them have come due.', follow_own_floor: 'Your own commitments are held back until enough of them have come due.', kinds_floor: 'Kinds of work are held back until enough finished tasks have a kind.', effort_answers: 'The share of estimated effort is held back until enough of your estimates are answered.', signals_unchecked: 'Signals read by the model are held back until you have checked a sample of tags.', data_file: 'The data file is left out because the page is not to be indexed. Download holds it.' }, withheldCode: 'Held back this time: {code}.', changedHead: 'Settings changed since the last Publish', changed: { named: '{project}: now shown by name. A reader who compares the two versions will see its name beside work that was already counted.', unnamed: '{project}: no longer shown by name. The old version names it; the new one still counts its work.', none: '{project}: now set to none. The totals fall by its work.', counted: '{project}: now counted without a name. The totals take in its work.' }, newHead: 'New since the last Publish', newNamed: 'Shown by name for the first time: {list}.', newTags: 'Tag names appearing for the first time: {list}.', newAdded: 'Highlights added: {n}.', newWithdrawn: 'Highlights withdrawn: {n}.', newPanels: 'Panels switched: {list}.', newNone: 'Nothing is new since the last Publish.', panels: { glance: 'At a glance', effort: 'Share of estimated effort', kinds: 'Kinds of work', skills: 'Skills', follow_through: 'Commitments that came due', goals: 'Multi-step work', signals: 'Signals', months: 'Finished tasks by month', projects: 'Projects' }, actsHead: 'Publish', noTitle: 'Set stats.public.title in your config file before publishing or downloading.', noFolder: 'No publish folder is set: give stats.publish.folder in your config file to publish into your site. Download works without one.', toFolder: 'Publish to {label}', toZip: 'Download a zip', confirmFolder: 'Check this, then publish', confirmZip: 'Check this, then download', publishNow: 'Publish', downloadNow: 'Download', cancel: 'Cancel', publishing: 'Writing the files…', zipping: 'Preparing the zip…', confirming: 'Asking for the confirmation…', downloaded: 'stats.zip was handed to your browser.', written: 'Written: {list}.', removed: 'Removed: {list}.', unchanged: 'Unchanged: {list}.', snippet: 'Paste this once into your own page:', again: 'Preview again', notDone: 'Not done: {why}', stale: { changed: 'Your public work record is {days} days old and its numbers have changed.', withdrawn: 'Your public work record still shows a highlight you withdrew.', unnamed: 'Your public work record still names a project you no longer show by name.' }, staleBare: 'Your public work record has gone stale.', toFolderBare: 'Publish to your folder', later: 'Remind me later', laterDone: 'The reminder is put off.', hlHead: 'Highlights', hlSub: 'One sentence about finished work, drafted by a small Claude run. Nothing is shown until you approve its words.', needs: 'needs your approval for the public page', needsOther: 'needs your approval', flagsHead: 'Flagged words: edit them out, or tick each one to keep it.', flags: { address: 'an address', digits: 'a long number', task_number: 'a task number', person: 'a person', project: 'a project name', name_like: 'looks like a name', codename: 'a word only one project uses', repeats: 'words from the task names' }, sentence: 'The sentence', audHead: 'Approve it for', aud: { public: 'The public page', resume: 'The resume' }, approve: 'Approve', discard: 'Discard', withdraw: { public: 'Withdraw from the public page', resume: 'Withdraw from the resume' }, approvedFor: 'Approved for: {list}.', queued: 'Waiting to be drafted.', failedDraft: 'The draft did not finish.', draftAgain: 'Draft again', withdrawn: 'Withdrawn.', drafts: 'Waiting for you', approved: 'Approved', withdrawnHead: 'Withdrawn', reached: 'Draft highlights for reached goals', reachedN: '{n} reached goals wait for a highlight.', reachedOne: '1 reached goal waits for a highlight.', hlOff: 'Draft highlights is off in Settings → Stats.', asked: 'Asked. The scheduler drafts it within a few minutes.', askedN: 'Queued {n} drafts. They are drafted one at a time within the day\'s limit, so some may wait until a later day.', askedOne: 'Queued 1 draft. The scheduler drafts it within a few minutes.', hlNone: 'No highlight waits for you.', taskDraft: 'Draft a highlight', taskSaid: { queued: 'A highlight for this task waits to be drafted.', draft: 'A highlight for this task is drafted and needs your approval.', approved: 'This task has an approved highlight.', withdrawn: 'This task\'s highlight was withdrawn.', discarded: 'This task\'s last highlight was discarded.' }, taskOpen: 'Open the preview', setHead: 'Public work record', switch: 'Draft highlights', switchSub: 'One small Claude run with no tools writes one sentence about a multi-step task you finish in a project you show by name, or a task you ask for. Nothing is shown until you approve it. About 4 cents a draft (an estimate); at most 60 cents a day.', remind: 'Remind me when my public page is stale', remindSub: 'One notification when the page you published has gone stale. Nothing is sent before your first Publish or without a folder.', staleDays: 'Days before it counts as stale', staleDaysSub: 'At least 7; its numbers must have changed too.', visHead: 'What each project shows', visSub: 'Set in your config file (taxonomy.projects: public and resume); read only here.', visCols: ['Project', 'Public page', 'Resume'], vis: { detail: 'by name', aggregate: 'counted without a name', none: 'not counted' }, visNone: 'No project is set to show yet.', visFile: 'set in your config file', titleSet: 'The page has a title.', lastPub: 'Last published {when}, {how}.', hows: { folder: 'to {label}', download: 'as a zip' }, open: 'Preview your public page' };
+  // The preview's state: `view` GET /api/stats/public/preview, `over` GET /api/stats/public, `hl` the highlights' listing (GET /api/stats/highlights,
+  // then each tap's answer); one read at a time; `confirm` the confirmation in force {how, sha, words, token}: the token lives here only (never in
+  // the address, `draft`, storage or an attribute) and is dropped at its one use or a refusal; `busy` the tap in flight; `msg` a refusal's or an
+  // answer's words by the place they stand; `answer` Publish's answer; `tick`, `aud` and `flags` a highlight's ticked words, audiences and the
+  // flags a 409 returned, by highlight id (its text is in draft.hl).
+  const pub = { view: null, over: null, hl: null, reading: false, again: false, readErr: '', readAt: 0, confirm: null, busy: '', msg: {}, answer: null, tick: {}, aud: {}, flags: {} };
   try { Object.assign(stv.p, statsClean(JSON.parse(localStorage.getItem('factotum.stats') || '{}'))); } catch (_) {}
   // The hand-offs read (GET /api/handoffs/{id}: handoff.public) by id, each {h, rev: the card's rev it was read for}; the reads on
   // their way; the sheet (its token is this page's, good once); the one send or confirmation on its way; Settings' fresh checks;
@@ -218,6 +228,7 @@
                   searchQ: '', askSearch: '',      // the Search tab's box and its question to Claude (2026-11-18)
                   askStats: '',      // the Stats tab's question to Claude (stats, stage 1s)
                   tagName: '', tagDesc: '',      // Settings → Stats: a suggestion's accept box, its name and description (stats, stage 1b)
+                  hl: {},      // a highlight's sentence as edited, by highlight id (#hl-<id>, the public work record's preview; stats, stage 2)
                   sg: {}, askSg: '', askSgFor: null,      // a Review suggestion card's draft by evidence id, and the question on that card (2026-11-18)
                   aloudType: '',      // Review aloud's typed answer (#aloud-type, outside #panel: the bar never redraws it; task 10)
                   lookupEd: {},      // stage 4: a lookup's question as edited, by lookup id (the stack's box, outside #panel)
@@ -353,6 +364,7 @@
     if (c) return { tab: 'today', task: null, card: +c[1], legacy: false };      // a card's page (stage 3 of the assistant): not a tab
     if (p === '/new') return { tab: 'today', task: null, legacy: false, add: true };
     if (p === '/help' || p === '/help/voice') return { tab: 'today', task: null, legacy: false, help: true };      // the voice guide, over the page
+    if (p === '/stats/publish') return { tab: 'stats', task: null, legacy: false, publish: true };      // the public work record's preview (stats stage 2)
     if (p === '/') { const h = location.hash.replace('#', ''); return TABS.includes(h) ? { tab: h, task: null, legacy: true } : { tab: 'today', task: null, legacy: false }; }
     const name = p.slice(1);
     return { tab: TABS.includes(name) ? name : 'today', task: null, legacy: false };
@@ -381,6 +393,15 @@
       voiceGuideOpen(false); return;
     }
     if (vguide.open) voiceGuideClose(true);
+    // The public work record's preview (stats stage 2: the reminder's push, Settings → Stats): the Stats tab drawn as the preview; opened
+    // straight, with /stats beneath it, so Back lands on the Stats tab. Back from it (to /stats) draws the tab again: renderStats lets
+    // stv.publish go once the address is not /stats/publish.
+    if (a.publish) {
+      if (!ev && !(history.state && history.state.pub)) { setAddress('/stats', true); history.pushState({ pub: true }, '', '/stats/publish'); }
+      ui.card = null; ui.tab = 'stats'; ui.laterOpen = false; stv.publish = true;
+      if (ui.page !== null) { closeTask(); return; }
+      render(); return;
+    }
     if (a.card != null) {      // a card's page on either device, with / beneath it when opened straight at /c/<id>
       if (!ev && !(history.state && history.state.page)) { setAddress('/', true); setAddress('/c/' + a.card); }
       openCard(a.card, false); return;
@@ -625,9 +646,10 @@
       .catch(e => { workerError = String((e && e.message) || e); return null; });
   }
   // A tap on a notification while the app is open: the worker posts the address and this window follows
-  // it as Back and Forward do (a phone opens the task page, a desktop the task's row, /review the tab).
+  // it as Back and Forward do (a phone opens the task page, a desktop the task's row, /review the tab, /c/<id> the card's page,
+  // /stats/publish the public work record's preview: the one widening, stats stage 2).
   function followPath(path) {
-    if (!/^\/(t\/\d+|[a-z]+)?$/.test(path)) return;
+    if (!/^\/(t\/\d+|c\/\d+|stats\/publish|[a-z]+)?$/.test(path)) return;
     setAddress(path); applyAddress({ type: 'worker' });
   }
   if ('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('message', e => { if (e.data && e.data.type === 'open' && typeof e.data.path === 'string') followPath(e.data.path); });
@@ -2225,7 +2247,8 @@
   function detailAsyncHtml(id, noTags) {
     const d = detailCache.get(id);
     if (!d || d.missing || d.failed) return '';
-    return rewrittenHtml(d) + (noTags ? '' : tagsHtml(d, d.tags, tagsStaged(id))) + linkedListHtml(d) + nearbyHtml(d) + taskHandoffsHtml(d);
+    return rewrittenHtml(d) + (noTags ? '' : tagsHtml(d, d.tags, tagsStaged(id))) + linkedListHtml(d) + nearbyHtml(d) + taskHandoffsHtml(d)
+      + (noTags || !d.highlight || typeof d.highlight !== 'object' ? '' : taskHighlightHtml(d, PUBLIC_WORD, pub.msg['task:' + d.id]));      // stats stage 2: get_one's highlight (left out under peek)
   }
   // When the text was last rewritten by a run another task set off. An undone rewrite is not the text any more.
   function rewrittenHtml(d) {
@@ -7664,7 +7687,7 @@
   // drafts, rejections, and a reply box that continues the same thread. One turn runs at a time on the page.
   // A text box whose text lives in `draft`: render() and swapPlace() put its focus and caret back. The second
   // form is the editor's fields and a step's line (`ed-name-12`, `step-line-12`).
-  function isDraftBox(id) { return DRAFT_BOXES.includes(id) || /^(ed-(name|context|who|why)|sg-(name|context|who)|step-line|lookup-q|ho)-\d+$/.test(id || ''); }
+  function isDraftBox(id) { return DRAFT_BOXES.includes(id) || /^(ed-(name|context|who|why)|sg-(name|context|who)|step-line|lookup-q|ho)-\d+$/.test(id || '') || /^hl-\d+$/.test(id || ''); }
   let refocusing = false;      // focus is being put back after a redraw: the phone's keyboard handling leaves the scroll alone
   function heldDraftBox(root) {
     const a = document.activeElement;
@@ -8036,7 +8059,8 @@
   const RUN_NAMES = { 'notion_mirror': 'mirror', 'sync-file': 'recording', 'chat-turn': 'chat', 'planner-morning': 'planner', 'today-summary': 'summary', 'today_summary': 'summary',
     'mail-triage': 'mail triage', 'mail_triage': 'mail triage', 'mail_sweep': 'mail sweep', 'canvas_sweep': 'canvas sweep', 'slack_sweep': 'slack sweep', 'calendar_sweep': 'calendar sweep',
     'morning_brief': 'brief', 'review_push': 'review nudge', 'reminder': 'reminder', 'refresh': 'refresh', 'expire': 'expire',
-    'ripple': 'ripple', 'filing': 'filing', 'check': 'check', 'aloud-turn': 'review aloud', 'stats_snapshot': 'snapshot', 'followups': 'follow-up questions', 'tagging': 'tagging', 'tags': 'tagging' };
+    'ripple': 'ripple', 'filing': 'filing', 'check': 'check', 'aloud-turn': 'review aloud', 'stats_snapshot': 'snapshot', 'followups': 'follow-up questions', 'tagging': 'tagging', 'tags': 'tagging',
+    'highlight': 'highlight', 'highlights': 'highlights', 'stats_stale': 'public page reminder' };
   const ROUTINE = new Set(['notion_mirror', 'mail_sweep', 'canvas_sweep', 'slack_sweep', 'calendar_sweep', 'reminder', 'review_push', 'expire']);
   const SOURCE_NAMES = { ui: 'you', review: 'review', plaud: 'recording', planner: 'planner', canvas: 'canvas', mail: 'mail', connector: 'Claude', skill: 'Claude Code', chat: 'chat', automation: 'automation', ripple: 'ripple', ntfy: 'reminder', command: 'you', import: 'import', assistant: 'Claude, in Review aloud', said: 'you, aloud', tagging: 'tagging' };
   const logWhen = iso => iso ? new Date(iso).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '';
@@ -8317,7 +8341,7 @@
     const when = iso => { const d = new Date(iso || ''); return isNaN(d) ? String(iso || '') : d.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }); };
     const row = r => {
       const ok = r.ok === 1 || r.ok === true ? words.sent : r.ok === 0 || r.ok === false ? words.notSent : words.unknown;
-      const kind = r.kind === 'lookup' ? words.lookup : r.kind === 'source_call' ? words.source : String(r.kind || '');
+      const kind = r.kind === 'lookup' ? words.lookup : r.kind === 'source_call' ? words.source : r.kind === 'publish' ? words.publish : r.kind === 'handoff' ? words.handoff : String(r.kind || '');
       const who = Object.prototype.hasOwnProperty.call(say, r.confirmed_by) ? say[r.confirmed_by] : String(r.confirmed_by || '');
       return `<tr><td>${esc(when(r.at))}</td><td>${esc(kind)}</td><td>${esc(r.dest)}</td><td class="ewhat" data-others="what">${esc(r.what)}</td><td>${esc(who)}</td><td class="${r.ok === 0 || r.ok === false ? 'bad' : ''}">${esc(ok)}</td></tr>`;
     };
@@ -8428,7 +8452,8 @@
       + `<div class="field"><label for="s-stats.time.ask">${esc(w.askLabel)}<span class="sub">${esc(w.askSub)}</span></label><div><label class="sw"><input type="checkbox" id="s-stats.time.ask" data-key="stats.time.ask" ${e['stats.time.ask'] === true ? 'checked' : ''}><span>On</span></label></div></div>`
       + `<div class="field"><label for="s-claude.tagging.enabled">${esc(tw.switch)}<span class="sub">${esc(statsFill(tw.switchSub, { run, month, bounds }))}</span></label><div><label class="sw"><input type="checkbox" id="s-claude.tagging.enabled" data-key="claude.tagging.enabled" ${e['claude.tagging.enabled'] === true ? 'checked' : ''}><span>On</span></label></div></div>`
       + tagsSettingsHtml(st && st.stats_tags, TAG_WORD, ts)
-      + `<div class="field"><label for="st-canvas-days">${esc(sw.canvasLabel)}<span class="sub">${esc(sw.canvasSub)}</span></label><div class="stcanvas"><select id="st-canvas-days">${opts}</select> <button class="btn small" data-st-canvas${off ? ' disabled' : ''}>${esc(sw.canvasRead)}</button>${line ? `<p class="hint">${esc(line)}</p>` : ''}</div></div>`;
+      + `<div class="field"><label for="st-canvas-days">${esc(sw.canvasLabel)}<span class="sub">${esc(sw.canvasSub)}</span></label><div class="stcanvas"><select id="st-canvas-days">${opts}</select> <button class="btn small" data-st-canvas${off ? ' disabled' : ''}>${esc(sw.canvasRead)}</button>${line ? `<p class="hint">${esc(line)}</p>` : ''}</div></div>`
+      + ('claude.highlights.enabled' in e || (st && st.stats_public) ? publicSettingsHtml(st, PUBLIC_WORD) : '');      // stats stage 2: drawn once the server has its keys
   }
   // Stage 4 (Task 5): Settings → Web lookups and your sources. The two web switches (Read whole pages under Web lookups), one
   // lookup's budget and the reader's model (Settings keys, saved by the page's saver, one changed control at a time); then each
@@ -9164,6 +9189,8 @@
   // The Stats tab: the pickers, the request in words, the panels, "How long did these take?" and the box. Read again when drawn with no result
   // or one older than a minute (never while a load is out, never by itself after a failure: Try again).
   function renderStats() {
+    if (stv.publish && location.pathname !== '/stats/publish') stv.publish = false;      // stats stage 2: a tab tap or a link left the preview
+    if (stv.publish) return publicPreviewHtml(pub.view, PUBLIC_WORD, publicState());
     if ((!stv.res || Date.now() - stv.at > 60000) && !stv.loading && !stv.error) loadStats();
     const w = STATS_WORD, r = stv.res, p = stv.p;
     const days = p.period === 'custom' ? statsSpanDays(p.from, p.to) : r && r.range && r.params && r.params.period === p.period ? statsSpanDays(r.range.from, r.range.to) : null;
@@ -9546,6 +9573,471 @@
       const keys = t.tagName === 'SELECT' ? (t.value ? [t.value] : []) : [...document.querySelectorAll(`[data-tgc-pick="${ids}|${list}"]`)].filter(x => x.checked).map(x => x.value);
       tgs.check.answers[tid] = Object.assign({}, tgs.check.answers[tid], { [list]: keys });
       tagsDraw();
+    }
+  }
+
+  // ---------- stats (stage 2, Task 5): the public work record's preview (/stats/publish), Publish, Download and highlights ----------
+  // The page builds, filters and decides nothing here: it draws what the server sends and sends a tap. Project names, labels, reasons, drafts,
+  // flagged words and the server's sentences are data, drawn through esc. The bundle itself is shown only in sandboxed frames from the server's
+  // preview address; nothing of it is put into this page. The lists of projects (named, counted without a name, not counted) are his private view:
+  // drawn only inside the preview, never into the address, a title, a toast or the tray.
+  // What the preview draws besides the preview itself: the overview, the highlights' listing and the page's own state (the token never: only
+  // whether one is held). Read when drawn with none held or one older than a minute (never again by itself after a failed read: Try again).
+  function publicState() {
+    if ((!pub.view || Date.now() - pub.readAt > 60000) && !pub.reading && !pub.readErr) publicRead();
+    const c = pub.confirm;
+    return { over: pub.over, hl: pub.hl, reading: pub.reading, readErr: pub.readErr, busy: pub.busy, msg: pub.msg, answer: pub.answer,
+      confirm: c ? { how: c.how, words: c.words, ready: !!c.token } : null, tick: pub.tick, aud: pub.aud, flags: pub.flags, texts: draft.hl };
+  }
+  // The three reads together (GET /api/stats/public/preview, GET /api/stats/public, GET /api/stats/highlights), one at a time; a read asked while
+  // one is out runs after it. A failed preview is one line with Try again; a failed overview or listing leaves its part as it was.
+  async function publicRead() {
+    if (pub.reading) { pub.again = true; return; }
+    pub.reading = true; pub.again = false;
+    const get = p => api(p).then(r => [r, null], e => [null, e]);
+    const [[v, ve], [o], [h]] = await Promise.all([get('/api/stats/public/preview'), get('/api/stats/public'), get('/api/stats/highlights')]);
+    pub.reading = false; pub.readAt = Date.now();
+    if (ve) { if (ve.message === 'signed out') return; pub.readErr = ve.detail || ve.message || 'no answer'; }
+    else { pub.readErr = ''; pub.view = v && typeof v === 'object' ? v : null; }
+    if (o && typeof o === 'object') pub.over = o;
+    if (h && typeof h === 'object') pub.hl = h;
+    else if (!pub.hl && pub.view && pub.view.highlights && typeof pub.view.highlights === 'object') pub.hl = pub.view.highlights;
+    if (pub.again) { publicRead(); return; }
+    publicDrawSoft();
+  }
+  // Drawn after a read he did not tap for: never while a highlight's sentence has the focus (its text is in draft.hl either way).
+  function publicDrawSoft() { if (ui.tab === 'stats' && stv.publish && ui.page === null && !publicTyping()) render(); }
+  // A highlight's sentence has the focus.
+  function publicTyping() { const a = document.activeElement; return !!(a && /^hl-\d+$/.test(a.id || '')); }
+  // Drawn after a tap, wherever it was made (the preview, Settings, an opened task): what is typed lives in `draft`.
+  function publicDraw() { render(); }
+  // Go to the preview (Settings → Stats' link, the opened task's line): the Stats tab drawn as the preview, its address pushed, read afresh.
+  function publicGo() {
+    ui.tab = 'stats'; ui.laterOpen = false; ui.card = null; stv.publish = true;
+    pub.readErr = ''; pub.readAt = 0; pub.confirm = null; pub.answer = null; pub.msg = {};
+    setAddress('/stats/publish');
+    if (ui.page !== null) { closeTask(); return; }
+    render();
+  }
+  // Leave the preview for the Stats tab (/stats).
+  function publicLeave() { stv.publish = false; setAddress('/stats'); render(); }
+  // A refusal's words as the server said them (400, 409), with its code when it gave one; a stale build offers Preview again, busy does not.
+  function publicRefusal(e) {
+    const b = e && e.body && typeof e.body === 'object' ? e.body : {}, code = typeof b.code === 'string' ? b.code : typeof b.error === 'string' ? b.error : '';
+    return { t: (e && e.detail) || statsFill(PUBLIC_WORD.notDone, { why: (e && e.message) || 'no answer' }), warn: true, code, again: !!(e && e.status === 409 && code !== 'busy') };
+  }
+  // One POST (Content-Type: application/json, through api()): [answer, null] or [null, the error].
+  function publicCall(path, body) {
+    return api(path, { method: 'POST', body: JSON.stringify(body || {}) }).then(r => [r, null], e => [null, e]);
+  }
+  // The preview (pure): `v` GET /api/stats/public/preview, `w` PUBLIC_WORD, `s` publicState(). Each state has its root #pub-view with
+  // data-pub-state: loading, failed, nothing_visible, refused, ok.
+  function publicPreviewHtml(v, w, s) {
+    s = s || {};
+    const head = `<p class="pubback"><a href="/stats" data-pub="back">‹ ${esc(w.back)}</a></p><h2 class="pubtitle">${esc(w.title)}</h2>`;
+    const shell = (state, body) => `<div class="stats pubview" id="pub-view" data-pub-state="${state}">${head}${publicStaleHtml(s.over, w, s)}${body}</div>`;
+    const retry = `<button class="btn small" data-pub="reread">${esc(w.retry)}</button>`;
+    if (!v || typeof v !== 'object') return s.readErr ? shell('failed', `<div class="empty">${esc(statsFill(w.failed, { why: s.readErr }))} ${retry}</div>`) : shell('loading', `<div class="empty">${esc(w.loading)}</div>`);
+    const err = s.readErr ? `<p class="hint warn" role="status">${esc(statsFill(w.failed, { why: s.readErr }))} ${retry}</p>` : '';
+    if (v.state === 'nothing_visible') return shell('nothing_visible', err + `<p class="pubnote" data-pub-nothing>${esc(w.nothing)}</p>`);
+    if (v.state === 'refused') {
+      const rs = (Array.isArray(v.reasons) ? v.reasons : []).map(r => `<li>${esc(r)}</li>`).join('');
+      return shell('refused', err + `<p class="pubnote">${esc(w.refused)}</p><ul class="pubreasons">${rs}</ul>` + publicHighlightsHtml(s.hl, w, s));
+    }
+    if (v.state !== 'ok') return shell('loading', err + `<div class="empty">${esc(w.loading)}</div>`);
+    return shell('ok', err + publicFramesHtml(v, w) + publicListsHtml(v.private, w) + publicNotesHtml(v, w) + publicHighlightsHtml(s.hl, w, s) + publicActsHtml(v, w, s));
+  }
+  // The bundle in three sandboxed frames (no allow- token: an opaque origin, no script) from the server's preview address only: the page at
+  // full width and at 390 px, and the card at 320 × 260. A hash that is not a plain token draws no frame.
+  function publicFramesHtml(v, w) {
+    const sha = String(v.sha == null ? '' : v.sha);
+    if (!/^[A-Za-z0-9_-]{8,128}$/.test(sha)) return `<p class="hint warn" data-pub-noframes>${esc(w.noFrames)}</p>`;
+    const frame = (f, cls, title) => `<iframe sandbox src="/stats/preview/${sha}/${f}" class="${cls}" id="pub-frame-${cls.slice(3)}" title="${esc(title)}" referrerpolicy="no-referrer"></iframe>`;
+    const sizes = v.sizes && typeof v.sizes === 'object' ? Object.keys(v.sizes).map(f => statsFill(w.kb, { f, n: Math.max(1, Math.round((Number(v.sizes[f]) || 0) / 1024)) })).join(' · ') : '';
+    return `<div class="pubframes"><figure class="pubfig pubwidefig"><figcaption>${esc(w.wide)}</figcaption>${frame('index.html', 'pubwide', w.frameWide)}</figure>`
+      + `<figure class="pubfig pubphonefig"><figcaption>${esc(w.phone)}</figcaption>${frame('index.html', 'pubphone', w.framePhone)}</figure></div>`
+      + `<figure class="pubfig pubcardfig"><figcaption>${esc(w.card)}</figcaption>${frame('card.html', 'pubcard', w.frameCard)}</figure>`
+      + (sizes ? `<p class="hint">${esc(statsFill(w.sizes, { list: sizes }))}</p>` : '');
+  }
+  // His private lists (pure; the preview's `private` key, its internal names): shown by name (with the public label), counted without a name
+  // (each with how to keep it out of every figure), not counted.
+  function publicListsHtml(p, w) {
+    if (!p || typeof p !== 'object') return '';
+    const arr = x => Array.isArray(x) ? x : [];
+    const named = arr(p.named).map(x => x && typeof x === 'object' ? `<li><b>${esc(x.project)}</b> <span class="sub">${esc(statsFill(w.asLabel, { label: String(x.label == null ? '' : x.label) }))}</span></li>` : `<li><b>${esc(x)}</b></li>`).join('');
+    const unnamed = arr(p.unnamed).map(x => `<li><b>${esc(x)}</b> <span class="sub">${esc(w.keepOut)}</span></li>`).join('');
+    const none = arr(p.not_counted).map(x => `<li>${esc(x)}</li>`).join('');
+    const list = (k, head, items) => `<div class="publist" data-pub-list="${k}"><h4>${esc(head)}</h4>${items ? `<ul>${items}</ul>` : `<p class="hint">${esc(w.noneHere)}</p>`}</div>`;
+    return `<section class="pubsec pubmine"><p class="hint">${esc(w.mine)}</p><div class="publists">${list('named', w.named, named)}${list('unnamed', w.unnamed, unnamed)}${list('not_counted', w.notCounted, none)}</div></section>`;
+  }
+  // What is held back this time and why, each project whose setting changed since the last Publish in one line, and what is new (pure).
+  function publicNotesHtml(v, w) {
+    const out = [], strs = x => (Array.isArray(x) ? x : []).filter(y => y != null && y !== '').map(String), has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+    const codes = strs(v.withheld);
+    if (v.data_file === false && !codes.includes('data_file')) codes.push('data_file');
+    if (codes.length) out.push(`<section class="pubsec" data-pub-withheld><h4>${esc(w.withheldHead)}</h4><ul>${codes.map(c => `<li data-pub-code="${esc(c)}">${esc(has(w.withheld, c) ? w.withheld[c] : statsFill(w.withheldCode, { code: c }))}</li>`).join('')}</ul></section>`);
+    const ch = (Array.isArray(v.changed) ? v.changed : []).filter(c => c && typeof c === 'object');
+    const said = c => {
+      const to = String(c.to || ''), from = String(c.from || ''), k = to === 'detail' ? 'named' : to === 'none' ? 'none' : from === 'detail' ? 'unnamed' : 'counted';
+      return statsFill(w.changed[k], { project: String(c.project == null ? '' : c.project) });
+    };
+    if (ch.length) out.push(`<section class="pubsec" data-pub-changed><h4>${esc(w.changedHead)}</h4><ul>${ch.map(c => `<li>${esc(said(c))}</li>`).join('')}</ul></section>`);
+    const n = v.new && typeof v.new === 'object' ? v.new : null;
+    if (n) {
+      const lines = [], panels = strs(n.panels).map(p => has(w.panels, p) ? w.panels[p] : p);
+      if (strs(n.named).length) lines.push(statsFill(w.newNamed, { list: strs(n.named).join(', ') }));
+      if (strs(n.tag_names).length) lines.push(statsFill(w.newTags, { list: strs(n.tag_names).join(', ') }));
+      if (Number(n.highlights_added) > 0) lines.push(statsFill(w.newAdded, { n: Number(n.highlights_added) }));
+      if (Number(n.highlights_withdrawn) > 0) lines.push(statsFill(w.newWithdrawn, { n: Number(n.highlights_withdrawn) }));
+      if (panels.length) lines.push(statsFill(w.newPanels, { list: panels.join(', ') }));
+      out.push(`<section class="pubsec" data-pub-new><h4>${esc(w.newHead)}</h4>${lines.length ? `<ul>${lines.map(l => `<li>${esc(l)}</li>`).join('')}</ul>` : `<p class="hint">${esc(w.newNone)}</p>`}</section>`);
+    }
+    return out.join('');
+  }
+  // The published page gone stale (the overview's `stale` {days, why}): one line and Remind me later (pure); its answer said in place.
+  function publicStaleHtml(o, w, s) {
+    const st = o && typeof o === 'object' && o.stale && typeof o.stale === 'object' ? o.stale : null, m = s && s.msg && s.msg.later;
+    const said = m && m.t ? `<p class="hint${m.warn ? ' warn' : ''}" role="status" data-pub-msg="later">${esc(m.t)}</p>` : '';
+    if (!st) return said;
+    const why = Object.prototype.hasOwnProperty.call(w.stale, st.why) ? st.why : 'changed', days = Number(st.days);
+    const line = why === 'changed' && !(days > 0) ? w.staleBare : statsFill(w.stale[why], { days });
+    return `<div class="pubstale" data-pub-stale="${esc(why)}"><p>${esc(line)}</p><button class="btn small" id="pub-later" data-pub="later"${s.busy ? ' disabled' : ''}>${esc(w.later)}</button>${said}</div>`;
+  }
+  // Publish and Download (pure): the title's and the folder's state, then either the two first taps (#pub-confirm-folder, #pub-confirm-download),
+  // or the confirmation in force with the server's words exactly as sent and its one tap (#pub-publish or #pub-download) and Cancel; a refusal
+  // (stale, busy) in place; Publish's answer above.
+  function publicActsHtml(v, w, s) {
+    const f = v.folder && typeof v.folder === 'object' ? v.folder : {}, busy = !!s.busy, msgs = s.msg || {};
+    const msg = k => msgs[k] && msgs[k].t ? `<p class="hint${msgs[k].warn ? ' warn' : ''}" role="status" data-pub-msg="${k}">${esc(msgs[k].t)}</p>${msgs[k].again ? `<p><button class="btn small" data-pub="reread">${esc(w.again)}</button></p>` : ''}` : '';
+    const out = [`<section class="pubsec pubacts" id="pub-acts"><h3>${esc(w.actsHead)}</h3>`];
+    if (s.answer) out.push(publicAnswerHtml(s.answer, w));
+    const noTitle = v.title_set === false;
+    if (noTitle) out.push(`<p class="hint warn" data-pub-why="title">${esc(w.noTitle)}</p>`);
+    const c = s.confirm;
+    if (c) {
+      const zip = c.how === 'download', words = Array.isArray(c.words) ? c.words : typeof c.words === 'string' ? c.words.split('\n') : [];
+      const go = zip ? `<button class="btn primary" id="pub-download" data-pub="download"${c.ready && !busy ? '' : ' disabled'}>${esc(w.downloadNow)}</button>`
+        : `<button class="btn primary" id="pub-publish" data-pub="publish"${c.ready && !busy ? '' : ' disabled'}>${esc(w.publishNow)}</button>`;
+      const doing = s.busy === 'publish' ? w.publishing : s.busy === 'download' ? w.zipping : '';
+      out.push(`<div class="pubconfirm" id="pub-confirm" data-pub-confirm="${zip ? 'download' : 'folder'}"><h4>${esc(zip ? w.confirmZip : w.confirmFolder)}</h4>`
+        + words.filter(x => String(x).trim()).map(x => `<p>${esc(x)}</p>`).join('')
+        + `<p class="pubbtns">${go} <button class="btn" id="pub-cancel" data-pub="cancel"${busy ? ' disabled' : ''}>${esc(w.cancel)}</button></p>`
+        + (doing ? `<p class="hint" role="status">${esc(doing)}</p>` : '') + msg(zip ? 'download' : 'folder') + '</div>');
+    } else {
+      if (f.set === false) out.push(`<p class="hint" data-pub-why="folder">${esc(w.noFolder)}</p>`);
+      else if (f.problem) out.push(`<p class="hint warn" data-pub-why="folder">${esc(f.problem)}</p>`);
+      const offF = busy || noTitle || f.set === false || !!f.problem, offZ = busy || noTitle;
+      const label = f.label != null && String(f.label).trim() ? statsFill(w.toFolder, { label: String(f.label) }) : w.toFolderBare;
+      out.push(`<p class="pubbtns"><button class="btn primary" id="pub-confirm-folder" data-pub="confirm" data-pub-how="folder"${offF ? ' disabled' : ''}>${esc(label)}</button>`
+        + ` <button class="btn" id="pub-confirm-download" data-pub="confirm" data-pub-how="download"${offZ ? ' disabled' : ''}>${esc(w.toZip)}</button></p>`
+        + (s.busy === 'confirm' ? `<p class="hint" role="status">${esc(w.confirming)}</p>` : '') + msg('folder') + msg('download'));
+    }
+    return out.join('') + '</section>';
+  }
+  // Publish's answer (pure): the server's sentences, what changed panel by panel, the files written, removed and unchanged, the next steps, and
+  // on the first Publish the snippet in a <pre>, every string through esc.
+  function publicAnswerHtml(a, w) {
+    const strs = x => (Array.isArray(x) ? x : []).map(y => y && typeof y === 'object' ? (y.line || y.said || y.words || '') : y).filter(y => typeof y === 'string' && y.trim());
+    const para = x => `<p>${esc(x)}</p>`, out = [];
+    for (const x of strs(a.words)) out.push(para(x));
+    if (typeof a.words === 'string' && a.words.trim()) out.push(para(a.words));
+    const changed = strs(a.changed);
+    if (changed.length) out.push(`<ul>${changed.map(x => `<li>${esc(x)}</li>`).join('')}</ul>`);
+    for (const [k, t] of [['written', w.written], ['removed', w.removed], ['unchanged', w.unchanged]]) if (strs(a[k]).length) out.push(`<p class="hint" data-pub-files="${k}">${esc(statsFill(t, { list: strs(a[k]).join(', ') }))}</p>`);
+    for (const x of typeof a.next === 'string' ? [a.next] : strs(a.next)) out.push(para(x));
+    if (typeof a.snippet === 'string' && a.snippet.trim()) out.push(`<p>${esc(w.snippet)}</p><pre class="pubsnippet" id="pub-snippet">${esc(a.snippet)}</pre>`);
+    return `<div class="pubanswer" id="pub-answer" role="status">${out.join('')}</div>`;
+  }
+  // A flag's word is still in the sentence: whole word, any case (the server compares case-folded and decides).
+  function publicHas(text, word) {
+    const k = String(word).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp('(^|[^\\p{L}\\p{N}_])' + k + '(?=$|[^\\p{L}\\p{N}_])', 'iu').test(String(text || ''));
+  }
+  // The flags of the CURRENT sentence (pure): each flagged word once (case-folded), only while it is still in the text.
+  function publicFlagsNow(text, flags) {
+    const seen = new Set();
+    return (Array.isArray(flags) ? flags : []).filter(f => f && typeof f === 'object' && typeof f.word === 'string' && f.word.trim()).filter(f => {
+      const k = f.word.toLowerCase(); if (seen.has(k)) return false; seen.add(k); return publicHas(text, f.word);
+    });
+  }
+  // Approve may be tapped (pure): a sentence, an audience, and every flag of the current text ticked (the server decides again).
+  function publicHlReady(text, flags, ticked, auds) {
+    const t = Array.isArray(ticked) ? ticked : [];
+    return String(text || '').trim().length > 0 && Array.isArray(auds) && auds.length > 0 && flags.every(f => t.includes(f.word.toLowerCase()));
+  }
+  // A highlight that waits for his approval, from the listing held: a draft, or one approved for the resume only whose project is now public.
+  function publicHlItem(id) {
+    const l = pub.hl || {}, find = k => (Array.isArray(l[k]) ? l[k] : []).find(x => x && Number(x.id) === id);
+    const d = find('drafts'); if (d) return { it: d, kind: 'draft' };
+    const n = find('needs_public'); return n ? { it: n, kind: 'needs' } : null;
+  }
+  // Its sentence as the server holds it (the model's draft, or the approved text), its flags (the listing's and a 409's) and its audiences.
+  function publicHlBase(x) { const t = x.kind === 'needs' ? x.it.text : x.it.draft; return String(t == null ? '' : t); }
+  // The listing's flags of a highlight with those a 409 returned for it.
+  function publicHlFlags(it, extra) { return [].concat(Array.isArray(it.flags) ? it.flags : [], Array.isArray(extra) ? extra : []); }
+  // The audiences a highlight may be approved for: the public page alone for one approved for the resume only, else the draft's own.
+  function publicHlAuds(x) { return x.kind === 'needs' ? ['public'] : (Array.isArray(x.it.audiences) ? x.it.audiences : []).filter(a => a === 'public' || a === 'resume'); }
+  // The highlights section (pure): `l` the listing, `w` PUBLIC_WORD, `s` publicState(). Off and resting in the server's words; Draft highlights
+  // for reached goals with how many wait and, after a tap, how many were queued; each draft and each needing the public page as a card; the
+  // queued, the failed (Draft again), the approved (Withdraw per audience) and the withdrawn as rows.
+  function publicHighlightsHtml(l, w, s) {
+    if (!l || typeof l !== 'object') return '';
+    s = s || {};
+    const arr = x => (Array.isArray(x) ? x : []).filter(y => y && typeof y === 'object'), busy = !!s.busy, msgs = s.msg || {};
+    const msg = k => msgs[k] && msgs[k].t ? `<p class="hint${msgs[k].warn ? ' warn' : ''}" role="status" data-pub-msg="${esc(k)}">${esc(msgs[k].t)}</p>` : '';
+    const taskRef = x => { const id = Number(x.task_id); return (Number.isInteger(id) && id > 0 ? `<a class="code" href="/t/${id}" data-pub="task" data-pub-id="${id}">Task-${id}</a> ` : '') + `<span class="pubtask">${esc(x.task)}</span>`; };
+    const out = [`<section class="pubsec pubhl" id="pub-hl"><h3>${esc(w.hlHead)}</h3><p class="hint">${esc(w.hlSub)}</p>`];
+    if (l.enabled === false) out.push(`<p class="hint" data-pub-hl-state="off">${esc(w.hlOff)}</p>`);
+    if (l.resting) out.push(`<p class="hint warn" data-pub-hl-state="rest">${esc(l.resting)}</p>`);
+    const rw = Number(l.reached_waiting) || 0;
+    out.push(`<div class="pubreached">${rw > 0 ? `<p class="hint" data-pub-reached="${rw}">${esc(rw === 1 ? w.reachedOne : statsFill(w.reachedN, { n: rw }))}</p>` : ''}`
+      + `<button class="btn small" id="pub-hl-reached" data-pub="hl-reached"${busy || l.enabled === false ? ' disabled' : ''}>${esc(w.reached)}</button>${msg('reached')}</div>`);
+    const cards = arr(l.drafts).map(x => publicHlItemHtml(x, 'draft', w, s)).concat(arr(l.needs_public).map(x => publicHlItemHtml(x, 'needs', w, s))).join('');
+    const queued = arr(l.queued).map(x => `<li class="pubhlrow" data-hl-kind="queued">${taskRef(x)} <span class="hint">${esc(w.queued)}</span></li>`).join('');
+    const failed = arr(l.failed).map(x => { const tid = Number(x.task_id); return `<li class="pubhlrow" data-hl-kind="failed">${taskRef(x)} <span class="hint">${esc(w.failedDraft)}</span> <button class="btn small" id="hl-again-${Number(x.id)}" data-pub="hl-again" data-pub-task="${tid}"${busy ? ' disabled' : ''}>${esc(w.draftAgain)}</button>${msg('task:' + tid)}</li>`; }).join('');
+    if (!cards && !queued && !failed) out.push(`<p class="hint" data-pub-hl-none>${esc(w.hlNone)}</p>`);
+    if (cards || queued || failed) out.push(`<h4>${esc(w.drafts)}</h4>${cards}${queued || failed ? `<ul class="pubhlrows">${queued}${failed}</ul>` : ''}`);
+    const appr = arr(l.approved).map(x => {
+      const id = Number(x.id), on = ['public', 'resume'].filter(a => x[a + '_at']);
+      return `<li class="pubhlrow" data-hl-card="${id}" data-hl-kind="approved">${taskRef(x)}<p class="pubhltext">“${esc(x.text)}”</p>`
+        + (on.length ? `<p class="hint">${esc(statsFill(w.approvedFor, { list: on.map(a => w.aud[a]).join(', ') }))}</p>` : '')
+        + `<p class="pubbtns">${on.map(a => `<button class="btn small" id="hl-withdraw-${a}-${id}" data-pub="hl-withdraw" data-hl-id="${id}" data-hl-aud="${a}"${busy ? ' disabled' : ''}>${esc(w.withdraw[a])}</button>`).join(' ')}</p>${msg('hl:' + id)}</li>`;
+    }).join('');
+    if (appr) out.push(`<h4>${esc(w.approved)}</h4><ul class="pubhlrows">${appr}</ul>`);
+    const gone = arr(l.withdrawn).map(x => `<li class="pubhlrow" data-hl-kind="withdrawn">${taskRef(x)}<p class="pubhltext">“${esc(x.text)}”</p><p class="hint">${esc(w.withdrawn)}</p></li>`).join('');
+    if (gone) out.push(`<details class="pubgone"><summary>${esc(w.withdrawnHead)}</summary><ul class="pubhlrows">${gone}</ul></details>`);
+    return out.join('') + '</section>';
+  }
+  // One highlight waiting for him (pure): the task, "needs your approval for the public page", the sentence's box (#hl-<id>, its text in
+  // draft.hl), the flags of the current text as checkboxes, the audiences as checkboxes, Approve (disabled until every flag is ticked or edited
+  // away), Discard for a draft; a refusal's words under it.
+  function publicHlItemHtml(it, kind, w, s) {
+    const id = Number(it.id);
+    if (!Number.isInteger(id)) return '';
+    const x = { it, kind }, texts = s.texts || {}, msgs = s.msg || {}, busy = !!s.busy;
+    const text = Object.prototype.hasOwnProperty.call(texts, id) ? String(texts[id]) : publicHlBase(x);
+    const flags = publicFlagsNow(text, publicHlFlags(it, (s.flags || {})[id])), ticked = (s.tick || {})[id] || [];
+    const auds = publicHlAuds(x), chosen = (s.aud || {})[id] || auds, ready = publicHlReady(text, flags, ticked, chosen) && !busy;
+    const tid = Number(it.task_id), ref = (Number.isInteger(tid) && tid > 0 ? `<a class="code" href="/t/${tid}" data-pub="task" data-pub-id="${tid}">Task-${tid}</a> ` : '') + `<span class="pubtask">${esc(it.task)}</span>`;
+    const fl = flags.length ? `<div class="pubflags"><p class="hint">${esc(w.flagsHead)}</p>${flags.map(f => `<label class="pubflag" data-hl-flagrow="${id}" data-word="${esc(f.word)}"><input type="checkbox" data-hl-flag="${id}" value="${esc(f.word)}"${ticked.includes(f.word.toLowerCase()) ? ' checked' : ''}> <b>${esc(f.word)}</b>${Object.prototype.hasOwnProperty.call(w.flags, f.code) ? ` <span class="sub">${esc(w.flags[f.code])}</span>` : ''}</label>`).join('')}</div>` : '';
+    const au = auds.map(a => `<label class="pubaud"><input type="checkbox" data-hl-aud="${id}" value="${a}"${chosen.includes(a) ? ' checked' : ''}> ${esc(w.aud[a])}</label>`).join('');
+    const m = msgs['hl:' + id];
+    return `<div class="pubhlcard" data-hl-card="${id}" data-hl-kind="${kind}"><p>${ref} <span class="pubneeds">${esc(auds.includes('public') ? w.needs : w.needsOther)}</span></p>`
+      + `<label class="tgfld"><span class="holbl">${esc(w.sentence)}</span><textarea id="hl-${id}" data-hl-text="${id}" rows="2" maxlength="400">${esc(text)}</textarea></label>`
+      + fl + `<div class="pubauds"><span class="lbl">${esc(w.audHead)}</span> ${au}</div>`
+      + `<p class="pubbtns"><button class="btn primary" id="hl-approve-${id}" data-pub="hl-approve" data-hl-id="${id}"${ready ? '' : ' disabled'}>${esc(w.approve)}</button>`
+      + (kind === 'draft' ? ` <button class="btn" id="hl-discard-${id}" data-pub="hl-discard" data-hl-id="${id}"${busy ? ' disabled' : ''}>${esc(w.discard)}</button>` : '') + '</p>'
+      + (m && m.t ? `<p class="hint${m.warn ? ' warn' : ''}" role="status" data-pub-msg="hl:${id}">${esc(m.t)}</p>` : '') + '</div>';
+  }
+  // After typing, a tick or an audience: Approve enabled or not in place; the card drawn again when the flags of the current text changed
+  // (the sentence's box is a draft box, so its text, focus and caret come back).
+  function publicHlSync(id) {
+    const x = publicHlItem(id); if (!x) return;
+    const text = draft.hl[id] != null ? String(draft.hl[id]) : publicHlBase(x), flags = publicFlagsNow(text, publicHlFlags(x.it, pub.flags[id]));
+    const shown = [...document.querySelectorAll(`[data-hl-flagrow="${id}"]`)].map(el => String(el.dataset.word || '').toLowerCase()).sort().join('\n');
+    if (shown !== flags.map(f => f.word.toLowerCase()).sort().join('\n')) { render(); return; }
+    const b = document.getElementById('hl-approve-' + id);
+    if (b) b.disabled = !!pub.busy || !publicHlReady(text, flags, pub.tick[id] || [], pub.aud[id] || publicHlAuds(x));
+  }
+  // A highlight changed on the server: the listing its answer carries, the page's edits of it forgotten, the confirmation dropped (the build
+  // changed), and the preview read again.
+  function publicHlDone(id, r) {
+    if (r && r.highlights && typeof r.highlights === 'object') pub.hl = r.highlights;
+    delete draft.hl[id]; delete pub.tick[id]; delete pub.aud[id]; delete pub.flags[id];
+    pub.confirm = null; pub.answer = null;
+    publicRead();
+  }
+  // Approve: {text, rev, ticked, audiences}; a 409 with flags draws those flags of this text as checkboxes; a stale highlight is read again.
+  async function publicHlApprove(id) {
+    const x = publicHlItem(id); if (!x || pub.busy) return;
+    const text = draft.hl[id] != null ? String(draft.hl[id]) : publicHlBase(x), flags = publicFlagsNow(text, publicHlFlags(x.it, pub.flags[id]));
+    const tick = pub.tick[id] || [], auds = pub.aud[id] || publicHlAuds(x);
+    pub.busy = 'hl:' + id; delete pub.msg['hl:' + id]; publicDraw();
+    const [r, e] = await publicCall(`/api/stats/highlights/${id}/approve`, { text, rev: Number(x.it.rev), ticked: flags.filter(f => tick.includes(f.word.toLowerCase())).map(f => f.word), audiences: auds });
+    pub.busy = '';
+    if (e) {
+      if (e.message === 'signed out') return;
+      const fl = e.body && Array.isArray(e.body.flags) ? e.body.flags.filter(f => f && typeof f === 'object' && typeof f.word === 'string') : null;
+      if (fl) pub.flags[id] = fl;
+      pub.msg['hl:' + id] = publicRefusal(e);
+      if (e.status === 409 && !fl) publicRead();
+    } else publicHlDone(id, r);
+    publicDraw();
+  }
+  // Discard ({rev}) and Withdraw for one audience ({audiences: [a], rev}) of a highlight: the listing answers; a refusal under the highlight.
+  async function publicHlAct(id, act, aud) {
+    if (pub.busy) return;
+    const l = pub.hl || {}, it = ['drafts', 'needs_public', 'approved'].map(k => (Array.isArray(l[k]) ? l[k] : []).find(x => x && Number(x.id) === id)).find(Boolean);
+    if (!it) return;
+    pub.busy = 'hl:' + id; delete pub.msg['hl:' + id]; publicDraw();
+    const body = act === 'withdraw' ? { audiences: [aud], rev: Number(it.rev) } : { rev: Number(it.rev) };
+    const [r, e] = await publicCall(`/api/stats/highlights/${id}/${act}`, body);
+    pub.busy = '';
+    if (e) { if (e.message === 'signed out') return; pub.msg['hl:' + id] = publicRefusal(e); if (e.status === 409) publicRead(); }
+    else publicHlDone(id, r);
+    publicDraw();
+  }
+  // Draft a highlight for one finished task (the opened task's line, a failed draft's Draft again): {task_id}; the scheduler drafts it.
+  async function publicHlDraft(tid) {
+    if (!Number.isInteger(tid) || tid <= 0 || pub.busy) return;
+    pub.busy = 'task:' + tid; delete pub.msg['task:' + tid]; publicDraw();
+    const [r, e] = await publicCall('/api/stats/highlights/draft', { task_id: tid });
+    pub.busy = '';
+    if (e) { if (e.message !== 'signed out') pub.msg['task:' + tid] = publicRefusal(e); }
+    else {
+      if (r && r.highlights && typeof r.highlights === 'object') pub.hl = r.highlights;
+      pub.msg['task:' + tid] = { t: PUBLIC_WORD.asked, warn: false };
+      const d = detailCache.get(tid);
+      if (d && d.highlight && typeof d.highlight === 'object') d.highlight = Object.assign({}, d.highlight, { can: false, row: r && r.row ? r.row : d.highlight.row });
+    }
+    publicDraw();
+  }
+  // Draft highlights for reached goals: {}; the answer's `queued` said, since one tap can queue many drafts that run over several days.
+  async function publicHlReached() {
+    if (pub.busy) return;
+    pub.busy = 'reached'; delete pub.msg.reached; publicDraw();
+    const [r, e] = await publicCall('/api/stats/highlights/reached', {});
+    pub.busy = '';
+    if (e) { if (e.message !== 'signed out') pub.msg.reached = publicRefusal(e); }
+    else {
+      if (r && r.highlights && typeof r.highlights === 'object') pub.hl = r.highlights;
+      const n = Number(r && r.queued) || 0;
+      pub.msg.reached = { t: n === 1 ? PUBLIC_WORD.askedOne : statsFill(PUBLIC_WORD.askedN, { n }), warn: false };
+    }
+    publicDraw();
+  }
+  // Confirm (the first tap): {sha, how} for the build drawn; the answer's token is kept in memory only, its words drawn as sent.
+  async function publicConfirm(how) {
+    const v = pub.view; if (!v || v.state !== 'ok' || pub.busy) return;
+    pub.busy = 'confirm'; pub.confirm = null; pub.answer = null; delete pub.msg.folder; delete pub.msg.download; publicDraw();
+    const [r, e] = await publicCall('/api/stats/public/confirm', { sha: v.sha, how });
+    pub.busy = '';
+    if (e) { if (e.message !== 'signed out') pub.msg[how] = publicRefusal(e); }
+    else if (r && typeof r.token === 'string' && r.token) pub.confirm = { how, sha: v.sha, words: r.words, token: r.token };
+    else pub.msg[how] = { t: statsFill(PUBLIC_WORD.notDone, { why: 'no confirmation' }), warn: true };
+    publicDraw();
+  }
+  // Publish (the second tap): {token}, the token dropped at its one use; the answer drawn and the preview read again; stale or busy in place.
+  async function publicPublish() {
+    const c = pub.confirm; if (!c || c.how !== 'folder' || !c.token || pub.busy) return;
+    const token = c.token; c.token = ''; pub.busy = 'publish'; delete pub.msg.folder; publicDraw();
+    const [r, e] = await publicCall('/api/stats/public/publish', { token });
+    pub.busy = ''; pub.confirm = null;
+    if (e) { if (e.message !== 'signed out') pub.msg.folder = publicRefusal(e); }
+    else { pub.answer = r && typeof r === 'object' ? r : {}; publicRead(); }
+    publicDraw();
+  }
+  // Download (the second tap): {token} through fetch, the zip taken as a blob and handed to the browser by a link clicked in code
+  // (download="stats.zip"), its object address revoked; a refusal's words in place.
+  async function publicDownload() {
+    const c = pub.confirm; if (!c || c.how !== 'download' || !c.token || pub.busy) return;
+    const token = c.token; c.token = ''; pub.busy = 'download'; delete pub.msg.download; publicDraw();
+    let r;
+    try { r = await fetch('/api/stats/public/download', { method: 'POST', headers: { 'Content-Type': 'application/json' }, redirect: 'manual', body: JSON.stringify({ token }) }); }
+    catch (e) { pub.busy = ''; pub.confirm = null; pub.msg.download = { t: statsFill(PUBLIC_WORD.notDone, { why: String((e && e.message) || e) }), warn: true }; publicDraw(); return; }
+    noteBuild(r);
+    if (expired(r)) { pub.busy = ''; pub.confirm = null; signedOut(); return; }
+    if (!r.ok) {
+      const j = await r.json().catch(() => null);
+      pub.busy = ''; pub.confirm = null;
+      pub.msg.download = publicRefusal({ status: r.status, message: String(r.status), detail: j && typeof j.detail === 'string' ? j.detail : '', body: j });
+      publicDraw(); return;
+    }
+    const blob = await r.blob(), url = URL.createObjectURL(blob), a = document.createElement('a');
+    a.href = url; a.download = 'stats.zip'; a.style.display = 'none';
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    pub.busy = ''; pub.confirm = null;
+    pub.msg.download = { t: PUBLIC_WORD.downloaded, warn: false };
+    publicRead(); publicDraw();
+  }
+  // Remind me later: {}; the reminder put off by the server, said in place, the overview read again.
+  async function publicLater() {
+    if (pub.busy) return;
+    pub.busy = 'later'; delete pub.msg.later; publicDraw();
+    const [, e] = await publicCall('/api/stats/public/later', {});
+    pub.busy = '';
+    if (e) { if (e.message !== 'signed out') pub.msg.later = publicRefusal(e); }
+    else { pub.msg.later = { t: PUBLIC_WORD.laterDone, warn: false }; publicRead(); }
+    publicDraw();
+  }
+  // The opened task's line (pure; get_one's `highlight` {can, audiences, row}): its row's state in words; "Draft a highlight" when the server
+  // says it can (Draft again over a discarded row); a drafted one links to the preview; a tap's words under it.
+  function taskHighlightHtml(d, w, m) {
+    const h = d.highlight, id = Number(d.id), row = h.row && typeof h.row === 'object' ? h.row : null, st = row ? String(row.state || '') : '';
+    let body = '';
+    if (row && Object.prototype.hasOwnProperty.call(w.taskSaid, st)) body += `<p class="hint" data-hl-task-state="${esc(st)}">${esc(w.taskSaid[st])}</p>`;
+    if (h.can === true) body += `<p><button class="btn small" id="hl-task-${id}" data-pub="task-draft" data-pub-task="${id}">${esc(row ? w.draftAgain : w.taskDraft)}</button></p>`;
+    else if (st === 'draft') body += `<p><a href="/stats/publish" class="linkish" id="hl-task-open-${id}" data-pub="open">${esc(w.taskOpen)}</a></p>`;
+    if (m && m.t) body += `<p class="hint${m.warn ? ' warn' : ''}" role="status" data-pub-msg="task:${id}">${esc(m.t)}</p>`;
+    return body ? `<section class="dsec dhl" data-hl-task="${id}"><h4>${esc(w.hlHead)}</h4>${body}</section>` : '';
+  }
+  // Settings → Stats' public work record (pure): the two switches and the number (Settings keys, saved by the page's saver), then what each
+  // project shows as GET /api/settings' `stats_public` says it (read only: set in the config file), the title, the folder, the last Publish
+  // and the link to the preview.
+  function publicSettingsHtml(st, w) {
+    const e = (st && st.effective) || {}, o = st && st.stats_public && typeof st.stats_public === 'object' ? st.stats_public : null;
+    const sw = (key, label, sub) => `<div class="field"><label for="s-${key}">${esc(label)}<span class="sub">${esc(sub)}</span></label><div><label class="sw"><input type="checkbox" id="s-${key}" data-key="${key}" ${e[key] === true ? 'checked' : ''}><span>On</span></label></div></div>`;
+    const days = 'stats.publish.stale_days';
+    const num = `<div class="field"><label for="s-${days}">${esc(w.staleDays)}<span class="sub">${esc(w.staleDaysSub)}</span></label><div><input type="number" id="s-${days}" data-key="${days}" value="${e[days] == null ? '' : esc(e[days])}" min="7" step="1"></div></div>`;
+    const vis = v => esc(Object.prototype.hasOwnProperty.call(w.vis, v) ? w.vis[v] : w.vis.none);
+    const projs = o && Array.isArray(o.projects) ? o.projects.filter(p => p && typeof p === 'object') : [];
+    const table = projs.length ? `<div class="scroll"><table class="utable pubvis" id="pub-vis"><thead><tr>${w.visCols.map(c => `<th>${esc(c)}</th>`).join('')}</tr></thead><tbody>${projs.map(p => `<tr><td>${esc(p.project != null ? p.project : p.name)}</td><td>${vis(p.public)}</td><td>${vis(p.resume)}</td></tr>`).join('')}</tbody></table></div>` : `<p class="hint">${esc(w.visNone)}</p>`;
+    const lines = [];
+    if (o) {
+      const f = o.folder && typeof o.folder === 'object' ? o.folder : {}, last = o.last && typeof o.last === 'object' ? o.last : null;
+      lines.push(o.title_set === false ? w.noTitle : o.title_set === true ? w.titleSet : '');
+      if (f.set === false) lines.push(w.noFolder); else if (f.problem) lines.push(String(f.problem));
+      if (last && last.at) {
+        const d = new Date(last.at), when = isNaN(d) ? String(last.at) : d.toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+        const how = last.how === 'download' ? w.hows.download : statsFill(w.hows.folder, { label: String(last.label == null ? '' : last.label) });
+        lines.push(statsFill(w.lastPub, { when, how }));
+      }
+      const s = o.stale && typeof o.stale === 'object' ? o.stale : null;
+      if (s) lines.push(Object.prototype.hasOwnProperty.call(w.stale, s.why) && !(s.why === 'changed' && !(Number(s.days) > 0)) ? statsFill(w.stale[s.why], { days: Number(s.days) }) : w.staleBare);
+    }
+    return `<h4 class="setsub">${esc(w.setHead)}</h4>`
+      + sw('claude.highlights.enabled', w.switch, w.switchSub) + sw('stats.publish.remind', w.remind, w.remindSub) + num
+      + `<div class="field pubset"><label>${esc(w.visHead)}<span class="sub">${esc(w.visSub)}</span></label><div>${table}`
+      + lines.filter(Boolean).map(l => `<p class="hint">${esc(l)}</p>`).join('')
+      + `<p><a href="/stats/publish" class="btn small" id="pub-open" data-pub="open">${esc(w.open)}</a></p></div></div>`;
+  }
+  // The taps of the preview, its highlights, Settings → Stats' link and the opened task's line (a document click listener, registered at load).
+  // True when the tap was one of them.
+  function publicClick(e) {
+    const t = e && e.target, b = t && t.closest ? t.closest('[data-pub]') : null;
+    if (!b || b.disabled) return false;
+    const act = b.dataset.pub, id = Number(b.dataset.hlId), stop = () => { if (e.preventDefault) e.preventDefault(); };
+    if (act === 'open') { stop(); publicGo(); return true; }
+    if (act === 'back') { stop(); publicLeave(); return true; }
+    if (act === 'task') { stop(); const tid = Number(b.dataset.pubId); if (Number.isInteger(tid)) openPage(tid); return true; }
+    if (act === 'reread') { pub.readErr = ''; pub.confirm = null; delete pub.msg.folder; delete pub.msg.download; publicRead(); publicDraw(); return true; }
+    if (act === 'confirm') { publicConfirm(b.dataset.pubHow === 'download' ? 'download' : 'folder'); return true; }
+    if (act === 'publish') { publicPublish(); return true; }
+    if (act === 'download') { publicDownload(); return true; }
+    if (act === 'cancel') { pub.confirm = null; publicDraw(); return true; }
+    if (act === 'later') { publicLater(); return true; }
+    if (act === 'hl-approve' && Number.isInteger(id)) { publicHlApprove(id); return true; }
+    if (act === 'hl-discard' && Number.isInteger(id)) { publicHlAct(id, 'discard'); return true; }
+    if (act === 'hl-withdraw' && Number.isInteger(id) && ['public', 'resume'].includes(b.dataset.hlAud)) { publicHlAct(id, 'withdraw', b.dataset.hlAud); return true; }
+    if (act === 'hl-reached') { publicHlReached(); return true; }
+    if (act === 'hl-again' || act === 'task-draft') { publicHlDraft(Number(b.dataset.pubTask)); return true; }
+    return false;
+  }
+  // A highlight's sentence typed (into draft.hl), a flag ticked, an audience chosen (a document input and change listener, registered at load).
+  function publicInput(e) {
+    const t = e && e.target; if (!t || !t.dataset) return;
+    if (t.dataset.hlText != null) { const id = Number(t.dataset.hlText); if (Number.isInteger(id)) { draft.hl[id] = t.value; publicHlSync(id); } return; }
+    if (e.type !== 'change') return;
+    if (t.dataset.hlFlag != null) {
+      const id = Number(t.dataset.hlFlag), k = String(t.value).toLowerCase(), s = new Set(pub.tick[id] || []);
+      if (t.checked) s.add(k); else s.delete(k);
+      pub.tick[id] = [...s]; publicHlSync(id); return;
+    }
+    if (t.dataset.hlAud != null) {
+      const id = Number(t.dataset.hlAud), x = publicHlItem(id), s = new Set(pub.aud[id] || (x ? publicHlAuds(x) : []));
+      if (t.checked) s.add(t.value); else s.delete(t.value);
+      pub.aud[id] = [...s].filter(a => a === 'public' || a === 'resume'); publicHlSync(id);
     }
   }
 
@@ -10627,6 +11119,11 @@
   document.addEventListener('click', tagsSettingsClick);
   document.addEventListener('input', tagsSettingsInput);
   document.addEventListener('change', tagsSettingsInput);
+  // Stats (stage 2, Task 5): the public work record's preview, its highlights, Settings → Stats' link and the opened task's line: taps, a
+  // highlight's sentence typed, a flag ticked, an audience chosen.
+  document.addEventListener('click', publicClick);
+  document.addEventListener('input', publicInput);
+  document.addEventListener('change', publicInput);
   // A tab entered by a tap on the tab row shows its top (2026-11-26: the window's scroll carried over from the tab left, so Today
   // came back drawn at its bottom after a long tab was scrolled). Scrolled after go() put the new address, so the browser keeps
   // the place of the tab left for Back; Chat scrolls itself to its newest message.

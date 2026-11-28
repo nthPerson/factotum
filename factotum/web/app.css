@@ -1890,3 +1890,55 @@ body.vguide-on { overflow: hidden; }
   .tgway { align-items: center; }
   .tgfld input, .tgfld textarea, .tgcc select { font-size: 16px; }
 }
+/* stats stage 2 (Task 5): the public work record's preview (/stats/publish), Publish, Download, highlights, Settings → Stats' rows */
+.stats.pubview { max-width: 1240px; min-width: 0; }
+.pubback { margin: 0 0 4px; }
+.pubback a { color: var(--accent); text-decoration: none; }
+.pubtitle { margin: 0 0 10px; font-size: 18px; }
+.pubnote { max-width: 70ch; overflow-wrap: anywhere; }
+.pubreasons li, .pubsec li { overflow-wrap: anywhere; }
+.pubstale { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin: 0 0 12px; background: var(--surface); }
+.pubstale p { margin: 0 0 6px; }
+.pubframes { display: flex; gap: 14px; align-items: flex-start; min-width: 0; }
+.pubfig { margin: 0; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.pubfig figcaption { font-size: 12px; color: var(--muted); }
+.pubwidefig { flex: 1 1 auto; }
+.pubphonefig { flex: 0 0 390px; }
+.pubfig iframe { border: 1px solid var(--line); border-radius: 8px; background: #fff; display: block; }
+.pubwide { width: 100%; height: 640px; }
+.pubphone { width: 390px; max-width: 100%; height: 640px; }
+.pubcardfig { margin-top: 12px; }
+.pubcard { width: 320px; max-width: 100%; height: 260px; }
+.pubsec { margin: 16px 0; min-width: 0; }
+.pubsec h3 { margin: 0 0 6px; font-size: 15px; }
+.pubsec h4 { margin: 10px 0 4px; font-size: 13px; }
+.pubsec ul { margin: 4px 0; padding-left: 20px; }
+.publists { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.publist .sub, .pubflag .sub { display: block; font-size: 12px; color: var(--muted); }
+.pubbtns { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+.pubconfirm, .pubanswer, .pubhlcard { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; background: var(--surface); margin: 8px 0; min-width: 0; }
+.pubconfirm p, .pubanswer p { overflow-wrap: anywhere; }
+.pubsnippet { white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--mono); font-size: 12px; background: var(--surface-2); padding: 8px; border-radius: 6px; max-width: 100%; box-sizing: border-box; }
+.pubhlcard textarea { font: inherit; font-size: 13px; width: 100%; box-sizing: border-box; }
+.pubneeds { font-size: 12px; color: var(--muted); }
+.pubtask, .pubhltext { overflow-wrap: anywhere; }
+.pubhltext { margin: 4px 0; }
+.pubflags { display: flex; flex-direction: column; gap: 4px; margin: 6px 0; }
+.pubflag { display: flex; gap: 8px; align-items: center; font-size: 13px; cursor: pointer; overflow-wrap: anywhere; }
+.pubauds { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; font-size: 13px; margin: 6px 0; }
+.pubauds .lbl { font-size: 12px; color: var(--muted); }
+.pubaud { display: inline-flex; gap: 4px; align-items: center; cursor: pointer; }
+.pubhlrows { list-style: none; padding-left: 0 !important; display: flex; flex-direction: column; gap: 6px; }
+.pubhlrow { border-bottom: 1px solid var(--line); padding: 4px 0; }
+.pubgone summary { font-size: 13px; color: var(--muted); cursor: pointer; }
+.pubvis { max-width: 100%; }
+@media (max-width: 700px) {
+  .pubframes { flex-direction: column; }
+  .pubphonefig, .pubwidefig { flex: 0 0 auto; width: 100%; }
+  .pubwide { height: 520px; }
+  .publists { grid-template-columns: minmax(0, 1fr); }
+  .pubflag, .pubaud, .pubview .btn, .pubgone summary, .pubhlrow .code, .dhl .btn, .pubset .btn { min-height: 44px; }
+  .pubset .btn { display: inline-flex; align-items: center; }
+  .pubflag input, .pubaud input { width: 22px; height: 22px; }
+  .pubhlcard textarea { font-size: 16px; }
+}
