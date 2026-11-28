@@ -653,12 +653,16 @@ def render(tree: dict) -> str:
 # ---- the last walk --------------------------------------------------------------------------------------------------------------
 
 def _fragments() -> list[str]:
-    """Every literal piece of every WORDS value (split at its placeholders), longest first: what the walk cuts out."""
+    """Every literal piece of every WORDS value (split at its placeholders), longest first: what the walk cuts out. A piece
+    that opens with a space is also listed without it: a sentence the renderer can write at a line's START (the imported
+    line under its own heading, when a project has no lived outside deadline) is stripped there, and its fixed words must
+    still be cut (seen on real data the day after the release: the export refused itself)."""
     out = set()
     for v in WORDS.values():
         for piece in re.split(r"\{[a-z_]+\}", v):
             if piece.strip():
                 out.add(piece)
+                out.add(piece.lstrip())
     return sorted(out, key=lambda s: (-len(s), s))
 
 

@@ -340,3 +340,13 @@ def test_a_count_of_one_reads_right():
     assert "- Effort ranges are estimated from your answers on 1 task." in text
     for k, v in SR.WORDS.items():                          # no fixed word holds a figure 1 beside a plural noun
         assert not re.search(r"\b1 (steps|tasks|hours|weeks|days|rows|deadlines|projects)\b", v), k
+
+
+
+def test_the_imported_line_under_its_own_heading_is_all_fixed_words():
+    """A project with imported outside deadlines and no lived one writes the imported sentence at a line's start, stripped:
+    the walk must still account for every word of it (the export refused itself on real data, 2026-11-27)."""
+    for n in (1, 3):
+        text = "\n".join(SR._class_lines([], None, n))
+        assert "Before that" in text
+        assert SR.walk(text, [], [], {}) == []
