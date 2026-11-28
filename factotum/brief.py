@@ -57,6 +57,18 @@ def later_line(n: int, listed: bool = True) -> str:
     return one if n == 1 else many.format(n=spoken._cap(spoken.count_words(n)))
 
 
+def public_stale_line(conn: sqlite3.Connection, cfg: dict, today: date) -> str | None:
+    """Beside `later_line`: the public page's stale line (stats_publish.brief_line), or None; a failure never stops the
+    brief (one stderr line, the error's type only)."""
+    from . import stats_publish
+    try:
+        return stats_publish.brief_line(conn, cfg, today)
+    except Exception as e:            # noqa: BLE001
+        import sys
+        print(f"brief: the public page's line failed: {type(e).__name__}", file=sys.stderr)
+        return None
+
+
 # --- building ---------------------------------------------------------------------------------
 
 def _fmt_due(t: dict, today: date, cfg: dict | None = None) -> str:
@@ -147,7 +159,10 @@ def build(conn: sqlite3.Connection, cfg: dict, today: date, events: list[dict] |
         section("Done by the planner", [(a, "") for a in planner.get("applied") or []])
         section("For Review · the planner suggests", [(a, "") for a in planner.get("staged") or []])
     section("Waiting on", [row(t, t.get("waiting_on") or "") for t in waiting])
-    foot = f"Review holds {review_n} item{'' if review_n == 1 else 's'}." if review_n else "Review is empty."
+    stale_line = public_stale_line(conn, cfg, today)
+    if stale_line:                    # task stats 2: one fixed line while the published public page is stale (§14)
+        T.append(f"\n{stale_line}"); H.append(f'<p style="margin:14px 0 0">{escape(stale_line)}</p>')
+    foot =f"Review holds {review_n} item{'' if review_n == 1 else 's'}." if review_n else "Review is empty."
     base = str(C.get(cfg, "server.public_url", "")).rstrip("/")
     T.append(f"\n{foot}")
     html = (f'<!doctype html><html><body style="font:14px/1.45 -apple-system,Segoe UI,Roboto,sans-serif;color:#1a1a1a;max-width:640px;margin:0 auto;padding:16px">'

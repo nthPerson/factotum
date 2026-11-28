@@ -60,6 +60,7 @@ SETTINGS_KEYS = [
     "stats.time.ask",                                                     # task stats 1a: ask how long a finished task took
     "claude.tagging.enabled",                                             # task stats 1b: tag new tasks (its control: Settings → Stats)
     "claude.highlights.enabled",                                          # task stats 2: draft highlights (its control: Settings → Stats, Task 5)
+    "stats.publish.remind", "stats.publish.stale_days",                   # task stats 2: the public page's staleness reminder (Task 4)
 ]
 
 # One default for every Settings key. Absent means off for the scheduled paid runs and anything that sends
@@ -120,6 +121,10 @@ DEFAULTS: dict[str, Any] = {
     # task stats 2: a highlight's draft (one small run, no tools) for a finished multi-step task in a project he shows by name, or
     # on his tap; on by the approved design (§12, §17) and the lead's ruling 2, bounded at $0.60 a day; ON_WHEN_NEW, never PAID_SWITCHES
     "claude.highlights.enabled": True,
+    # task stats 2: the public page's staleness reminder (§14): one push when the published page is stale; free, sends no mail, inert
+    # until he sets a folder and publishes, so on when absent and in neither PAID_SWITCHES nor ON_WHEN_NEW
+    "stats.publish.remind": True,
+    "stats.publish.stale_days": 30,
 }
 PAID_SWITCHES = ("notify.morning_brief.enabled", "claude.planner.enabled", "claude.summary.auto", "sinks.notion_notes.enabled")
 # On when absent, and new when each came (2026-11-11 for ripples and filing; 2026-11-26 for tagging, D5): before it nothing
@@ -141,6 +146,7 @@ MINIMA: dict[str, float] = {
     "claude.summary.auto_minutes": 1, "claude.ripple.delay_seconds": 10, "claude.ripple.hourly_cap": 1,
     "claude.budgets_usd.ripple": 0.05, "claude.budgets_usd.chat_turn": 0.05,
     "claude.budgets_usd.lookup": 0.05,   # stage 4 (Task 5): the page's control, Settings → Web lookups and your sources
+    "stats.publish.stale_days": 7,       # task stats 2: the staleness reminder (its control: Settings → Stats, Task 5)
 }
 
 

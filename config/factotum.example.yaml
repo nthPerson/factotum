@@ -436,4 +436,6 @@ stats:                          # task stats: what Factotum records about how yo
     # repo: /home/you/site                 # optional; that clone's root, so a check build is never written into it
     # label: "my site"                     # optional; how the confirmation names the folder (absent: "publish folder")
     # site_url: https://example.com/work-record/   # optional, https only; where the published page is read
+    remind: true                # Settings. One notification (and a line in the morning brief) when the published page is stale: old with its numbers changed, or something on it taken back. Free; nothing without a folder and a first Publish
+    stale_days: 30              # Settings. How many days old the published page must be before changed numbers make it stale (at least 7); "Remind me later" moves the reminder on by this many days
     theme: { bg: "#ffffff", fg: "#1f2328", muted: "#59636e", accent: "#0b6e4f", line: "#d1d9e0", font: "system-ui, -apple-system, Segoe UI, sans-serif", dark: { bg: "#0d1117", fg: "#e6edf3", muted: "#9198a1", accent: "#3fb68b", line: "#3d444d" } }   # colour and font tokens only

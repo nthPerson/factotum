@@ -64,6 +64,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from .claude import runner as claude_runner
 from . import followups, handoff, handoff_machines, highlights, tagging, tags, task_records
 from . import stats as stats_engine, stats_words   # task stats 1s; `stats` would be hidden by the route function of that name below
+from . import egress, stats_publish                # task stats 2, Task 4: what leaves the machine (the public bundle)
 from . import app_push, batches, by_hand, cards, commands, config as C, definitions, filing, lifecycle, oauth, outside, relations, reminders, review_cards, review_decide, review_pass, review_queue, ripple, search, session_walks, speech, spoken, summary, tray, views, walk
 from .aloud import assist as aloud_assist, assistant as aloud_assistant, clips as aloud_clips, convo as aloud_convo, core as aloud_core, detector as aloud_detector, focus as aloud_focus, guide as aloud_guide, keep as aloud_keep, session as aloud_session, tune as aloud_tune, turns as aloud_turns
 from . import kinds  # noqa: F401  (registers every walk kind: review, list, one)
@@ -190,6 +191,10 @@ NOT_PRESS: dict[tuple[str, str], str] = {
     ("POST", "/api/stats/highlights/{hid}/approve"): "Stats: a highlight approved in the owner's own words; no task or item changes.",
     ("POST", "/api/stats/highlights/{hid}/discard"): "Stats: a highlight discarded or withdrawn; no task or item changes.",
     ("POST", "/api/stats/highlights/{hid}/withdraw"): "Stats: a highlight discarded or withdrawn; no task or item changes.",
+    ("POST", "/api/stats/public/confirm"): "Stats: a confirmation for a Publish is made; no task or item changes.",
+    ("POST", "/api/stats/public/publish"): "Stats: the public bundle written into the owner's folder; no task or item changes.",
+    ("POST", "/api/stats/public/download"): "Stats: the public bundle handed to this browser; no task or item changes.",
+    ("POST", "/api/stats/public/later"): "Stats: the stale reminder put off; no task or item changes.",
 }
 LOOKUP_WAIT_S = 10                       # GET /api/lookups/{id}: one poll waits at most this long for the lookup's state to move
 LOOKUP_POLL_S = 0.25
@@ -3850,7 +3855,17 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
             # task stats 1b: tagging in Settings → Stats, the CHEAP part only (tagging.settings_brief: no pass over the tasks;
             # "full": false); the full view is GET /api/stats/tags. Null when it cannot be read
             "stats_tags": _stats_tags_or_none(brief=True),
+            # task stats 2: the public page's overview for Settings → Stats (visibility read-only, the reminder's keys); null on failure
+            "stats_public": _stats_public_or_none(),
         }
+
+    def _stats_public_or_none() -> dict | None:
+        """stats_publish.overview on a read connection, or None: never takes Settings down (the error's TYPE only)."""
+        try:
+            return _sp_read(stats_publish.overview)
+        except Exception as e:                        # noqa: BLE001
+            print(f"stats_public failed: {type(e).__name__}", file=sys.stderr)
+            return None
 
     def _stats_tags(brief: bool = False) -> dict:
         """tagging.settings_view (or, with `brief`, settings_brief) on a `query_only` connection of its own (never the shared
@@ -4336,6 +4351,169 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
         if isinstance(out, JSONResponse):
             return out
         return {"row": out, "highlights": _hl_listing()}
+
+    # Task stats 2, Task 4: what leaves the machine (stats_publish.py, design §13.3, §13.4, §14). Builds run on a `query_only`
+    # connection of the route's own, never under commit_lock; every write takes commit_lock from its first write to its commit,
+    # never across a build, a file write or a zip. Confirm, take, write_folder and zip_bytes have exactly these routes as callers;
+    # nothing a model reaches names them. Publish and Download run inside stats_publish.held() (a second answers 409 busy) and
+    # COMMIT the egress row before the first byte is written or handed out. Refusals are 400 or 409 {detail, why}.
+    def _sp_refused(e: stats_publish.Refused) -> JSONResponse:
+        return JSONResponse({"detail": str(e), "why": e.why}, status_code=e.status)
+
+    def _sp_busy() -> JSONResponse:
+        return JSONResponse({"detail": stats_publish.WORDS["busy"], "why": "busy"}, status_code=409)
+
+    def _sp_read(fn):
+        """`fn(c, ecfg, today)` on a query_only connection of its own."""
+        ecfg = eff_cfg()
+        c = _read_conn()
+        try:
+            return fn(c, ecfg, definitions.today(ecfg))
+        finally:
+            c.close()
+
+    def _sp_token(body) -> str | None:
+        t = body.get("token") if isinstance(body, dict) else None
+        return t if isinstance(t, str) and 0 < len(t) <= 200 else None
+
+    @app.get("/api/stats/public")
+    def stats_public_overview():
+        """Each project's two settings (read-only: they live in the file), the title, the folder's label and problem, the last
+        Publish, stale or not and why, the reminder's keys, the highlights' counts."""
+        return _sp_read(stats_publish.overview)
+
+    @app.get("/api/stats/public/preview")
+    def stats_public_preview():
+        """The bundle as Publish would write it now: {state: ok | refused | nothing_visible, …} (stats_publish.preview)."""
+        return _sp_read(stats_publish.preview)
+
+    @app.post("/api/stats/public/confirm")
+    def stats_public_confirm(body: dict = Body(default={})):
+        """His first tap {sha, how}: a build on a read connection, then stats_publish.confirm under commit_lock (the token,
+        bound to the hash, the how and the folder; the confirmation's words). Nothing is written to the folder. Not a press."""
+        b = body if isinstance(body, dict) else {}
+        sha, how = b.get("sha"), b.get("how")
+        if not isinstance(sha, str) or not stats_publish.SP.SHA_RE.fullmatch(sha):
+            return JSONResponse({"detail": stats_publish.WORDS["bad_sha"], "why": "bad_sha"}, status_code=400)
+        if how not in stats_publish.HOWS:
+            return JSONResponse({"detail": stats_publish.WORDS["bad_how"], "why": "bad_how"}, status_code=400)
+        ecfg = eff_cfg()
+        bun = _sp_read(stats_publish.current)
+        with commit_lock:
+            try:
+                out = stats_publish.confirm(conn, ecfg, bun, sha=sha, how=how)
+                conn.commit()
+            except stats_publish.Refused as e:
+                conn.rollback()
+                return _sp_refused(e)
+            except Exception:
+                conn.rollback()
+                raise
+        return out
+
+    @app.post("/api/stats/public/publish")
+    def stats_public_publish(body: dict = Body(default={})):
+        """His second tap {token}: inside held() (409 busy), a build; stats_publish.take under commit_lock and COMMITTED (the
+        token used, the egress row written); write_folder with no lock held; then under commit_lock the egress row marked,
+        the stats_publishes row, PUBLISHED_KEY and the reminder's episode cleared, committed. Not a press."""
+        token = _sp_token(body)
+        if token is None:
+            return JSONResponse({"detail": stats_publish.WORDS["bad_token"], "why": "bad_token"}, status_code=400)
+        try:
+            with stats_publish.held():
+                ecfg = eff_cfg()
+                bun = _sp_read(stats_publish.current)
+                with commit_lock:
+                    try:
+                        eid = stats_publish.take(conn, ecfg, bun, token, how="folder")
+                        last = stats_publish._last(conn, "folder")
+                        conn.commit()
+                    except stats_publish.Refused as e:
+                        conn.rollback()
+                        return _sp_refused(e)
+                    except Exception:
+                        conn.rollback()
+                        raise
+                res, err = None, None
+                try:
+                    res = stats_publish.write_folder(ecfg, bun)       # no lock held: the files leave here, after the commit
+                except Exception as e:                                 # noqa: BLE001: recorded below, then answered or raised
+                    err = e
+                with commit_lock:
+                    try:
+                        egress.done(conn, eid, err is None)
+                        if err is None:
+                            stats_publish.record(conn, ecfg, bun, how="folder", egress_id=eid,
+                                                 files={"files": {n: hashlib.sha256(bun.files[n]).hexdigest()
+                                                                  for n in res["written"] + res["unchanged"]}, **res})
+                            stats_publish.published(conn, ecfg, bun)
+                        conn.commit()
+                    except Exception:
+                        conn.rollback()
+                        raise
+                if isinstance(err, stats_publish.Refused):
+                    return _sp_refused(err)
+                if err is not None:
+                    raise err
+                return stats_publish.after(bun, res, last)
+        except stats_publish.Busy:
+            return _sp_busy()
+
+    @app.post("/api/stats/public/download")
+    def stats_public_download(body: dict = Body(default={})):
+        """His second tap {token} for a zip: the same gate as Publish (held(), take, the egress row committed with dest
+        "download"), then the four files as a zip to this browser and a stats_publishes row (how download). Not a press."""
+        token = _sp_token(body)
+        if token is None:
+            return JSONResponse({"detail": stats_publish.WORDS["bad_token"], "why": "bad_token"}, status_code=400)
+        try:
+            with stats_publish.held():
+                ecfg = eff_cfg()
+                bun = _sp_read(stats_publish.current)
+                with commit_lock:
+                    try:
+                        eid = stats_publish.take(conn, ecfg, bun, token, how="download")
+                        conn.commit()
+                    except stats_publish.Refused as e:
+                        conn.rollback()
+                        return _sp_refused(e)
+                    except Exception:
+                        conn.rollback()
+                        raise
+                data, err = None, None
+                try:
+                    data = stats_publish.zip_bytes(bun)                # no lock held
+                except Exception as e:                                 # noqa: BLE001
+                    err = e
+                with commit_lock:
+                    try:
+                        egress.done(conn, eid, err is None)
+                        if err is None:
+                            stats_publish.record(conn, ecfg, bun, how="download", egress_id=eid,
+                                                 files={"files": {n: hashlib.sha256(d).hexdigest() for n, d in sorted(bun.files.items())}})
+                        conn.commit()
+                    except Exception:
+                        conn.rollback()
+                        raise
+                if err is not None:
+                    raise err
+                return Response(data, media_type="application/zip",
+                                headers={"Content-Disposition": 'attachment; filename="work-record.zip"', "Cache-Control": "no-store"})
+        except stats_publish.Busy:
+            return _sp_busy()
+
+    @app.post("/api/stats/public/later")
+    def stats_public_later(body: dict = Body(default={})):
+        """"Remind me later" on the preview: the reminder moved on by stats.publish.stale_days. Not a press."""
+        ecfg = eff_cfg()
+        with commit_lock:
+            try:
+                stats_publish.later(conn, ecfg, definitions.today(ecfg))
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+        return {"later": True, "public": _sp_read(stats_publish.overview)}
 
     @app.get("/api/egress")
     def egress_rows(days: str | None = "7"):
@@ -4916,6 +5094,18 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
     app.add_api_route("/t/{task_id:int}", lambda task_id: index(), methods=["GET"], include_in_schema=False)
     app.add_api_route("/c/{card_id:int}", lambda card_id: index(), methods=["GET"], include_in_schema=False)    # a card (stage 3)
     app.add_api_route("/help/voice", index, methods=["GET"], include_in_schema=False)    # the voice guide (stage 5, Task 7)
+    app.add_api_route("/stats/publish", index, methods=["GET"], include_in_schema=False)  # task stats 2: the preview screen (Stats tab)
+
+    # Task stats 2: the preview's frame. Outside /api (no JSON middleware, no build stamp), never /static, never STAMPED, behind
+    # the same gate as the page itself. Rebuilt per request; only the three files of a bundle whose hash is the one in the address,
+    # anything else a 404; served sandboxed (an opaque origin: the bundle never sees this origin's session or /api).
+    def stats_preview_file(sha: str, file: str):
+        data = _sp_read(lambda c, ecfg, today: stats_publish.preview_file(c, ecfg, today, sha, file))
+        if data is None:
+            return JSONResponse({"detail": "Not Found"}, status_code=404)
+        return Response(data, media_type=stats_publish.PREVIEW_FILES[file], headers=dict(stats_publish.PREVIEW_HEADERS))
+
+    app.add_api_route("/stats/preview/{sha}/{file}", stats_preview_file, methods=["GET"], include_in_schema=False)
 
     # The notifications-only service worker, at the root so its scope is the whole app; read from disk
     # per request and never cached unchecked, so a new version is active at once. Not in STAMPED: a

@@ -31,6 +31,9 @@ the review time or turning the brief off takes effect at the next tick.
                     (highlights.job: the oldest queued row, a tap's, then a goal reached past the stamp state.highlights.since
                     and 15 minutes old, in a project detail for some audience), within 6 runs an hour, resting for his day
                     after 3 failed runs or $0.50 of runs (taps included): at most $0.60 a day
+    stats_stale     once a day at notify.review_time (free, Python only): when the published public page is stale
+                    (stats_publish.stale_job), one push opening /stats/publish; nothing without stats.publish.folder, before a
+                    Publish, with stats.publish.remind off, or twice for one episode
 
 Daily jobs are "at or after HH:MM, once per day", so a service that was down at 06:30 still sends
 the brief when it comes back. A failed job retries after an hour, not the next day. Everything
@@ -46,6 +49,7 @@ import traceback
 from datetime import date, datetime, timedelta
 
 from . import app_push, batches, config as C, filing, followups, handoff, highlights, lifecycle, notify, relations, reminders, review_queue, stats_snapshot, suggestions, tagging
+from . import stats_publish     # task stats 2: the public page's staleness reminder (stats_stale)
 from .db import begin_write, get_settings, log_run, rows, set_setting
 
 RETRY_AFTER = timedelta(hours=1)
@@ -91,6 +95,8 @@ class Scheduler:
         if C.value(ecfg, "notify.morning_brief.enabled") and self.mailer:
             self._daily("morning_brief", C.get(ecfg, "notify.morning_brief.time", "06:30"), now, st, did, lambda: self._brief(ecfg, today))
         self._daily("review_push", C.get(ecfg, "notify.review_time", "19:30"), now, st, did, lambda: self._review_push(ecfg, today, st))
+        self._daily("stats_stale", C.get(ecfg, "notify.review_time", "19:30"), now, st, did,
+                    lambda: stats_publish.stale_job(self.conn, ecfg, today, device_push=self.device_push, push=self.push))
         if C.get(ecfg, "sources.calendar.enabled") and self.calendar:
             self._every("calendar_sweep", int(C.get(ecfg, "sources.calendar.sweep_minutes", 30)), now, st, did, lambda: self.calendar.sweep_job(self.conn, ecfg, now))
         if C.get(ecfg, "sources.canvas.enabled") and self.canvas:

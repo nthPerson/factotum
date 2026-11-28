@@ -13,7 +13,7 @@ from datetime import datetime, timedelta, timezone
 from .db import begin_write, now_iso
 from .prompts import one_line
 
-KINDS = ("lookup", "source_call", "handoff")
+KINDS = ("lookup", "source_call", "handoff", "publish")     # publish: task stats 2, the public bundle into his folder or a zip
 CONFIRMED = ("own_words", "said", "tap", "own_source", "page_tap")
 WHAT_MAX = 300
 DEST_MAX = 200
