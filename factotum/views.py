@@ -6,7 +6,7 @@ tests/test_as_applied_parity.py). They read only: no write, no stamp, no commit,
 
 `screen_lists` follows: Today's and Timeline's groups (definitions.GROUPS) over the rows as applied, the page's
 `todayGroups`, `timelineGroups`, `arrangeToday` and `nestWaiting` in Python (compared by tests/test_screen_parity.py),
-with S1 and S2 of the design the only differences, and S3 of the planned day (design 2026-11-28 §5.4: Today's "Planned
+with S1 and S2 of the design the only differences, and PD1 of the planned day (design 2026-11-28 §5.4: Today's "Planned
 today" and "Planned earlier", empty with no plans). It reads only, too."""
 from __future__ import annotations
 

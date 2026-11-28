@@ -6,12 +6,13 @@ import json
 from datetime import timedelta
 
 from factotum import batches, definitions, plans, tray, views
+from factotum.db import rows
 import test_screen_lists as SL
 from screen_helpers import D, world, world_client  # noqa: F401  (pytest fixtures)
 
 TODAY_ORDER = ["today:overdue", "today:today", "today:planned", "today:planned_earlier", "today:tomorrow", "today:starting",
                "today:week"]
-S3 = ("today:planned", "today:planned_earlier")
+PD1 = ("today:planned", "today:planned_earlier")
 
 
 def _iso(n: int) -> str:
@@ -132,26 +133,30 @@ def test_overlay_lays_a_plan_only_from_a_plan_op_and_an_iso_day():
 # --- the readers: with no plans as before; a planned task gains one key ----------------------------------------------------
 
 def _no_plan(monkeypatch):
-    """`plans.attach` and `plans.open_rows` made to read no plan: what every reader answered before the planned day."""
-    real = plans.open_rows
-
+    """The readers as they were before the planned day, without any of its code: `plans.attach` reads nothing,
+    `plans.open_rows` is the plain `SELECT * FROM tasks WHERE status = 'open'` each caller made before (with `task_id`: `AND
+    id = ?`; with `ordered`: `ORDER BY COALESCE(due, '9999'), id`), and `definitions.GROUPS` is without PD1's two entries."""
     def open_rows(conn, task_id=None, ordered=False):
-        out = real(conn, task_id=task_id, ordered=ordered)
-        for r in out:
-            r.pop(plans.FIELD, None)
-        return out
+        sql, args = "SELECT * FROM tasks WHERE status = 'open'", ()
+        if task_id is not None:
+            sql, args = sql + " AND id = ?", (task_id,)
+        if ordered:
+            sql += " ORDER BY COALESCE(due, '9999'), id"
+        return rows(conn, sql, args)
     monkeypatch.setattr(plans, "attach", lambda conn, rows_: rows_)
     monkeypatch.setattr(plans, "open_rows", open_rows)
+    monkeypatch.setattr(definitions, "GROUPS", tuple(g for g in definitions.GROUPS if g["key"] not in PD1))
 
 
 def _answers(client, open_id: int, closed_id: int) -> dict:
+    """The page's readers and Review's. GET /api/lists' PD1 groups, when it has them, are checked empty and left out."""
     tasks = client.get("/api/tasks", params={"status": "open"}).json()
     tasks.pop("lists", None)
     lists = client.get("/api/lists").json()
     for lv in ("all", "ready"):
-        for g in [g for g in lists["today"][lv] if g["key"] in S3]:
+        for g in [g for g in lists["today"][lv] if g["key"] in PD1]:
             assert g["ids"] == [] and g["under"] == [] and g["pulled"] == {}, (lv, g["key"])
-        lists["today"][lv] = [g for g in lists["today"][lv] if g["key"] not in S3]
+        lists["today"][lv] = [g for g in lists["today"][lv] if g["key"] not in PD1]
     return {"tasks": tasks, "lists": lists,
             "open": client.get(f"/api/tasks/{open_id}", params={"peek": 1}).json(),
             "closed": client.get(f"/api/tasks/{closed_id}", params={"peek": 1}).json(),
@@ -159,11 +164,20 @@ def _answers(client, open_id: int, closed_id: int) -> dict:
 
 
 def test_with_no_plans_every_reader_answers_as_before(world_client, monkeypatch):
+    """On a database with no plans (the parity world): no answer of GET /api/tasks, GET /api/lists, GET /api/tasks/{id}
+    (open and closed), GET /api/review or GET /api/review/pass holds a `planned` key; GET /api/lists holds PD1's two groups,
+    empty in both link views; and every answer, those two groups left out, is byte for byte what the same calls answer with
+    the planned day's reads replaced by the plain reads of before and GROUPS without PD1 (`_no_plan`: no code of the planned
+    day on that side). That the plain side is what the old build answered is held by the frozen parities
+    (tests/test_screen_parity.py, tests/test_screen_page.py, tests/test_as_applied_parity.py) and the byte pins
+    (tests/test_screen_lists.py::test_tasks_answers_what_it_answered_plus_lists, Review's recordings)."""
     client, w = world_client
     assert client.post("/api/review/pass", json={}).status_code == 200
     now = _answers(client, w["soft_yesterday"], w["closed_done"])
     assert '"planned"' not in json.dumps(now)
+    assert all(k in {g["key"] for g in client.get("/api/lists").json()["today"][lv]} for k in PD1 for lv in ("all", "ready"))
     _no_plan(monkeypatch)
+    assert not [k for lv in ("all", "ready") for g in client.get("/api/lists").json()["today"][lv] for k in PD1 if g["key"] == k]
     before = _answers(client, w["soft_yesterday"], w["closed_done"])
     assert json.dumps(now) == json.dumps(before)
     assert now["review"]["items"] and now["pass"]["pass"] and now["tasks"]["tasks"]
@@ -207,3 +221,33 @@ def test_a_planned_task_gains_exactly_one_key_everywhere(world_client, conn, mon
         assert _rows_of(now[k], tid) >= 1, k                 # the task really is in each answer that lists rows
     assert sum(1 for t in now["tasks"]["tasks"] if "planned" in t) == 1
     assert "planned" not in now["closed"]
+
+
+def test_a_closed_task_is_not_read_as_planned_and_a_reopen_brings_it_back(world_client, conn):
+    """C8: a task with a live plan, then closed (done), keeps its `task_plans` row as a record but is read as planned nowhere:
+    no `planned` key in GET /api/tasks?status=all or GET /api/tasks/{id}?peek=1, in no Today group; reopened, the key is back
+    and the task is in Planned today again."""
+    client, w = world_client
+    tid = w["filler_20"]
+    plan(conn, tid, _iso(0))
+
+    def read():
+        every = {t["id"]: t for t in client.get("/api/tasks", params={"status": "all"}).json()["tasks"]}
+        one = client.get(f"/api/tasks/{tid}", params={"peek": 1}).json()
+        lists = client.get("/api/lists").json()
+        today = {k for lv in ("all", "ready") for g in lists["today"][lv] for k in [g["key"]] if tid in g["ids"]}
+        return every[tid], one, today | ({"later"} if tid in lists["today"]["later_only"]["all"] else set())
+    row, one, where = read()
+    assert row["planned"] == one["planned"] == _iso(0) and where == {"today:planned"}
+    r = batches.apply(conn, [{"op": "done", "task_id": tid}], "ui", D)
+    assert r["applied"] == 1
+    conn.commit()
+    row, one, where = read()
+    assert row["status"] == one["status"] == "done"
+    assert "planned" not in row and "planned" not in one and where == set()
+    assert conn.execute("SELECT day FROM task_plans WHERE task_id = ?", (tid,)).fetchone()[0] == _iso(0)     # kept as a record
+    r = batches.apply(conn, [{"op": "reopen", "task_id": tid}], "ui", D)
+    assert r["applied"] == 1
+    conn.commit()
+    row, one, where = read()
+    assert row["status"] == "open" and row["planned"] == one["planned"] == _iso(0) and where == {"today:planned"}

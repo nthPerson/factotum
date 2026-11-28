@@ -5,7 +5,9 @@ as `lists` with GET /api/tasks and asked again from GET /api/lists after every t
 close, an older answer, a word typed), and once with the page's real overlay (`view`, `overlayRel`) over the fixture
 worlds, compared with the page's own grouping frozen at db5dfbc (tests/js/screen_db5dfbc.js). The only differences
 allowed are S1 and S2 (tests/test_screen_parity.py says them), with the tray empty and with the world's tray laid over
-once the lists for that revision have arrived; before they arrive a staged change keeps its row where it was (S3)."""
+once the lists for that revision have arrived; before they arrive a staged change keeps its row where it was (S3). PD1 (the
+planned day, stage 1, declared in tests/test_screen_parity.py): Today's "Planned today" and "Planned earlier", which the
+frozen page never drew, are in the lists; on these worlds (no plans) the page draws no row and no section for either."""
 import json
 import re
 import shutil
@@ -16,7 +18,7 @@ import pytest
 
 from factotum import api, definitions
 from screen_helpers import cut, page_input, run_old, world, world_client, world_zone  # noqa: F401  (pytest fixtures)
-from test_screen_parity import LVS, OLD_BODY, S1, URGENT, _ids, _old_groups, _under, edge_client  # noqa: F401  (a fixture)
+from test_screen_parity import LVS, OLD_BODY, PD1, S1, URGENT, _ids, _old_groups, _under, edge_client  # noqa: F401  (a fixture)
 
 JS = (Path(api.__file__).parent / "web" / "app.js").read_text(encoding="utf-8")
 NODE = shutil.which("node")
@@ -594,7 +596,7 @@ REAL = ("TODAY", "esc", "byId", "BESIDE", "view", "openOnes", "fmtDue", "startOf
 # group() makes (a row is <r id u>), with its title and class; and the chip every staged row shows (its due as view() has it).
 NEW_BODY = f"""
 const LVS = {json.dumps(LVS)}, out = {{lv: {{}}, due: {{}}}};
-const drawn = gs => gs.map(g => ({{key: g.key, title: g.title, cls: g.cls || '',
+const drawn = gs => gs.map(g => ({{key: g.key, title: g.title, cls: g.cls || '', blank: group(g) === '',
   rows: [...group(g).matchAll(/<r (\\d+)( u)?>/g)].map(m => [+m[1], !!m[2]])}}));
 for (const lv of LVS) {{
   linkView = lv;
@@ -629,12 +631,15 @@ def _drawn_equals_lists(new, data):
 
 
 def _page_parity(new, old, data, s2):
-    """What the page draws against what the frozen page drew: S1 and S2 and nothing else."""
+    """What the page draws against what the frozen page drew: S1 and S2 and nothing else, and PD1's two groups, which the
+    frozen page never drew, drawn as nothing at all (no row, no section) on a world with no plans."""
     hard = lambda i: bool(old["rows"][str(i)]["hard"])                       # noqa: E731
     for lv in LVS:
         og = _old_groups(old, lv)
         ng = {g["key"]: g for g in new["lv"][lv]["today"] + new["lv"][lv]["timeline"]}
-        assert set(ng) - set(S1) == set(og) - set(S1) and "timeline:slipped" in ng, lv
+        assert set(ng) - set(S1) - set(PD1) == set(og) - set(S1) and "timeline:slipped" in ng, lv
+        for k in PD1:
+            assert k not in og and ng[k]["rows"] == [] and ng[k]["blank"] is True, (lv, k)
         for k in og:
             if k in S1:
                 continue
