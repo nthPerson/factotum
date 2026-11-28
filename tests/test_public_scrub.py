@@ -475,7 +475,7 @@ def test_a_name_slot_holding_a_hidden_name_refuses(conn, pcfg, world):
 
 def test_only_factotums_own_list_names_are_shipped(conn, pcfg, world):
     """A shipped name is a default's key AND its name, not accepted, shown by no other entry: a renamed default, a configured
-    entry, an accepted one and every skill are not; and a shipped name is excepted only for EQUALLING a hidden name."""
+    entry, an accepted one and every skill are not; and a shipped name is never refused, equal to a hidden name or holding one."""
     E = TG.Entry
     got = SP.shipped_names({"type": [E("writing", "Writing", ""), E("research", "Inquiry", ""), E("analysis", "Analysis", "", added=True),
                                      E("design", "Design", "", public_name="Look and feel"), E("study", "Studying", "", public_name="Study"),
@@ -484,7 +484,8 @@ def test_only_factotums_own_list_names_are_shipped(conn, pcfg, world):
     assert got == {"type": frozenset({"Writing", "Study"}), "skill": frozenset(), "signal": frozenset({"Made a decision"})}
     assert SP.name_conflicts([("kind", "Writing", True)], ["writing"]) == []
     assert SP.name_conflicts([("kind", "Writing", False)], ["writing"]) == [{"slot": "kind", "name": "Writing"}]
-    assert SP.name_conflicts([("kind", "Meeting follow-up", True)], ["Meeting"]) == [{"slot": "kind", "name": "Meeting follow-up"}]
+    assert SP.name_conflicts([("kind", "Meeting follow-up", True)], ["Meeting"]) == []                # Factotum's own words
+    assert SP.name_conflicts([("kind", "Meeting follow-up", False)], ["Meeting"]) == [{"slot": "kind", "name": "Meeting follow-up"}]
 
 
 def test_a_check_on_hidden_tasks_opens_no_gate(conn, pcfg):

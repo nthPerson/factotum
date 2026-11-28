@@ -20,7 +20,7 @@ its fixed code; a multi-step task is `m1`… within its project in the order rea
 are the belt: the internal names of non-detail projects, every alias, every person a task waits on and the owner's addresses
 are searched for, as whole words and case-insensitively, after every allowed name slot and fixed word is cut out (ruling 5),
 and in every name slot itself (the fix pass: a kind, skill, signal or project public name that holds one refuses the build;
-a shipped list name only EQUAL to one does not).
+a shipped list name never does: its words are Factotum's own defaults).
 
 Nothing here writes a file, runs `git` or reaches the network; `folder_problem` only looks at a path (Task 4 reuses it)."""
 from __future__ import annotations
@@ -1299,14 +1299,15 @@ def hidden_in(text: str, forbidden_: list[str]) -> bool:
 
 def name_conflicts(names, forbidden_: list[str]) -> list[dict]:
     """The name slots that hold a hidden name (fix pass, item 1): `names` is [(slot, label, shipped)], each label searched
-    whole, normalised, for every hidden name as whole words. A SHIPPED list name (`shipped_names`) is never refused for
-    EQUALLING a hidden name exactly (the word reveals nothing: it is Factotum's own); any other hit, of any label, is.
+    whole, normalised, for every hidden name as whole words. A SHIPPED list name (`shipped_names`) is never refused,
+    whether it equals a hidden name or holds one ("Planning and strategy" beside a hidden project "Planning"): the words
+    are Factotum's own defaults and reveal nothing (the lead's ruling after the fix pass); any hit in any other label is.
     [{"slot", "name"}] in the order given, each (slot, label) once."""
     pairs = _pairs(forbidden_)
     out, seen = [], set()
     for slot, text, own in names:
         t = _norm(text)
-        if any(p.search(t) for n, p in pairs if not (own and n == t)) and (slot, text) not in seen:
+        if not own and any(p.search(t) for _, p in pairs) and (slot, text) not in seen:
             seen.add((slot, text))
             out.append({"slot": slot, "name": text})
     return out
