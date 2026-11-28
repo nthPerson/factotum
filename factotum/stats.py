@@ -1059,6 +1059,7 @@ def _where(x: _Ctx) -> dict:
             r_hi = D.round_hours(sum(iv[1] for _, iv in mine) / 60) if mine else None
             r.update(lo=r_lo, hi=r_hi, form=None if not mine else "under_10" if r_hi < 10 else "up_to" if r_lo == 0 else "about",
                      at_least=any(_week_plus(f, iv, by_size) for f, iv in mine))
+        base = _hours_base(x, split, rows, in_hours, large)
     out = _panel("all", None, len(in_hours), notes, label=label, answers_used=answers_used,
                  answers_given=sum(len(v) for v in by_size.values()), needed=floor, large=len(large), unsized=unsized,
                  large_counted=large_counted, large_in_hours=large_in_hours,
@@ -1066,8 +1067,32 @@ def _where(x: _Ctx) -> dict:
                  rows=rows, sizes=sizes, meetings=_meetings(x), claude_code=_claude_code(x))
     if x.resume:                                        # stage 3 (1): the resume's floors, said (needed is its per-size floor)
         out["needed_total"] = D.min_answers(x.cfg)["resume_total"]
+        out.update(base)                                # stage 3 fix pass (1): the hours' base, said beside them
     _tag_note(x, "where", out["notes"], several)
     return out
+
+
+def _hours_base(x: _Ctx, split: str, rows: list, in_hours: list, large: list) -> dict:
+    """Resume only (stage 3 fix pass, item 1; §16.7, nothing left out silently): the base of the hours. Each row (each key)
+    gains `finished` (its finished tasks, counted as Flow and `months.projects` count them), `in_hours` (those in the hours,
+    its `tasks`) and `not_in_hours` (neither in the hours nor counted beside them as large: no size, no close day of their
+    own, or counted through their steps); a key whose finished tasks are all outside the hours gets a row of its own (no
+    hours, `share` None). Returns the panel's same three totals. Rows are changed in place."""
+    all_time = x.rng[0] is None
+    fin: dict[str, int] = {}
+    for f in x.counted:
+        if f["finished"] and (_within(f["close_day"], x.rng) or (all_time and f["changeover"])):
+            for k in _keys(f, split):
+                fin[k] = fin.get(k, 0) + 1
+    have = {r["key"] for r in rows}
+    rows += [{"key": k, "share": None, "tasks": 0, "large": 0, "lo": None, "hi": None, "form": None, "at_least": False}
+             for k in sorted(set(fin) - have)]
+    for r in rows:
+        r["finished"] = fin.get(r["key"], 0)
+        r["in_hours"] = r["tasks"]
+        r["not_in_hours"] = max(0, r["finished"] - r["tasks"] - r["large"])
+    total = sum(fin.values())
+    return {"finished": total, "in_hours": len(in_hours), "not_in_hours": max(0, total - len(in_hours) - len(large))}
 
 
 def _week_plus(f: dict, iv, by_size: dict) -> bool:
@@ -1822,8 +1847,8 @@ def compute(rec: Record, cfg, params: dict, today: date, audience: str = "privat
     whatever was asked. Resume: RESUME_PANELS, split project (so Flow, Follow-through and Where it went give a row per key),
     any period. Only under either are `months` and the stage 2 additions to Kinds, Signals, Follow-through and Multi-step
     work computed (`_Ctx.public`), and only under the resume its floors and its five additions (`_Ctx.resume`: per-key hour
-    ranges in `where.rows`, `months.active`, `follow.lived_rows`, `finished_or_worked.tagged_by_project`), so every private
-    and every public answer is what it was."""
+    ranges in `where.rows`, `months.active`, `follow.lived_rows`, `finished_or_worked.tagged_by_project`; and since the fix
+    pass the hours' base, `_hours_base`), so every private and every public answer is what it was."""
     if audience not in AUDIENCES:
         raise ValueError(f"no such audience here: {audience!r}")
     if audience != "private" and rec.audience != audience:

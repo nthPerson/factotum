@@ -156,7 +156,9 @@ def test_a_resume_approval_answers_to_the_resume_walk(conn, hworld):
     for aud in (["resume"], ["public", "resume"]):
         with pytest.raises(H.Refused) as e:
             H.approve(conn, cfg, r["id"], text=text, rev=r["rev"], ticked=ticks(aud), audiences=aud)
-        assert (e.value.status, e.value.why, str(e.value)) == (409, "hidden", H.WORDS["hidden"]), aud
+        # the fix pass (item 9) moved this pin on purpose: only the resume's list refuses D's public name, so the sentence
+        # says the resume, alone or with the public page
+        assert (e.value.status, e.value.why, str(e.value)) == (409, "hidden", H.WORDS["hidden_resume"]), aud
         conn.rollback()
         after = row(conn, g)
         assert (after["rev"], after["text"], after["public_at"], after["resume_at"]) == (r["rev"], None, None, None), aud
@@ -168,3 +170,18 @@ def test_a_resume_approval_answers_to_the_resume_walk(conn, hworld):
     out = H.approve(conn, cfg, r["id"], text=own, rev=out["rev"], ticked=fl, audiences=["resume"])
     conn.commit()
     assert out["resume_at"] and out["public_at"] is None and row(conn, g)["text"] == own
+
+
+def test_the_refusal_names_the_audience_whose_list_refused(conn, hworld):
+    """Stage 3 fix pass, item 9: B's alias is hidden from both lists. Refused for the public page alone, the public page's
+    sentence; for the resume alone, the resume's; for both, the public page's. The code is `hidden` every time."""
+    cfg, g = hworld
+    r = _drafted(conn, cfg, g)
+    text = "Shared the beds with " + PW.MARKERS["b_alias"] + "."
+    for aud, want in ((["public"], "hidden"), (["resume"], "hidden_resume"), (["public", "resume"], "hidden")):
+        ticks = [f["word"] for f in H.flags(conn, cfg, text, g, aud=aud)]
+        with pytest.raises(H.Refused) as e:
+            H.approve(conn, cfg, r["id"], text=text, rev=r["rev"], ticked=ticks, audiences=aud)
+        assert (e.value.status, e.value.why, str(e.value)) == (409, "hidden", H.WORDS[want]), aud
+        conn.rollback()
+    assert H.WORDS["hidden_resume"] == "That sentence holds a name that cannot go in the resume: edit it out."

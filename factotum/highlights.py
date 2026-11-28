@@ -78,6 +78,7 @@ WORDS = {
     "shape": "A highlight is one sentence of at most 30 words.",
     "flagged": "Some words are flagged: edit them out, or tick each one to keep it.",
     "hidden": "That sentence holds a name that cannot go on the public page: edit it out.",
+    "hidden_resume": "That sentence holds a name that cannot go in the resume: edit it out.",     # stage 3 fix pass, item 9
     "drafted": "Task-{id}: a highlight drafted, {n} flagged",
     "failed": "Task-{id}: {code}, discarded; a tap drafts it again",
     "skipped": "Task-{id}: {why}",
@@ -803,11 +804,12 @@ def approve(w, cfg, hid, *, text, rev, ticked, audiences) -> dict:
     if any(f["word"].casefold() not in ok for f in fl):
         raise Refused(409, WORDS["flagged"], flags=fl)
     # the walk of each audience named would refuse it: no tick keeps it (fix pass, item 2); the resume answers to its own
-    # hidden list as the public page does to its own (stage 3, ruling a2)
+    # hidden list as the public page does to its own (stage 3, ruling a2); the sentence names the audience whose list refused,
+    # the public page's when both do (stage 3 fix pass, item 9)
     from . import stats_public
-    for aud in named:
+    for aud in [a for a in ("public", "resume") if a in named]:
         if stats_public.hidden_in(words, stats_public.forbidden(w, cfg, aud)):
-            raise Refused(409, WORDS["hidden"], why="hidden")
+            raise Refused(409, WORDS["hidden" if aud == "public" else "hidden_resume"], why="hidden")
     at = now_iso()
     same = words == row["text"]
     stamps = {a: at if a in named else (row[f"{a}_at"] if same else None) for a in V.AUDIENCES}

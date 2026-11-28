@@ -208,7 +208,7 @@ def test_a_ticked_hidden_name_is_refused_for_every_audience(conn, world):
     ticks = [f["word"] for f in H.flags(conn, both, text, g, aud=["resume"])]
     with pytest.raises(H.Refused) as e:                                      # the resume alone: refused by its own hidden list
         H.approve(conn, both, r["id"], text=text, rev=r["rev"], ticked=ticks, audiences=["resume"])
-    assert (e.value.status, e.value.why) == (409, "hidden")
+    assert (e.value.status, e.value.why, str(e.value)) == (409, "hidden", H.WORDS["hidden_resume"])     # stage 3 fix pass, item 9
     conn.rollback()
     after = row(conn, g)
     assert (after["rev"], after["text"], after["resume_at"], after["state"]) == (r["rev"], None, None, "draft")

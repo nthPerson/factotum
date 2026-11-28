@@ -47,6 +47,8 @@ WORDS = {
     "title": "# Resume context",
     "covers": "Covers {from} to {to}.",                                                    # D 2647, as days
     "cut": "{n} rows were left out to keep this short; the Stats tab's Resume context has them all.",
+    "cut_one": "1 row was left out to keep this short; the Stats tab's Resume context has it.",
+    "too_long": "This span is too long for one answer; ask for a shorter span, or open Resume context on the Stats tab.",
     "all_head": "All the work counted here",
     "finished": "Tasks finished: {n}",
     "not_named": ", {k} of them in work not named here",                                   # D 2291, 2627
@@ -55,15 +57,39 @@ WORDS = {
     "signals": "Signals",
     "active": "Active from {first} to {last}.",
     "active_one": "Active in {month}.",
-    "effort": "Effort: {hours}, {how}.",
-    "effort_large": "Effort: {n} large tasks, a few days to several weeks each.",
+    # the effort line says its base (fix pass, item 1; §16.7): which of the finished tasks the hours are for, and why the rest
+    # are not in them, so "Tasks finished: 29" beside it can never read as 29 tasks in those hours
+    "effort": "Effort: {hours} for {base}, {how}{large}{rest}.",
+    "effort_large": "Effort: large tasks, a few days to several weeks each, for {base}{rest}.",
+    "effort_large_one": "Effort: a large task, a few days to several weeks, for {base}{rest}.",
+    "effort_none": "Effort: not estimated; the {n} tasks finished are not in the hours (no size, no close day of their own, or "
+                   "counted through their steps).",
+    "effort_none_one": "Effort: not estimated; the 1 task finished is not in the hours (no size, no close day of its own, or "
+                       "counted through its steps).",
+    "base_all": "all {n} tasks finished",
+    "base_one": "the 1 task finished",
+    "base_some": "{n} of the {of} tasks finished",
+    "rest": "; the other {n} are not in the hours (no size, no close day of their own, or counted through their steps)",
+    "rest_one": "; the other 1 is not in the hours (no size, no close day of its own, or counted through its steps)",
     "at_least": "at least ",
     "hours_about": "about {lo} to {hi} hours",
-    "hours_up_to": "up to {hi} hours",
+    "hours_up_to": "up to {hours}",
     "hours_under": "under 10 hours",
-    "from_answers": "estimated from your answers on {n} tasks",                            # D 2614
+    "from_answers": "estimated from your answers",                                         # D 2614; the number once, m_answers
     "from_sizes": "estimated from task sizes, not yet checked against your answers",       # D 2615
     "large": "; plus {n} large tasks, a few days to several weeks each",                   # D 2616
+    "large_one": "; plus 1 large task, a few days to several weeks",
+    # a counted noun that reads right at 1 (fix pass, item 10): `_count` picks the pair, never a number word
+    "n_step": "{n} step",
+    "n_steps": "{n} steps",
+    "n_task": "{n} task",
+    "n_tasks": "{n} tasks",
+    "n_hour": "{n} hour",
+    "n_hours": "{n} hours",
+    "n_week": "{n} week",
+    "n_weeks": "{n} weeks",
+    "n_day": "{n} day",
+    "n_days": "{n} days",
     "meetings": "About {n} hours of recorded meetings.",                                   # D 2617
     "meetings_one": "About an hour of recorded meetings.",
     "meetings_under": "Under an hour of recorded meetings.",
@@ -73,10 +99,11 @@ WORDS = {
             "{lapsed} let lapse; {outside_rate} outside the rate.",
     "came_dropped": "{came} came due: {on_time} on time, {within_day} within a day, {late} late, {missed} missed, {aside} set "
                     "aside, {dropped_after} dropped after the day, {lapsed} let lapse; {outside_rate} outside the rate.",
-    "usual": " Late ones were usually {n} days late.",
+    "usual": " Late ones were usually {days} late.",
     "usual_one": " Late ones were usually a day late.",
     "since": " Since {month}.",
     "imported_outside": " Before that, {n} outside deadlines closed as recorded by the tools of the time.",   # D 2602
+    "imported_outside_one": " Before that, 1 outside deadline closed as recorded by the tools of the time.",
     "kinds_of": "Kinds of work: {rows}.",
     "kind_row": "{name} {n} of {of} ({pct}%)",
     "skills_of": "Skills: {rows}.",
@@ -88,12 +115,17 @@ WORDS = {
     "c_delivered": "Delivered",
     "c_short": "On short notice",
     "multi": "Multi-step work",
-    "multi_done": "Multi-step work finished in {month}, {n} steps",                        # D 2610
-    "goal_done": "A long-term goal reached in {month}, {n} steps",                         # D 2611
-    "multi_open": "Multi-step work in progress, {closed} of {n} steps closed",
-    "goal_open": "A long-term goal in progress, {closed} of {n} steps closed",
-    "left_open": ", with {n} steps left open",
-    "span": ", across about {n} weeks",                                                    # D 2606
+    "multi_done": "Multi-step work finished in {month}, {steps}",                          # D 2610
+    "goal_done": "A long-term goal reached in {month}, {steps}",                           # D 2611
+    # a reached one with a resume highlight (fix pass, item 4): his words as he ended them, then the month and the steps
+    "hl_done": "; finished in {month}, {steps}",
+    "hl_done_new": " Finished in {month}, {steps}",
+    "hl_goal": "; a long-term goal reached in {month}, {steps}",
+    "hl_goal_new": " A long-term goal reached in {month}, {steps}",
+    "multi_open": "Multi-step work in progress, {closed} of {steps} closed",
+    "goal_open": "A long-term goal in progress, {closed} of {steps} closed",
+    "left_open": ", with {steps} left open",
+    "span": ", across about {weeks}",                                                       # D 2606
     "span_one": ", within about a week",
     "recorded": "; recorded in {month}",                                                   # §16.11
     "kinds_line": "; kinds: {list}",
@@ -110,6 +142,7 @@ WORDS = {
     "m_classes": "Outside deadlines and your own commitments are two figures and are never added.",
     "m_effort": "Effort is an estimate from task sizes and your answers, never a record of hours; one piece of work may be "
                 "counted twice where two tasks stand for it.",
+    "m_answers": "Effort ranges are estimated from your answers on {tasks}.",              # fix pass, item 2: the number once
     "m_tags": "Kinds of work, skills and signals were tagged by a language model and can be corrected by you.",
     "m_longterm": "A long-term goal is work you marked as one.",
     "m_imported": "Records before {month} were imported from your Notion task list. Their finish dates are Notion's and were "
@@ -153,7 +186,7 @@ class Export:
     to: str | None
     reasons: list[str] = field(default_factory=list)
     conflicts: list[dict] = field(default_factory=list)    # [{slot, name}]: HIS only (the page route's `private`)
-    cut: int = 0
+    cut: int = 0                                   # rows and lines the tool's budget left out; -1: the too_long sentence alone
 
 
 # ---- the span -------------------------------------------------------------------------------------------------------------------
@@ -250,16 +283,18 @@ def _within(day, rng) -> bool:
 
 
 def _effort(w: dict | None, where: dict) -> dict | None:
-    """One key's effort from its Where it went row (`lo`, `hi`, `form`, `at_least`, `large`) and the panel's label."""
+    """One key's effort from its Where it went row (`lo`, `hi`, `form`, `at_least`, `large`, and its base: `finished`,
+    `in_hours`, `not_in_hours`) and the panel's label. The export sums nothing: every count is the engine's."""
     if not isinstance(w, dict):
         return None
-    large = _int(w.get("large"))
+    large, rest = _int(w.get("large")), _int(w.get("not_in_hours"))
     form = w.get("form") if w.get("form") in ("about", "up_to", "under_10") else None
-    if form is None and large <= 0:
+    if form is None and large <= 0 and rest <= 0:
         return None
     checked = where.get("label") == "checked"
     return {"form": form, "lo": _int(w.get("lo")), "hi": _int(w.get("hi")), "at_least": w.get("at_least") is True,
-            "how": "from_answers" if checked else "from_sizes", "answers": _int(where.get("answers_used")), "large": large}
+            "how": "from_answers" if checked else "from_sizes", "large": large, "finished": _int(w.get("finished")),
+            "in_hours": _int(w.get("in_hours")), "rest": rest}
 
 
 def _meetings(where: dict, key: str) -> float | None:
@@ -320,7 +355,8 @@ def _sort_key(r):
 
 def _multi_line(row: dict, names: dict, highlight: Label | None) -> dict:
     """One multi-step task's line, never its name: a reached one as its resume highlight if it has one, else in fixed words;
-    an open one in fixed words; the steps, the span, when it was recorded, its kinds and skills by shown name."""
+    an open one in fixed words; the steps, the span (reached work only, §15; fix pass, item 8), when it was recorded, its
+    kinds and skills by shown name."""
     reached = row.get("reached_on") is not None
     steps, closed = _int(row.get("steps")), _int(row.get("closed"))
     kind = ("goal_done" if row.get("longterm") else "multi_done") if reached else (
@@ -328,7 +364,7 @@ def _multi_line(row: dict, names: dict, highlight: Label | None) -> dict:
     days = row.get("span_days")
     line = {"kind": kind, "month": _month(row.get("reached_on")), "steps": steps, "closed": closed,
             "left_open": max(0, steps - closed) if reached else 0,
-            "weeks": int(days / 7 + 0.5) if isinstance(days, int) and not isinstance(days, bool) and days >= 0 else None,
+            "weeks": int(days / 7 + 0.5) if reached and isinstance(days, int) and not isinstance(days, bool) and days >= 0 else None,
             "recorded": _month(row.get("recorded_on")),
             "kinds": [Label(names["type"][k], "kind") for k in sorted(row.get("types") or [], key=lambda k: names["type"].get(k, k).casefold())
                       if k in names["type"]],
@@ -417,6 +453,10 @@ def build(inp: dict, cfg, today: date) -> dict:
     other = {"finished": other_finished, "effort": _effort(w, where), "meetings": _meetings(where, V.OTHER), "classes": cls,
              "since": since, "imported": imported}
     tree["other"] = other if (V.OTHER in active or other_finished or other["effort"] or other["meetings"] or cls or imported) else None
+    # the answers the checked hours rest on are said once, in the method notes (fix pass, item 2), when some line gives hours
+    efforts = [pr["effort"] for pr in projects] + ([other["effort"]] if tree["other"] else [])
+    n = _int(where.get("answers_used"))
+    tree["answers"] = n if where.get("label") == "checked" and n > 0 and any(e and e["form"] for e in efforts) else None
     cov = res.get("coverage") or {}
     tree["imported"] = _month(cov.get("history_since")) if cov.get("imported") and cov.get("history_since") else None
     return tree
@@ -469,15 +509,32 @@ def _name(v) -> str:
     return md(v.text) if isinstance(v, Label) else WORDS[v]
 
 
+def _count(n: int, noun: str) -> str:
+    """A counted noun that reads right at 1 ("1 step", "2 steps"), from WORDS' paired entries (fix pass, item 10)."""
+    return WORDS[f"n_{noun}" if n == 1 else f"n_{noun}s"].format(n=n)
+
+
+def _base(n: int, of: int) -> str:
+    """Which of the finished tasks a figure is for: all of them, the one, or n of them."""
+    if n == of:
+        return WORDS["base_one"] if n == 1 else WORDS["base_all"].format(n=n)
+    return WORDS["base_some"].format(n=n, of=of)
+
+
 def _effort_line(e: dict) -> str:
+    """The effort line with its base said (fix pass, item 1): the hours are for `in_hours` of the `finished` tasks, the large
+    ones stand beside them, and the rest are said to be outside the hours; when none is in the hours, no hours at all."""
+    rest = "" if e["rest"] <= 0 else WORDS["rest_one"] if e["rest"] == 1 else WORDS["rest"].format(n=e["rest"])
+    if e["form"] is None and e["large"] <= 0:
+        return WORDS["effort_none_one"] if e["finished"] == 1 else WORDS["effort_none"].format(n=e["finished"])
     if e["form"] is None:
-        return WORDS["effort_large"].format(n=e["large"])
+        words = WORDS["effort_large_one"] if e["large"] == 1 else WORDS["effort_large"]
+        return words.format(base=_base(e["large"], e["finished"]), rest=rest)
     hours = (WORDS["hours_about"].format(lo=e["lo"], hi=e["hi"]) if e["form"] == "about" else
-             WORDS["hours_up_to"].format(hi=e["hi"]) if e["form"] == "up_to" else WORDS["hours_under"])
-    how = WORDS["from_answers"].format(n=e["answers"]) if e["how"] == "from_answers" else WORDS["from_sizes"]
-    if e["large"] > 0:
-        how += WORDS["large"].format(n=e["large"])
-    return WORDS["effort"].format(hours=(WORDS["at_least"] if e["at_least"] else "") + hours, how=how)
+             WORDS["hours_up_to"].format(hours=_count(e["hi"], "hour")) if e["form"] == "up_to" else WORDS["hours_under"])
+    large = "" if e["large"] <= 0 else WORDS["large_one"] if e["large"] == 1 else WORDS["large"].format(n=e["large"])
+    return WORDS["effort"].format(hours=(WORDS["at_least"] if e["at_least"] else "") + hours,
+                                  base=_base(e["in_hours"], e["finished"]), how=WORDS[e["how"]], large=large, rest=rest)
 
 
 def _meetings_line(h: float) -> str:
@@ -493,15 +550,19 @@ def _class_lines(classes: list, since, imported: int) -> list[str]:
                             missed=c["missed"], aside=c["aside"], dropped_after=c["dropped_after"], lapsed=c["lapsed"],
                             outside_rate=c["rate_out"])
         if c["usual"] is not None:
-            line += WORDS["usual_one"] if c["usual"] == 1 else WORDS["usual"].format(n=c["usual"])
+            line += WORDS["usual_one"] if c["usual"] == 1 else WORDS["usual"].format(days=_count(c["usual"], "day"))
         if since:
             line += WORDS["since"].format(month=_m(since))
         if c["cls"] == "outside" and imported:
-            line += WORDS["imported_outside"].format(n=imported)
+            line += _imported(imported)
         out += [f"### {WORDS[c['cls']]}", "", line, ""]
     if imported and not any(c["cls"] == "outside" for c in classes):
-        out += [f"### {WORDS['outside']}", "", WORDS["imported_outside"].format(n=imported).strip(), ""]
+        out += [f"### {WORDS['outside']}", "", _imported(imported).strip(), ""]
     return out
+
+
+def _imported(n: int) -> str:
+    return WORDS["imported_outside_one"] if n == 1 else WORDS["imported_outside"].format(n=n)
 
 
 def _figures(pr: dict) -> list[str]:
@@ -515,17 +576,22 @@ def _figures(pr: dict) -> list[str]:
 
 
 def _multi_text(ln: dict) -> str:
+    steps = _count(ln["steps"], "step")
     if "highlight" in ln:
+        # his words unchanged, ending as he ended them; then the month reached and the steps (fix pass, item 4): a new
+        # sentence after his own full stop, else a clause
         head = md(ln["highlight"].text)
-        head = head[:-1] if head.endswith(".") else head
+        new = head.endswith((".", "!", "?"))
+        key = ("hl_goal" if ln["kind"] == "goal_done" else "hl_done") + ("_new" if new else "")
+        head += WORDS[key].format(month=_m(ln["month"]), steps=steps)
     elif ln["kind"] in ("multi_done", "goal_done"):
-        head = WORDS[ln["kind"]].format(month=_m(ln["month"]), n=ln["steps"])
+        head = WORDS[ln["kind"]].format(month=_m(ln["month"]), steps=steps)
     else:
-        head = WORDS[ln["kind"]].format(closed=ln["closed"], n=ln["steps"])
+        head = WORDS[ln["kind"]].format(closed=ln["closed"], steps=steps)
     if ln["left_open"]:
-        head += WORDS["left_open"].format(n=ln["left_open"])
+        head += WORDS["left_open"].format(steps=_count(ln["left_open"], "step"))
     if ln["weeks"] is not None:
-        head += WORDS["span_one"] if ln["weeks"] <= 1 else WORDS["span"].format(n=ln["weeks"])
+        head += WORDS["span_one"] if ln["weeks"] <= 1 else WORDS["span"].format(weeks=_count(ln["weeks"], "week"))
     if ln["recorded"]:
         head += WORDS["recorded"].format(month=_m(ln["recorded"]))
     if ln["kinds"]:
@@ -540,7 +606,7 @@ def render(tree: dict) -> str:
     drawn through `md`. Ends with one newline."""
     L = [WORDS["first"].format(day=tree["day"]), "", WORDS["title"], "", WORDS["covers"].format(**{"from": tree["from"], "to": tree["to"]})]
     if tree.get("cut"):
-        L.append(WORDS["cut"].format(n=tree["cut"]))
+        L.append(WORDS["cut_one"] if tree["cut"] == 1 else WORDS["cut"].format(n=tree["cut"]))
     a = tree["all"]
     tot = WORDS["finished"].format(n=a["finished"]) + (WORDS["not_named"].format(k=a["other"]) if a["other"] > 0 else "")
     L += ["", f"## {WORDS['all_head']}", "", tot, ""]
@@ -572,7 +638,11 @@ def render(tree: dict) -> str:
     o = tree.get("other")
     if o:
         L += [f"## {WORDS['other_work']}", ""] + _figures(o) + _class_lines(o["classes"], o["since"], o["imported"])
-    L += [f"## {WORDS['method']}", ""] + [f"- {WORDS[k]}" for k in METHOD]
+    L += [f"## {WORDS['method']}", ""]
+    for k in METHOD:
+        L.append(f"- {WORDS[k]}")
+        if k == "m_effort" and tree.get("answers"):
+            L.append("- " + WORDS["m_answers"].format(tasks=_count(tree["answers"], "task")))
     if tree.get("imported"):
         L.append("- " + WORDS["m_imported"].format(month=_m(tree["imported"])))
     while L and L[-1] == "":
@@ -652,24 +722,72 @@ def walk(text: str, labels: list[Label], forbidden_: list[str], shipped) -> list
 LIST_KEYS = ("kinds", "skills", "signals")
 
 
-def _fit(tree: dict, frm, to, budget: int) -> tuple[dict, str]:
-    """Whole rows dropped from the end of the longest kinds, skills or signals list (All the work's, or a project's) until the
-    tool's JSON fits `budget`; never a heading, a total, a commitment, a multi-step line, a highlight or a method note."""
+def _longest_first(lists: list[tuple[tuple, list[int]]]) -> list[tuple]:
+    """The order whole items leave a set of lists: always from the end of the longest list (the first of the longest on a tie),
+    each item as its list's path plus its index."""
+    left = [list(ix) for _, ix in lists]
+    out = []
     while True:
-        text = render(tree)
-        if len(json.dumps({"text": text, "from": frm, "to": to, "cut": tree["cut"]}, ensure_ascii=False)) <= budget:
-            return tree, text
-        lists = [tree["all"][k] for k in LIST_KEYS if tree["all"][k]] + [pr[k] for pr in tree["projects"] for k in LIST_KEYS if pr[k]]
-        if not lists:
-            return tree, text
-        max(lists, key=len).pop()
-        tree["cut"] += 1
+        i = max(range(len(left)), key=lambda j: len(left[j]), default=None)
+        if i is None or not left[i]:
+            return out
+        out.append(lists[i][0] + (left[i].pop(),))
+
+
+def _units(tree: dict) -> list[tuple]:
+    """What the tool may leave out, in the order it leaves it (fix pass, item 6), each a whole line or a whole row: (1) the
+    kinds, skills and signals rows, All the work's and each project's (a project's line goes with its last row); (2) the
+    multi-step lines without a highlight; (3) the highlights (a highlighted multi-step line, then the Highlights rows); (4) the
+    descriptions, from the last project. Never the first line, a heading, a total, Tasks finished, an effort line, a
+    commitment line, Other work or a method note."""
+    ps = tree["projects"]
+    out = _longest_first([(("all", k), list(range(len(tree["all"][k])))) for k in LIST_KEYS]
+                         + [(("p", pi, k), list(range(len(pr[k])))) for pi, pr in enumerate(ps) for k in LIST_KEYS])
+    out += _longest_first([(("p", pi, "multi"), [i for i, ln in enumerate(pr["multi"]) if "highlight" not in ln])
+                           for pi, pr in enumerate(ps)])
+    out += _longest_first([(("p", pi, "multi"), [i for i, ln in enumerate(pr["multi"]) if "highlight" in ln])
+                           for pi, pr in enumerate(ps)] + [(("p", pi, "highlights"), list(range(len(pr["highlights"]))))
+                                                          for pi, pr in enumerate(ps)])
+    out += [("p", pi, "description") for pi in reversed(range(len(ps))) if ps[pi]["description"]]
+    return out
+
+
+def _drop(tree: dict, gone: set) -> dict:
+    """A copy of the tree without the units in `gone`, `cut` their count; the tree itself is not changed."""
+    keep = lambda path, xs: [x for i, x in enumerate(xs) if path + (i,) not in gone]
+    t = dict(tree, cut=len(gone), all=dict(tree["all"], **{k: keep(("all", k), tree["all"][k]) for k in LIST_KEYS}))
+    t["projects"] = [dict(pr, **{k: keep(("p", pi, k), pr[k]) for k in LIST_KEYS + ("multi", "highlights")},
+                          description=None if ("p", pi, "description") in gone else pr["description"])
+                     for pi, pr in enumerate(tree["projects"])]
+    return t
+
+
+def _fit(tree: dict, frm, to, budget: int) -> tuple[dict | None, str]:
+    """The tool's text under `budget` as whole JSON (fix pass, item 6): the fewest units of `_units`, in their order, left out
+    (found by halving, a handful of renders), `cut` their count; when even all of them leave it over, (None, WORDS["too_long"])."""
+    size = lambda t, text: len(json.dumps({"text": text, "from": frm, "to": to, "cut": t["cut"]}, ensure_ascii=False))
+    text = render(tree)
+    if size(tree, text) <= budget:
+        return tree, text
+    units = _units(tree)
+    lo, hi, best = 1, len(units), None
+    while lo <= hi:
+        mid = (lo + hi) // 2
+        t = _drop(tree, set(units[:mid]))
+        s = render(t)
+        if size(t, s) <= budget:
+            best, hi = (t, s), mid - 1
+        else:
+            lo = mid + 1
+    return best if best is not None else (None, WORDS["too_long"])
 
 
 def export(conn, cfg, today: date, frm=None, to=None, *, budget: int | None = None) -> Export:
     """span (ValueError) → visibility.problems(cfg, "resume") (any: refused, verbatim) → every project none: nothing_visible and
-    WORDS["nothing"], nothing built → inputs → build → render → walk (any: refused, no text). With `budget` (the tool's), rows
-    are cut to fit, and the cut text is walked again."""
+    WORDS["nothing"], nothing built → inputs → build → render → walk (any: refused, no text). With `budget` (the tool's), whole
+    lines and rows are cut to fit, and the cut text is walked again; when nothing left out makes it fit, the text is
+    WORDS["too_long"] and `cut` -1. Built, `frm` / `to` are the days the text says it covers (all time: `frm` None); refused
+    or nothing set, the days asked (fix pass, item 5)."""
     frm, to = span(frm, to)
     probs = V.problems(cfg, "resume")
     end = to or today.isoformat()
@@ -684,12 +802,16 @@ def export(conn, cfg, today: date, frm=None, to=None, *, budget: int | None = No
     found = walk(text, labs, inp["forbidden"], inp["shipped"])
     if found:
         return Export("refused", "", frm, end, found, SP.name_conflicts(name_slots(labs, inp["shipped"]), inp["forbidden"]), 0)
+    c_frm, c_to = (tree["from"] if frm else None), tree["to"]       # the span the text covers (`Covers …`)
     if budget is not None:
-        tree, text = _fit(tree, frm, end, budget)
+        cut, text = _fit(tree, c_frm, c_to, budget)
+        if cut is None:
+            return Export("ok", text, c_frm, c_to, [], [], -1)
+        tree = cut
         found = walk(text, labels_in(tree), inp["forbidden"], inp["shipped"])
         if found:
             return Export("refused", "", frm, end, found, [], 0)
-    return Export("ok", text, frm, end, [], [], tree["cut"])
+    return Export("ok", text, c_frm, c_to, [], [], tree["cut"])
 
 
 def file_name(e: Export) -> str:

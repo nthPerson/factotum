@@ -119,19 +119,24 @@ def test_the_text_reads_as_the_design_says(conn, hcfg, hand):
     mine = _section(t, f"## {LABEL}")
     assert mine[0] == DESC and mine[1] == "Active from October 2026 to November 2026."
     assert "Tasks finished: 10" in mine and "Kinds of work: Writing words 1 of 1 (100%)." in mine and "Skills: Python 1." in mine
-    assert "Effort: up to 10 hours, estimated from task sizes, not yet checked against your answers." in mine
+    # the fix pass moved these four pins on purpose: the effort line says its base (item 1), a highlighted goal keeps its month
+    # and steps (item 4), an open line has no span (item 8), and 1 reads "1 step" (item 10)
+    assert ("Effort: up to 10 hours for 7 of the 10 tasks finished, estimated from task sizes, not yet checked against your "
+            "answers; the other 3 are not in the hours (no size, no close day of their own, or counted through their steps).") in mine
     own = _section(t, "### Your own commitments")
     assert own == ["1 came due: 1 on time, 0 within a day, 0 late, 0 missed, 0 set aside, 0 let lapse; 0 outside the rate. "
                    "Since November 2026."]
     multi = _section(t, "### Multi-step work")
     assert multi == [
-        f"- {HL}, within about a week; recorded in November 2026; kinds: Writing words; skills: Python.",
-        "- Multi-step work finished in November 2026, 3 steps, with 1 steps left open, across about 2 weeks; recorded in November 2026.",
-        "- A long-term goal reached in November 2026, 1 steps, across about 2 weeks; recorded in November 2026.",
-        "- Multi-step work in progress, 1 of 2 steps closed, across about 3 weeks; recorded in November 2026.",
+        f"- {HL}; finished in November 2026, 2 steps, within about a week; recorded in November 2026; kinds: Writing words; "
+        "skills: Python.",
+        "- Multi-step work finished in November 2026, 3 steps, with 1 step left open, across about 2 weeks; recorded in November 2026.",
+        "- A long-term goal reached in November 2026, 1 step, across about 2 weeks; recorded in November 2026.",
+        "- Multi-step work in progress, 1 of 2 steps closed; recorded in November 2026.",
     ], multi
     other = _section(t, "## Other work")
-    assert other == ["Tasks finished: 2", "Effort: under 10 hours, estimated from task sizes, not yet checked against your answers."]
+    assert other == ["Tasks finished: 2", "Effort: under 10 hours for all 2 tasks finished, estimated from task sizes, not yet "
+                                          "checked against your answers."]
     method = _section(t, "## How these numbers are made")
     assert method[:3] == ["- " + SR.WORDS["m_exact"], "- " + SR.WORDS["m_left_out"], "- " + SR.WORDS["m_unnamed"]]
     assert method[-1] == "- Records before November 2026 were imported from your Notion task list. Their finish dates are Notion's and were not checked."
@@ -141,7 +146,7 @@ def test_the_text_reads_as_the_design_says(conn, hcfg, hand):
     assert w.state == "ok" and w.frm == "2026-11-19" and w.to == "2026-11-25"
     assert w.text.split("\n")[4] == "Covers 2026-11-19 to 2026-11-25."
     assert _section(w.text, "### Multi-step work") == [
-        "- Multi-step work in progress, 1 of 2 steps closed, across about 3 weeks; recorded in November 2026."]
+        "- Multi-step work in progress, 1 of 2 steps closed; recorded in November 2026."]
     assert _section(w.text, "## All the work counted here")[0] == "Tasks finished: 3, 1 of them in work not named here"
     assert _section(w.text, "### Your own commitments") == [
         "1 came due: 1 on time, 0 within a day, 0 late, 0 missed, 0 set aside, 0 let lapse; 0 outside the rate."]   # no "Since"
@@ -220,3 +225,118 @@ def test_his_words_cannot_change_the_documents_structure(conn, hcfg, hand):
         "### Your own commitments", "### Multi-step work", "### Highlights", "## Other work", "## How these numbers are made"]
     assert "1\\. Beds \\[see\\](http://example.invalid) \\<b\\>x\\</b\\> \\# end" in lines
     assert "- Done early \\#\\# Not a heading \\`\\`\\`" in lines
+
+
+# ---- the fix pass (2026-11-27) -----------------------------------------------------------------------------------------------
+
+CEDAR, CEDAR_LABEL = "Cedar plot", "Cedar Notes"            # made up: a detail project whose finished work is all outside the hours
+
+
+def _done(conn, cfg, project, n, day, effort=None, bucket=None) -> list[int]:
+    """`n` made-up tasks of `project` (no size unless `effort`), made 11-01 and done on `day`, each answered `bucket` if given."""
+    fields = lambda i: dict(name=f"Made-up extra {project} {i}", project=project, **({"effort": effort} if effort else {}))
+    ids = W._act(conn, cfg, [{"op": "create", "fields": fields(i)} for i in range(n)], "ui", "2026-11-01")["created"]
+    W._act(conn, cfg, [{"op": "done", "task_id": t} for t in ids], "ui", day, hh=22)
+    if bucket:
+        W._act(conn, cfg, [{"op": "time_answer", "task_id": t, "fields": {"bucket": bucket, "how": "later"}} for t in ids], "ui", day, hh=23)
+    return ids
+
+
+def _effort_of(text: str, head: str) -> str:
+    return next(ln for ln in _section(text, head) if ln.startswith("Effort:"))
+
+
+def test_the_effort_line_says_its_base(conn, hcfg, hand):
+    """Item 1 (§16.7, nothing left out silently): the reviewer's case. Seed Ledger's 10 finished tasks, 7 of them in the hours
+    (its three goals are counted through their steps); then 20 more finished with no size: the hours are the same, the line
+    now says they are for 7 of the 30 and that 23 are not in them, so "Tasks finished: 30" beside it cannot read as 30 tasks
+    in those hours. The engine's counts (resume only) add up to the finished count, row by row and in all. A detail project
+    whose finished tasks are all outside the hours says so and gives no hours; Other work the same."""
+    from factotum import stats
+    before = _effort_of(SR.export(conn, hcfg, TODAY).text, f"## {LABEL}")
+    assert before.startswith("Effort: up to 10 hours for 7 of the 10 tasks finished, ") and "; the other 3 are not in the hours" in before
+    _done(conn, hcfg, ALDER, 20, "2026-11-24")
+    t = SR.export(conn, hcfg, TODAY).text
+    mine = _section(t, f"## {LABEL}")
+    after = _effort_of(t, f"## {LABEL}")
+    assert "Tasks finished: 30" in mine and after != before
+    assert after == ("Effort: up to 10 hours for 7 of the 30 tasks finished, estimated from task sizes, not yet checked against "
+                     "your answers; the other 23 are not in the hours (no size, no close day of their own, or counted through "
+                     "their steps).")
+    res = stats.compute(stats.select(stats.read(conn, hcfg), hcfg, "resume"), hcfg, {"period": "all"}, TODAY, audience="resume")
+    where, months = res["panels"]["where"], res["panels"]["months"]
+    for r in where["rows"]:
+        assert r["finished"] == r["in_hours"] + r["large"] + r["not_in_hours"] == months["projects"][r["key"]]["finished"], r
+        assert r["in_hours"] == r["tasks"]
+    assert (where["finished"], where["in_hours"], where["not_in_hours"]) == (32, 9, 23)
+    assert where["finished"] == res["panels"]["flow"]["figures"]["finished"] == where["in_hours"] + where["large"] + where["not_in_hours"]
+    # a detail project with nothing in the hours; Other work with nothing in the hours (a span holding one unsized task of Birch)
+    hcfg["taxonomy"]["projects"].append({"name": CEDAR, "area": "Work", "weight": "low", "resume": "detail", "resume_name": CEDAR_LABEL})
+    _done(conn, hcfg, CEDAR, 2, "2026-11-24")
+    t = SR.export(conn, hcfg, TODAY).text
+    cedar = _section(t, f"## {CEDAR_LABEL}")
+    assert cedar[1:3] == ["Tasks finished: 2", "Effort: not estimated; the 2 tasks finished are not in the hours (no size, no close day "
+                                              "of their own, or counted through their steps)."], cedar
+    assert not any("hours for" in ln for ln in cedar)
+    _done(conn, hcfg, BIRCH, 1, "2026-11-25")
+    one = SR.export(conn, hcfg, TODAY, "2026-11-25", "2026-11-25").text
+    assert _section(one, "## Other work") == ["Tasks finished: 1", "Effort: not estimated; the 1 task finished is not in the hours "
+                                                                   "(no size, no close day of its own, or counted through its steps)."]
+
+
+def test_the_answers_are_counted_once_in_the_method_notes(conn, hcfg, hand):
+    """Item 2: Seed Ledger has 30 S and 10 M answers in the span; Other work holds one unanswered S task. Each project's line
+    says "estimated from your answers" with no number (the panel's 40 is not Other work's); the number is said once, in the
+    method notes."""
+    _done(conn, hcfg, ALDER, 30, "2026-11-25", "S", "hour")
+    _done(conn, hcfg, ALDER, 10, "2026-11-25", "M", "few_hours")
+    _done(conn, hcfg, BIRCH, 1, "2026-11-25", "S")
+    t = SR.export(conn, hcfg, TODAY, "2026-11-24", "2026-11-25").text
+    mine, other = _effort_of(t, f"## {LABEL}"), _effort_of(t, "## Other work")
+    assert mine.startswith("Effort: about ") and mine.endswith(" hours for all 40 tasks finished, estimated from your answers."), mine
+    assert other == "Effort: under 10 hours for the 1 task finished, estimated from your answers.", other
+    assert "- Effort ranges are estimated from your answers on 40 tasks." in _section(t, "## How these numbers are made")
+    assert t.count("answers on") == 1 and "answers on" not in mine + other
+    assert "answers on" not in SR.export(conn, hcfg, TODAY).text           # all time: XS is not checked, so no answers are said
+
+
+def test_a_highlighted_goal_keeps_its_month_and_steps(conn, hcfg, hand):
+    """Items 4 and 8: a reached goal with a resume highlight says his words as he ended them, then the month reached and its
+    steps, then the tails; a long-term one says so; an open line has no span (pinned in the first test too)."""
+    conn.execute("UPDATE highlights SET text = ? WHERE task_id = ?", (HL + ".", hand["g1"]))
+    conn.execute(HIGHLIGHT_ROW, (hand["g3"], "Kept the long trial going", W.at("2026-11-25")))
+    conn.commit()
+    multi = _section(SR.export(conn, hcfg, TODAY).text, "### Multi-step work")
+    assert multi[0] == (f"- {HL}. Finished in November 2026, 2 steps, within about a week; recorded in November 2026; kinds: "
+                        "Writing words; skills: Python.")
+    assert "- Kept the long trial going; a long-term goal reached in November 2026, 1 step, across about 2 weeks; recorded in November 2026." in multi
+    assert multi[-1] == "- Multi-step work in progress, 1 of 2 steps closed; recorded in November 2026."
+
+
+def test_a_count_of_one_reads_right():
+    """Item 10: every counted noun the text can hold reads right at 1, through one helper and paired words."""
+    assert [SR._count(n, w) for n, w in ((1, "step"), (2, "step"), (1, "task"), (1, "hour"), (1, "week"), (1, "day"), (0, "day"))] == \
+        ["1 step", "2 steps", "1 task", "1 hour", "1 week", "1 day", "0 days"]
+    line = {"kind": "multi_done", "month": "2026-11", "steps": 1, "closed": 0, "left_open": 1, "weeks": 2, "recorded": None,
+            "kinds": [], "skills": []}
+    assert SR._multi_text(line) == "- Multi-step work finished in November 2026, 1 step, with 1 step left open, across about 2 weeks."
+    assert SR._multi_text(dict(line, kind="multi_open", left_open=0, weeks=None)) == "- Multi-step work in progress, 0 of 1 step closed."
+    e = {"form": "up_to", "lo": 0, "hi": 12, "at_least": False, "how": "from_sizes", "large": 1, "finished": 3, "in_hours": 1, "rest": 1}
+    assert SR._effort_line(e) == ("Effort: up to 12 hours for 1 of the 3 tasks finished, estimated from task sizes, not yet checked "
+                                  "against your answers; plus 1 large task, a few days to several weeks; the other 1 is not in the "
+                                  "hours (no size, no close day of its own, or counted through its steps).")
+    assert SR._effort_line(dict(e, form=None, finished=2)) == ("Effort: a large task, a few days to several weeks, for 1 of the 2 "
+                                                               "tasks finished; the other 1 is not in the hours (no size, no close "
+                                                               "day of its own, or counted through its steps).")
+    own = SR._class_lines([{"cls": "own", "came": 1, "rate_out": 0, "on_time": 0, "within_day": 0, "late": 1, "missed": 0,
+                            "aside": 0, "dropped_after": 0, "lapsed": 0, "usual": 1}], None, 0)
+    assert own[2].endswith("; 0 outside the rate. Late ones were usually a day late.")
+    said = SR._class_lines([], None, 1)
+    assert said[2] == "Before that, 1 outside deadline closed as recorded by the tools of the time."
+    text = SR.render({"day": "2026-11-26", "from": "2026-11-01", "to": "2026-11-26", "cut": 1, "answers": 1,
+                      "all": {"finished": 1, "other": 0, "kinds": [], "skills": [], "signals": []}, "projects": [], "other": None,
+                      "imported": None})
+    assert "1 row was left out to keep this short; the Stats tab's Resume context has it." in text
+    assert "- Effort ranges are estimated from your answers on 1 task." in text
+    for k, v in SR.WORDS.items():                          # no fixed word holds a figure 1 beside a plural noun
+        assert not re.search(r"\b1 (steps|tasks|hours|weeks|days|rows|deadlines|projects)\b", v), k

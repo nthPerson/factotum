@@ -15,7 +15,7 @@ from test_public_page import LISTING
 BAD = "</pre><img src=x onerror=1>"
 FORBIDDEN = ("blocked", "dependency", "worked", "logged", "spent", "weekend", "day off", "working week", "verified", "accurate")
 
-RESUME_FUNCS = ("resumeQuery", "resumeFields", "resumeHtml", "resumeToggle", "resumeSync", "resumeRead", "resumeTap", "resumeCopy", "resumeDownload")
+RESUME_FUNCS = ("resumeQuery", "resumeFields", "resumeHtml", "resumeToggle", "resumeSync", "resumeRead", "resumeTap", "resumeCopy", "resumeSaid", "resumeDownload")
 PUBLIC_FUNCS = ("publicPreviewHtml", "publicHeadHtml", "publicSha", "publicStaleHtml", "publicHighlightsHtml", "publicHlItemHtml", "publicHlBase",
                 "publicHlFlags", "publicHlAuds", "publicHas", "publicConflictsHtml", "publicListsHtml", "publicNotesHtml", "publicActsHtml",
                 "publicFramesHtml", "publicSwitchCost", "publicAnswerHtml", "publicFlagsNow", "publicHlReady", "publicHlItem")
@@ -124,7 +124,9 @@ out.fetched = fetched.map(f => f[0]); out.clicked = clicked; out.revoked = revok
 fetchAnswer = () => ({ ok: false, status: 409, json: async () => ({ detail: 'Nothing here.' }) });
 await resumeDownload(); out.err = rs.error;
 """, {"ok": OK})
-    assert r["copied"] == [OK["text"]] and r["msg"] == "copied" and "Copied." in r["drawnMsg"] and r["failedMsg"] == "copyFailed"
+    # the fix pass (item 11) moved this pin on purpose: "Copied." is said on the button for a moment, then gone (this harness's
+    # setTimeout runs at once), so the section drawn after it reads "Copy" again
+    assert r["copied"] == [OK["text"]] and r["msg"] == "" and ">Copy</button>" in r["drawnMsg"] and r["failedMsg"] == "copyFailed"
     assert r["fetched"] == ["/api/stats/resume?from=2026-09-01&to=2026-11-30&format=md"]
     assert r["clicked"] == [{"href": "blob:1", "download": OK["file"]}] and r["revoked"] == ["blob:1"]
     assert r["calls"] == 0 and r["toasts"] == 0 and r["err"] == "Nothing here."
@@ -145,3 +147,45 @@ def test_every_fixed_word_passes_the_forbidden_list():
     for w in FORBIDDEN:
         assert w not in words, w
     assert "percent" not in words
+
+
+def test_opening_scrolls_the_section_into_view_once():
+    """Fix pass, item 11: on a phone the section opens far below the bar's button. Opening it scrolls the section into view
+    once, after the draw that shows it; a redraw, an answer arriving and a period's new read do not; closing does not."""
+    r = _run(r"""
+const box = { n: 0, scrollIntoView(o) { this.n++; this.o = o; } };
+document.getElementById = id => (id === 'st-resume-box' ? box : null);
+answer = path => (path.startsWith('/api/stats/resume') ? DATA.ok : {});
+stv.res = { range: DATA.range, params: { period: 'this_month' }, words: {} }; stv.at = Date.now(); stv.p.period = 'this_month';
+resumeToggle(); renderStats(); await settle();
+out.opened = box.n; out.opts = box.o;
+renderStats(); await settle();
+stv.res = { range: { from: '2026-10-01', to: '2026-10-31' }, params: { period: 'last_month' } }; stv.p.period = 'last_month';
+renderStats(); await settle();
+out.after = box.n; out.reads = calls.filter(c => c[0].startsWith('/api/stats/resume')).length;
+resumeToggle(); out.closed = box.n; out.open = stv.resume.open;
+""", {"ok": OK, "range": RANGE})
+    assert r["opened"] == 1 and r["opts"] == {"block": "start"}
+    assert r["after"] == 1 and r["reads"] == 2 and r["closed"] == 1 and r["open"] is False
+
+
+def test_copied_is_said_on_the_button_without_a_redraw():
+    """Fix pass, item 11: after a copy the button itself reads "Copied." for a moment (set in place: no redraw, so the text
+    box keeps its scroll), then "Copy" again; a refused clipboard draws its sentence and puts the box's scroll back."""
+    r = _run(r"""
+const btn = { t: [], set textContent(v) { this.t.push(v); } }, pre = { scrollTop: 120 }, fresh = { scrollTop: 0 };
+let r0 = 0;
+document.getElementById = id => (id === 'rs-copy' ? btn : id === 'rs-text' ? (renders > r0 ? fresh : pre) : null);
+const rs = stv.resume; Object.assign(rs, { open: true, res: DATA.ok });
+out.copiedHtml = resumeHtml(Object.assign({}, rs, { msg: 'copied' }), RESUME_WORD);
+clip = { writeText: t => { copied.push(t); return Promise.resolve(); } };
+r0 = renders; resumeTap('copy'); await settle();
+out.said = btn.t.slice(); out.redraws = renders - r0; out.msg = rs.msg; out.copied = copied.slice();
+clip = null; r0 = renders; resumeTap('copy');
+out.failedMsg = rs.msg; out.failRedraws = renders - r0; out.scroll = fresh.scrollTop;
+out.failedHtml = resumeHtml(rs, RESUME_WORD);
+""", {"ok": OK})
+    assert 'id="rs-copy" data-rs="copy" aria-live="polite">Copied.</button>' in r["copiedHtml"] and "data-rs-msg" not in r["copiedHtml"]
+    assert r["said"] == ["Copied.", "Copy"] and r["redraws"] == 0 and r["msg"] == "" and r["copied"] == [OK["text"]]
+    assert r["failedMsg"] == "copyFailed" and r["failRedraws"] == 1 and r["scroll"] == 120
+    assert "Copying did not work here. Select the text and copy it." in r["failedHtml"] and ">Copy</button>" in r["failedHtml"]

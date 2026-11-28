@@ -538,8 +538,8 @@ def tasks_stats(ctx: Context, args: dict) -> dict:
 RESUME_DESC = ("The owner's resume context for a span: a private Markdown document Factotum builds from his own task records, one "
                "section per project he marked for the resume (named only by the name he chose), with work in projects he does not "
                "name counted and never named. `from` and `to` are days (YYYY-MM-DD), both or neither (neither: all time). Every "
-               "name in it is the owner's own wording and every number is exact: use them as given and add no figure of your own. "
-               "Read-only; the owner checks it before it is pasted anywhere.")
+               "count in it is exact; hours are estimates and are labelled as such; names are the labels the owner chose to show. "
+               "Use them as given and add no figure of your own. Read-only; the owner checks it before it is pasted anywhere.")
 
 
 def resume_answer(e) -> dict:
@@ -559,12 +559,19 @@ def resume_answer(e) -> dict:
 def stats_resume_tool(ctx: Context, args: dict) -> dict:
     """Task stats 3: the resume export (`stats_resume.export`) on this context's `query_only` connection, fitted under
     TOOL_BUDGET. Writes nothing: no row, no setting, no egress row (ruling a8); a chat turn's child records the digit runs
-    of the text it returned, as `tasks_stats` does, so a Stats-box reply quoting them is not withheld (ruling a9)."""
+    of the text it returned, as `tasks_stats` does, so a Stats-box reply quoting them is not withheld (ruling a9). A bad span
+    (checked before the export) is its own sentence; ANY other error inside the export is the one refusal sentence, its type
+    only on the server's stderr, never its message (it may hold a name; fix pass, item 7)."""
     from . import stats_resume
     try:
-        e = stats_resume.export(ctx.conn, ctx.cfg, ctx.today, args.get("from"), args.get("to"), budget=TOOL_BUDGET)
+        stats_resume.span(args.get("from"), args.get("to"))
     except ValueError:
         raise ToolError(stats_resume.WORDS["bad_span"])
+    try:
+        e = stats_resume.export(ctx.conn, ctx.cfg, ctx.today, args.get("from"), args.get("to"), budget=TOOL_BUDGET)
+    except Exception as ex:                                  # noqa: BLE001: fail closed, nothing of the error reaches the model
+        print(f"stats_resume: the export failed ({type(ex).__name__})", file=sys.stderr)
+        return {"refused": stats_resume.WORDS["refused_tool"]}
     out = resume_answer(e)
     if ctx.run_dir and "text" in out:
         ctx.record("stats", {"numbers": sorted(set(_RUN.findall(out["text"]))), "said": None})

@@ -9195,7 +9195,7 @@
     if (!v || !v.open) return '';
     const shell = (state, body) => `<section class="stresumebox" id="st-resume-box" data-rs-state="${state}">${body}</section>`;
     const retry = `<button class="btn small" id="rs-retry" data-rs="retry">${esc(w.retry)}</button>`;
-    const msg = v.msg ? `<p class="hint${v.msg === 'copyFailed' ? ' warn' : ''}" role="status" data-rs-msg>${esc(w[v.msg] || '')}</p>` : '';
+    const msg = v.msg === 'copyFailed' ? `<p class="hint warn" role="status" data-rs-msg>${esc(w.copyFailed)}</p>` : '';
     const err = v.error ? `<p class="hint warn" role="status" data-rs-error>${esc(statsFill(w.failed, { why: v.error }))} ${retry}</p>` : '';
     if (!v.res) return v.error ? shell('failed', err) : shell('loading', `<div class="empty">${esc(w.loading)}</div>`);
     const f = resumeFields(v.res);
@@ -9210,11 +9210,17 @@
     const span = f.from && f.to ? `${statsDay(f.from, 'full')} to ${statsDay(f.to, 'full')}` : '';
     return shell('ok', `<h3>${esc(span ? statsFill(w.head, { span }) : w.open)}</h3><p class="hint">${esc(w.sub)}</p>` + err
       + `<pre class="resumetext" id="rs-text">${esc(f.text)}</pre>`
-      + `<div class="resumeacts"><button class="btn small" id="rs-copy" data-rs="copy">${esc(w.copy)}</button> <button class="btn small" id="rs-download" data-rs="download"${v.busy ? ' disabled' : ''}>${esc(w.download)}</button></div>${msg}`
+      + `<div class="resumeacts"><button class="btn small" id="rs-copy" data-rs="copy" aria-live="polite">${esc(v.msg === 'copied' ? w.copied : w.copy)}</button> <button class="btn small" id="rs-download" data-rs="download"${v.busy ? ' disabled' : ''}>${esc(w.download)}</button></div>${msg}`
       + `<p class="hint">${esc(w.highlights)} <a href="/stats/publish" id="rs-preview" data-pub="open">${esc(w.previewLink)}</a></p>`);
   }
-  // The section opened or closed; opened, it reads at the next draw (resumeSync).
-  function resumeToggle() { stv.resume.open = !stv.resume.open; stv.resume.msg = ''; render(); }
+  // The section opened or closed; opened, it reads at the next draw (resumeSync) and its heading is scrolled into view once, here
+  // after the draw that shows it (on a phone it opens far below the bar's button); never on a redraw or a period's new read.
+  function resumeToggle() {
+    const rs = stv.resume;
+    rs.open = !rs.open; rs.msg = ''; render();
+    const box = rs.open ? document.getElementById('st-resume-box') : null;
+    if (box && typeof box.scrollIntoView === 'function') box.scrollIntoView({ block: 'start' });
+  }
   // Called by renderStats: while open, read the route when the tab's period is not the one held (a period changed while open reads
   // again; an older answer is dropped by its number). Waits for the tab's own answer, which holds the range.
   function resumeSync(r) {
@@ -9253,8 +9259,23 @@
     const rs = stv.resume, f = resumeFields(rs.res);
     let p = null;
     try { p = navigator.clipboard && typeof navigator.clipboard.writeText === 'function' ? navigator.clipboard.writeText(f.text) : null; } catch (_) { p = null; }
-    if (!p) { rs.msg = 'copyFailed'; render(); return; }
-    Promise.resolve(p).then(() => { rs.msg = 'copied'; render(); }, () => { rs.msg = 'copyFailed'; render(); });
+    if (!p) { resumeSaid('copyFailed'); return; }
+    Promise.resolve(p).then(() => resumeSaid('copied'), () => resumeSaid('copyFailed'));
+  }
+  // Copy's answer, said without losing the text box's scroll: "Copied." on the button for a moment, set in place; a refusal drawn
+  // under the buttons with the box's scroll put back after the draw.
+  function resumeSaid(key) {
+    const rs = stv.resume, btn = document.getElementById('rs-copy');
+    rs.msg = key;
+    if (key === 'copied') {
+      if (btn) btn.textContent = RESUME_WORD.copied;
+      setTimeout(() => { if (rs.msg === 'copied') rs.msg = ''; const b = document.getElementById('rs-copy'); if (b) b.textContent = RESUME_WORD.copy; }, 1500);
+      return;
+    }
+    const pre = document.getElementById('rs-text'), top = pre ? pre.scrollTop : 0;
+    render();
+    const again = document.getElementById('rs-text');
+    if (again && top) again.scrollTop = top;
   }
   // Download: the server's own bytes (format=md for the span held) saved under the server's file name; nothing else is sent.
   async function resumeDownload() {
