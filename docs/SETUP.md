@@ -3168,7 +3168,7 @@ The first run, on the documents head with `-n 8`: **6542 passed, 2 skipped** in 
 `tests/review_said.py`, `factotum/aloud/turns.py`) show no diff against main, `TYPED_STMTS` 265 and `VOICE_STMTS` 155 did not move, and every private and public stats test passed unedited but the pins named below.
 The second run, on the final head:
 
-LEAD: second run
+with `-n 8` on the final code (the fix pass): **6552 passed, 2 skipped** in 564 s, no failure.
 
 The pins moved on purpose (the builders' reports): `tests/test_assist_schema.py::test_the_connectors_and_the_skills_tools_list_is_bb3ab54s_byte_for_byte` (the names added are exactly `tasks_stats` and
 `stats_resume`); `tests/test_stage4_agent.py::test_the_planner_skill_names_the_new_tools_and_phrases` (`skill-version: 2026-11-27` and the name); `tests/test_highlights_flags.py` (the test renamed
