@@ -22,14 +22,14 @@ def _const(name):
     return m.group(0)
 
 
-CONSTS = ("PUBLIC_WORD", "pub", "stv", "STATS_WORD", "TIME_WORD", "TAG_WORD", "tgs", "LOOKUP_WORD", "LOOKUP_SAY")
+CONSTS = ("RESUME_WORD", "PUBLIC_WORD", "pub", "stv", "STATS_WORD", "TIME_WORD", "TAG_WORD", "tgs", "LOOKUP_WORD", "LOOKUP_SAY")
 NEW = ("publicState", "publicRead", "publicDrawSoft", "publicTyping", "publicDraw", "publicGo", "publicLeave", "publicRefusal", "publicCall",
        "publicPreviewHtml", "publicHeadHtml", "publicSha", "publicFramesHtml", "publicHostHtml", "publicHostSync", "publicRefused", "publicListsHtml", "publicNotesHtml", "publicStaleHtml", "publicActsHtml", "publicAnswerHtml",
        "publicHas", "publicFlagsNow", "publicHlReady", "publicHlItem", "publicHlBase", "publicHlFlags", "publicHlAuds", "publicHighlightsHtml",
        "publicHlItemHtml", "publicHlSync", "publicHlDone", "publicHlApprove", "publicHlAct", "publicHlDraft", "publicHlReached", "publicConfirm",
        "publicPublish", "publicDownload", "publicLater", "taskHighlightHtml", "publicSettingsHtml", "publicClick", "publicInput",
        "publicConflictsHtml", "publicSwitchCost")                       # the fix pass's two
-FUNCS = NEW + ("addressOf", "parseAddress", "setAddress", "applyAddress", "followPath", "renderStats", "detailAsyncHtml", "statsSettingsHtml",
+FUNCS = NEW + ("resumeQuery", "resumeFields", "resumeHtml", "resumeSync", "resumeRead", "addressOf", "parseAddress", "setAddress", "applyAddress", "followPath", "renderStats", "detailAsyncHtml", "statsSettingsHtml",
                "statsCanvasLine", "statsFill", "tagsState", "tagsSettingsHtml", "whatLeftHtml")
 
 HARNESS = r"""

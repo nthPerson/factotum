@@ -25,7 +25,7 @@ def _const(name):
     return m.group(0)
 
 
-CONSTS = ("STATS_WORD", "STATS_PANELS", "TIME_WORD", "TIME_KEYS", "BOX_PLACE", "DRAFT_BOXES", "folded", "stv", "TAG_WORD", "tgs")
+CONSTS = ("RESUME_WORD", "STATS_WORD", "STATS_PANELS", "TIME_WORD", "TIME_KEYS", "BOX_PLACE", "DRAFT_BOXES", "folded", "stv", "TAG_WORD", "tgs")
 NEW = ("statsClean", "statsFill", "statsDay", "statsSpanDays", "statsBarHtml", "statsPanelHtml", "statsFigsHtml", "statsColsHtml", "statsBarsHtml",
        "statsShareHtml", "statsRangeRowsHtml", "statsMsHtml", "statsTableHtml", "statsChartHtml", "statsNotesHtml", "statsKey", "statsCap",
        "statsSplitName", "statsFlowHtml", "statsFollowHtml", "statsWhereHtml", "statsMultiHtml", "statsSourcesHtml", "statsDaysHtml",
@@ -33,7 +33,7 @@ NEW = ("statsClean", "statsFill", "statsDay", "statsSpanDays", "statsBarHtml", "
        "statsQuery", "loadStats", "statsPlaceHtml", "statsFolded", "statsFold", "renderStats", "statsSet", "wireStats", "statsAnswer",
        "statsCanvasLine", "statsCanvasRead", "statsCanvasPoll", "statsSettingsClick", "statsSettingsChange", "statsSettingsHtml",
        "statsTagName", "statsKindsHtml", "statsSignalsHtml", "tagsSettingsHtml", "tagsState")
-FUNCS = NEW + ("statsHeadCount", "statsCount", "placeOf", "placeHtml", "closedBox", "typingNow", "isDraftBox", "sendTurn", "parseAddress", "load")
+FUNCS = NEW + ("resumeQuery", "resumeFields", "resumeHtml", "resumeSync", "resumeRead", "statsHeadCount", "statsCount", "placeOf", "placeHtml", "closedBox", "typingNow", "isDraftBox", "sendTurn", "parseAddress", "load")
 
 HARNESS = r"""
 const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));

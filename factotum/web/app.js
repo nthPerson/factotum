@@ -172,7 +172,9 @@
   // row shown, `listAnswered` the rows already answered shown; `canvasDays` the span Settings → Stats' Canvas read asks for (a page variable,
   // never a Settings key: 100 days at first); `more` Follow-through's lesser facts unfolded (kept here: a redraw rebuilds the panel); `publish`
   // the public work record's preview drawn in the tab's place while the address is /stats/publish (stage 2).
-  const stv = { p: { period: 'this_month', from: '', to: '', compare: false, split: 'none' }, res: null, list: null, loading: false, error: '', seq: 0, at: 0, tables: new Set(), listAll: false, listAnswered: false, canvasDays: 100, more: false, publish: false };
+  const stv = { p: { period: 'this_month', from: '', to: '', compare: false, split: 'none' }, res: null, list: null, loading: false, error: '', seq: 0, at: 0, tables: new Set(), listAll: false, listAnswered: false, canvasDays: 100, more: false, publish: false, resume: { open: false, res: null, key: null, q: '', loading: false, busy: false, error: '', seq: 0, msg: '' } };
+  // Stats stage 3: the resume context's fixed words (Stats tab, "Resume context"); the text itself is the server's, drawn as text.
+  const RESUME_WORD = { open: 'Resume context', hide: 'Hide the resume context', head: 'Resume context for {span}', sub: 'Private: built from your own records for the period above. Check it before pasting it anywhere.', loading: 'Building the resume context…', failed: 'The resume context could not be read: {why}', retry: 'Try again', copy: 'Copy', copied: 'Copied.', copyFailed: 'Copying did not work here. Select the text and copy it.', download: 'Download', refused: 'The resume context cannot be built until this is put right in your config file:', conflicts: 'These names would have named a project you do not name in the resume: give the entry a public_name in your tag lists, or retire it.', highlights: 'Highlights for the resume are approved on the public page\'s preview.', previewLink: 'Open the preview' };
   // Settings → Stats' tags section (stage 1b, Task 6): the way chosen per offer, the open accept box (its text is in `draft`), a refusal's words per place, the tap in flight, Check tags' cards and answers until saved, the last sitting's line, the poll's timer, the full view (GET /api/stats/tags) and its read.
   const tgs = { way: {}, box: null, msg: {}, busy: '', check: null, done: '', poll: 0, view: null, readAt: 0, reading: false, readErr: '' };
   // Stats stage 2 (Task 5): the public work record's fixed words (the preview at /stats/publish, Publish and Download, highlights, Settings → Stats'
@@ -8842,13 +8844,14 @@
   // The picker row (pure): Period, the custom range's two days only for `custom`, Compare (not for all time), Split. `days`: the period's
   // length for "Compare with the N days before". `set`: the result's `tags_set` (1b): a tag split is offered only for a list some counted
   // task has set, or while it is the split chosen.
-  function statsBarHtml(p, w, days, set) {
+  function statsBarHtml(p, w, days, set, resumeOpen) {
     const opt = (pairs, cur) => pairs.map(([v, l]) => `<option value="${esc(v)}"${v === cur ? ' selected' : ''}>${esc(l)}</option>`).join('');
     const rng = p.period === 'custom' ? `<span class="strange"><input type="date" id="st-from" value="${esc(p.from)}" aria-label="${esc(w.from)}"> ${esc(w.to)} <input type="date" id="st-to" value="${esc(p.to)}" aria-label="${esc(w.to)}"></span>` : '';
     const cw = /_week$/.test(p.period) ? w.compareWeek : /_month$/.test(p.period) ? w.compareMonth : days ? statsFill(w.compareDays, { n: days }) : '';
     const cmp = p.period !== 'all' && cw ? `<label class="stcmp"><input type="checkbox" id="st-compare"${p.compare ? ' checked' : ''}> ${esc(cw)}</label>` : '';
     return `<div class="stbar"><label class="stl per">${esc(w.period)} <select id="st-period" class="stperiod">${opt(w.periods, p.period)}</select></label>${rng}${cmp}`
-      + `<label class="stl spl">${esc(w.split)} <select id="st-split">${opt(w.splits.filter(([k]) => !['type', 'skill', 'signal'].includes(k) || k === p.split || !!(set && set[k] === true)), p.split)}</select></label></div>`;
+      + `<label class="stl spl">${esc(w.split)} <select id="st-split">${opt(w.splits.filter(([k]) => !['type', 'skill', 'signal'].includes(k) || k === p.split || !!(set && set[k] === true)), p.split)}</select></label>`
+      + `<button class="btn small stresume" id="st-resume" data-st-resume aria-expanded="${!!resumeOpen}">${esc(resumeOpen ? RESUME_WORD.hide : RESUME_WORD.open)}</button></div>`;
   }
   // One panel (pure): the folding heading with its base and era, the folded line (Python's head), the body only when open.
   function statsPanelHtml(key, title, base, era, head, body, folded) {
@@ -9174,6 +9177,107 @@
     Object.assign(stv, { res, list, loading: false, error: '', at: Date.now() });
     if (ui.tab === 'stats' && ui.page === null) render();
   }
+  // The resume context's address (pure): the tab's own answer's range as `from` / `to`, none for all time; `format` only for the download.
+  function resumeQuery(res, p, format) {
+    const q = new URLSearchParams(), r = res && res.range;
+    if (p && p.period !== 'all' && r && r.from && r.to) { q.set('from', String(r.from).slice(0, 10)); q.set('to', String(r.to).slice(0, 10)); }
+    if (format) q.set('format', format);
+    return q.toString();
+  }
+  // The one place that reads the route's keys (pure, over its JSON): state, from, to, text, file, reasons, private.conflicts.
+  function resumeFields(v) {
+    const o = v && typeof v === 'object' ? v : {}, pr = o.private && typeof o.private === 'object' ? o.private : {};
+    return { state: o.state, from: o.from, to: o.to, text: typeof o.text === 'string' ? o.text : '', file: typeof o.file === 'string' && o.file ? o.file : 'resume-context.md',
+      reasons: Array.isArray(o.reasons) ? o.reasons : [], conflicts: Array.isArray(pr.conflicts) ? pr.conflicts : [] };
+  }
+  // The section (pure): `v` is stv.resume, `w` RESUME_WORD. Nothing when closed. The server's text is drawn through esc and never changed.
+  function resumeHtml(v, w) {
+    if (!v || !v.open) return '';
+    const shell = (state, body) => `<section class="stresumebox" id="st-resume-box" data-rs-state="${state}">${body}</section>`;
+    const retry = `<button class="btn small" id="rs-retry" data-rs="retry">${esc(w.retry)}</button>`;
+    const msg = v.msg ? `<p class="hint${v.msg === 'copyFailed' ? ' warn' : ''}" role="status" data-rs-msg>${esc(w[v.msg] || '')}</p>` : '';
+    const err = v.error ? `<p class="hint warn" role="status" data-rs-error>${esc(statsFill(w.failed, { why: v.error }))} ${retry}</p>` : '';
+    if (!v.res) return v.error ? shell('failed', err) : shell('loading', `<div class="empty">${esc(w.loading)}</div>`);
+    const f = resumeFields(v.res);
+    if (f.state === 'nothing_visible') return shell('nothing_visible', err + `<p class="pubnote" data-rs-nothing>${esc(f.text)}</p>`);
+    if (f.state === 'refused') {
+      const rs = f.reasons.map(x => `<li>${esc(x)}</li>`).join('');
+      const cs = f.conflicts.filter(c => c && typeof c === 'object' && c.name != null && String(c.name) !== '');
+      return shell('refused', err + `<p class="pubnote">${esc(w.refused)}</p><ul class="pubreasons">${rs}</ul>`
+        + (cs.length ? `<div data-rs-conflicts><p class="hint warn">${esc(w.conflicts)}</p><ul>${cs.map(c => `<li><b>${esc(c.name)}</b></li>`).join('')}</ul></div>` : ''));
+    }
+    if (f.state !== 'ok') return shell('loading', err + `<div class="empty">${esc(w.loading)}</div>`);
+    const span = f.from && f.to ? `${statsDay(f.from, 'full')} to ${statsDay(f.to, 'full')}` : '';
+    return shell('ok', `<h3>${esc(span ? statsFill(w.head, { span }) : w.open)}</h3><p class="hint">${esc(w.sub)}</p>` + err
+      + `<pre class="resumetext" id="rs-text">${esc(f.text)}</pre>`
+      + `<div class="resumeacts"><button class="btn small" id="rs-copy" data-rs="copy">${esc(w.copy)}</button> <button class="btn small" id="rs-download" data-rs="download"${v.busy ? ' disabled' : ''}>${esc(w.download)}</button></div>${msg}`
+      + `<p class="hint">${esc(w.highlights)} <a href="/stats/publish" id="rs-preview" data-pub="open">${esc(w.previewLink)}</a></p>`);
+  }
+  // The section opened or closed; opened, it reads at the next draw (resumeSync).
+  function resumeToggle() { stv.resume.open = !stv.resume.open; stv.resume.msg = ''; render(); }
+  // Called by renderStats: while open, read the route when the tab's period is not the one held (a period changed while open reads
+  // again; an older answer is dropped by its number). Waits for the tab's own answer, which holds the range.
+  function resumeSync(r) {
+    const rs = stv.resume;
+    if (!rs.open || (!r && stv.p.period !== 'all')) return;
+    const q = resumeQuery(r, stv.p, '');
+    if (q === rs.key) return;
+    resumeRead(q);
+  }
+  // The read: GET /api/stats/resume with the span, kept in stv.resume; a bad span or a failure is said in place with Try again.
+  async function resumeRead(q) {
+    const rs = stv.resume, seq = ++rs.seq;
+    Object.assign(rs, { key: q, q, loading: true, error: '', msg: '', res: null });
+    let res;
+    try { res = await api('/api/stats/resume' + (q ? '?' + q : '')); }
+    catch (e) {
+      if (seq !== rs.seq) return;
+      rs.loading = false;
+      if (e.message === 'signed out') return;
+      rs.error = e.detail || e.message || 'no answer';
+      if (ui.tab === 'stats' && ui.page === null) render();
+      return;
+    }
+    if (seq !== rs.seq) return;
+    Object.assign(rs, { res, loading: false, error: '' });
+    if (ui.tab === 'stats' && ui.page === null) render();
+  }
+  // A tap in the section: Copy, Download or Try again.
+  function resumeTap(act) {
+    if (act === 'copy') return resumeCopy();
+    if (act === 'download') return resumeDownload();
+    if (act === 'retry') { stv.resume.key = null; stv.resume.error = ''; stv.resume.res = null; render(); }
+  }
+  // Copy: exactly the server's text, written to the clipboard first thing in the tap; nothing is sent anywhere.
+  function resumeCopy() {
+    const rs = stv.resume, f = resumeFields(rs.res);
+    let p = null;
+    try { p = navigator.clipboard && typeof navigator.clipboard.writeText === 'function' ? navigator.clipboard.writeText(f.text) : null; } catch (_) { p = null; }
+    if (!p) { rs.msg = 'copyFailed'; render(); return; }
+    Promise.resolve(p).then(() => { rs.msg = 'copied'; render(); }, () => { rs.msg = 'copyFailed'; render(); });
+  }
+  // Download: the server's own bytes (format=md for the span held) saved under the server's file name; nothing else is sent.
+  async function resumeDownload() {
+    const rs = stv.resume;
+    if (rs.busy) return;
+    const name = resumeFields(rs.res).file, q = new URLSearchParams(rs.q || '');
+    q.set('format', 'md');
+    rs.busy = true; rs.msg = '';
+    let r;
+    try { r = await fetch('/api/stats/resume?' + q.toString(), { redirect: 'manual' }); }
+    catch (e) { rs.busy = false; rs.error = String((e && e.message) || e); render(); return; }
+    noteBuild(r);
+    if (expired(r)) { rs.busy = false; signedOut(); return; }
+    if (!r.ok) {
+      const j = await r.json().catch(() => null);
+      rs.busy = false; rs.error = j && typeof j.detail === 'string' ? j.detail : String(r.status); render(); return;
+    }
+    const blob = await r.blob(), url = URL.createObjectURL(blob), a = document.createElement('a');
+    a.href = url; a.download = name; a.style.display = 'none';
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    rs.busy = false; render();
+  }
   // The box under the panels: a question about these stats is a chat turn of origin `stats` (the server runs the stats again from the
   // parameters it is sent); paid, so it runs only on the owner's send. Close as the Search box's.
   function statsPlaceHtml() {
@@ -9202,7 +9306,8 @@
         + statsPanelsHtml(r, w, { folded: statsFolded, tables: stv.tables, more: stv.more })
         + statsTimeHtml(stv.list, w, TIME_WORD, { max: PHONE() ? 2 : 3, all: stv.listAll, answered: stv.listAnswered });
     }
-    return `<div class="stats">${statsBarHtml(p, w, days, r && r.tags_set)}${body}${statsPlaceHtml()}</div>`;
+    resumeSync(r);
+    return `<div class="stats">${statsBarHtml(p, w, days, r && r.tags_set, stv.resume.open)}${body}${resumeHtml(stv.resume, RESUME_WORD)}${statsPlaceHtml()}</div>`;
   }
   // A picker changed: the parameters kept in this browser, and the stats read again (a custom range once both its days are set).
   function statsSet(ch) {
@@ -9229,6 +9334,8 @@
     panel.querySelectorAll('[data-stlist]').forEach(b => b.onclick = () => { if (b.dataset.stlist === 'all') stv.listAll = true; else stv.listAnswered = !stv.listAnswered; render(); });
     panel.querySelectorAll('[data-st-task]').forEach(a => a.onclick = e => { e.preventDefault(); openPage(+a.dataset.stTask); });
     panel.querySelectorAll('[data-st-retry]').forEach(b => b.onclick = () => { stv.error = ''; loadStats(); render(); });
+    panel.querySelectorAll('[data-st-resume]').forEach(b => b.onclick = () => resumeToggle());
+    panel.querySelectorAll('[data-rs]').forEach(b => b.onclick = () => resumeTap(b.dataset.rs));
     panel.querySelectorAll('[data-stmore]').forEach(d => d.addEventListener('toggle', () => { stv.more = d.open; }));
   }
   // An answer from the list: one batch through the task's time route ({bucket, how: 'later'}), said "Saved" with an Undo that names that
@@ -9645,7 +9752,7 @@
     const retry = `<button class="btn small" data-pub="reread">${esc(w.retry)}</button>`;
     if (!v || typeof v !== 'object') return s.readErr ? shell('failed', `<div class="empty">${esc(statsFill(w.failed, { why: s.readErr }))} ${retry}</div>`) : shell('loading', `<div class="empty">${esc(w.loading)}</div>`);
     const err = s.readErr ? `<p class="hint warn" role="status">${esc(statsFill(w.failed, { why: s.readErr }))} ${retry}</p>` : '';
-    if (v.state === 'nothing_visible') return shell('nothing_visible', err + `<p class="pubnote" data-pub-nothing>${esc(w.nothing)}</p>`);
+    if (v.state === 'nothing_visible') return shell('nothing_visible', err + `<p class="pubnote" data-pub-nothing>${esc(w.nothing)}</p>` + publicHighlightsHtml(s.hl, w, s));
     if (v.state === 'refused') {
       const rs = (Array.isArray(v.reasons) ? v.reasons : []).map(r => `<li>${esc(r)}</li>`).join('');
       return shell('refused', err + `<p class="pubnote">${esc(w.refused)}</p><ul class="pubreasons">${rs}</ul>` + publicConflictsHtml(v.private, w) + publicHighlightsHtml(s.hl, w, s));
