@@ -481,7 +481,18 @@ def test_the_connectors_and_the_skills_tools_list_is_bb3ab54s_byte_for_byte(old_
         # byte compare.
         olds = [t["name"] for t in json.loads(old[k])["result"]["tools"]]
         assert [n for n in names if n not in olds] == ["tasks_stats", "stats_resume"] and not {"tasks_stats", "stats_resume"} & set(olds), k
-        assert _without_tool(_without_tool(new[k], "tasks_stats"), "stats_resume") == old[k], k
+        # The planned day, stage 1, added the `plan` op on purpose: these two entries differ by PLAN_HELP and the enum's `plan`
+        # alone; never loosened further. They are cut from both lists before the byte compare.
+        cut = ("stage_changes", "apply_changes") if k.endswith("apply") else ("stage_changes",)
+        ot, nt = {t["name"]: t for t in json.loads(old[k])["result"]["tools"]}, {t["name"]: t for t in json.loads(new[k])["result"]["tools"]}
+        for name in cut:
+            o_en, n_en = ot[name]["inputSchema"]["properties"]["changes"]["items"]["properties"]["op"]["enum"], nt[name]["inputSchema"]["properties"]["changes"]["items"]["properties"]["op"]["enum"]
+            assert n_en == sorted(o_en + ["plan"]), (k, name)
+            assert nt[name]["description"].replace(M.PLAN_HELP, "", 1) == ot[name]["description"], (k, name)
+        a, b = _without_tool(_without_tool(new[k], "tasks_stats"), "stats_resume"), old[k]
+        for name in cut:
+            a, b = _without_tool(a, name), _without_tool(b, name)
+        assert a == b, k
 
 
 def _without_tool(raw: str, name: str) -> str:

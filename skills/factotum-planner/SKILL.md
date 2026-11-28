@@ -3,7 +3,7 @@ name: factotum-planner
 description: Query and groom the user's task list, mail, calendar and Plaud recordings through Factotum. Use for tasks, to-dos, deadlines, what is due or overdue, what to work on now, task codes like Task-17, completing / deferring / dropping / reminding, backlog grooming, finding the email behind a task, drafting a reply, and recalling what a recorded meeting said.
 ---
 
-<!-- skill-version: 2026-11-27 -->
+<!-- skill-version: 2026-11-28 -->
 
 # Factotum — planner
 
@@ -62,6 +62,7 @@ instead of creating its twin (a create with an open task's exact name is refused
 | done / finished / submitted | `{"op": "done"}` |
 | defer / push to `<date>` | `{"op": "set", "fields": {"due": "YYYY-MM-DD"}}` (keep `hard` as it is) |
 | later / not now, no date | `{"op": "set", "fields": {"snoozed_until": "YYYY-MM-DD"}}` (tomorrow); leave `due` alone |
+| I'll do it on `<day>` / plan it for `<day>` | `{"op": "plan", "fields": {"day": "YYYY-MM-DD"}}` (the day he means to work on it, never late; `null` clears it; leave `due` alone) |
 | remove the due date / it has no deadline | `{"op": "set", "fields": {"due": null}}` (Factotum clears `hard` with it; say that an undated task can fade unless pinned or long-term) |
 | drop / cancel | `{"op": "drop"}` |
 | waiting on `<who>` | `{"op": "set", "fields": {"waiting_on": "who"}}` |

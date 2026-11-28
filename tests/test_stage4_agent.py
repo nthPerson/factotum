@@ -458,7 +458,8 @@ def test_the_planner_skill_names_the_new_tools_and_phrases():
     s = (C.ROOT / "skills" / "factotum-planner" / "SKILL.md").read_text()
     # task stats 1s moved the version on purpose: the skill names `tasks_stats` (the Stats tab's figures); task stats 3 moved it
     # again on purpose: the skill names `stats_resume` (the resume export, read-only)
-    assert "skill-version: 2026-11-27" in s and all(n in s for n in ("task_neighbours", "waiting_tasks", "twin_candidates", "goal_tree", "can't start until", "break this into steps", "tasks_stats", "stats_resume"))
+    # the planned day, stage 1, moved it again on purpose: the skill names the `plan` op
+    assert "skill-version: 2026-11-28" in s and all(n in s for n in ("task_neighbours", "waiting_tasks", "twin_candidates", "goal_tree", "can't start until", "break this into steps", "tasks_stats", "stats_resume"))
 
 
 def test_nothing_the_user_or_the_agent_reads_says_blocked_or_dependency(conn, cfg, tmp_path):

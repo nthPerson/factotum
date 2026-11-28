@@ -33,7 +33,7 @@ import time
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
-from . import batches, config as C, mcp_server, relations
+from . import batches, config as C, definitions, mcp_server, plans, relations
 from .claude import runner as R
 from .db import add_mention, get_task, log_run, now_iso, one, rows
 from .prompts import json_breaks
@@ -43,7 +43,7 @@ PROMPTS = C.ROOT / "prompts"
 RUNS_DIR = C.ROOT / "data" / "runs" / "chat"
 CANNED = {"search_mail": ("chat-search-mail.md", "Search related emails"), "draft_reply": ("chat-draft-reply.md", "Draft a reply"),
           "related": ("chat-related.md", "What else is related?"), "split": ("chat-split.md", "Split into steps")}
-CHAT_OPS = {"set", "done", "drop", "reopen", "pin_top", "longterm", "add_reminder", "add_note", "create", "link_thread", "link", "unlink", "merge"}
+CHAT_OPS = {"set", "done", "drop", "reopen", "pin_top", "longterm", "add_reminder", "add_note", "create", "link_thread", "link", "unlink", "merge", "plan"}
 LINKED_CAP = 10
 PROPOSAL_CAP = 12
 TITLE_CAP = 60
@@ -454,6 +454,16 @@ def _clean_proposals(conn: sqlite3.Connection, cfg: dict, data: dict, seen: dict
                 f = batches._reminder_fields({"fields": fields})
             except ValueError as e:
                 rejected.append(f"{label}: {e}"); continue
+        elif op == "plan":
+            if get_task(conn, tid)["status"] != "open":
+                rejected.append(f"{label}: Task-{tid} is not open"); continue
+            if "day" not in fields:
+                rejected.append(f"{label}: plan needs fields.day"); continue
+            day = fields["day"]
+            reason = None if day is None else plans.problem(day, definitions.today(cfg))
+            if reason:
+                rejected.append(f"{label}: {reason}"); continue
+            f = {"day": day}
         elif op == "link_thread":
             ref = str(fields.get("conversation_id") or fields.get("ref") or "")
             if ref not in seen:

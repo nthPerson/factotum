@@ -27,7 +27,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from . import config as C, definitions, relations
+from . import config as C, definitions, plans, relations
 from .db import rows, one
 
 PROTOCOL = "2025-06-18"
@@ -367,6 +367,7 @@ def tasks_query(ctx: Context, args: dict) -> dict:
         cp = tuple(params) + (() if status == "all" else (status,))
         closed_total = one(ctx.conn, f"SELECT COUNT(*) AS n FROM tasks WHERE {cond}{base}", cp)["n"]
         ts += rows(ctx.conn, f"SELECT * FROM tasks WHERE {cond}{base} ORDER BY id DESC LIMIT {CLOSED_READ}", cp)
+    plans.attach(ctx.conn, ts)
     relations.scored(ctx.conn, ts, ctx.today, ctx.cfg)          # reads only: this connection is query_only
     kept = []
     for t in ts:
@@ -392,6 +393,8 @@ def tasks_query(ctx: Context, args: dict) -> dict:
         rel = relations.short(t)
         if rel:
             row["rel"] = rel
+        if plans.FIELD in t:
+            row[plans.FIELD] = t[plans.FIELD]
         row["_t"] = t
         out.append(row)
     out.sort(key=lambda r: (0 if Df.top_rank(r) is not None else 1, Df.top_rank(r) or 0, -(r.get("score") or 0), -r["id"]))
@@ -438,8 +441,11 @@ def tasks_search(ctx: Context, args: dict) -> dict:
                    project=args.get("project"), source=args.get("source"), effort=args.get("effort"), date_field=args.get("date_field"),
                    date_from=args.get("date_from"), date_to=args.get("date_to"), flags=args.get("flags"), sort=args.get("sort"), limit=limit)
     out = []
+    planned = plans.of(ctx.conn, [x["id"] for x in r["results"]])
     for x in r["results"]:
         row = {k: x.get(k) for k in ("id", "name", "status", "project", "due", "hard", "effort", "source", "counterpart", "waiting_on")}
+        if x["status"] == "open" and x["id"] in planned:
+            row["planned"] = planned[x["id"]]
         row["created_at"] = (x.get("created_at") or "")[:10]
         if x["status"] != "open":
             row["closed"] = (x.get("completed_at") or "")[:10] or None
@@ -608,6 +614,7 @@ def task_get(ctx: Context, args: dict) -> dict:
     if not t:
         raise ToolError(f"no Task-{tid}")
     t["context"] = _cut(t.get("context"), 1500)
+    plans.attach(ctx.conn, [t])
     relations.scored(ctx.conn, [t], ctx.today, ctx.cfg)
     t["rel"] = relations.short(t)
     linked = [{"kind": relations.side_word(r["kind"], r["dir"]), "other": {k: r["other"][k] for k in ("id", "name", "status", "due")},
@@ -1043,7 +1050,7 @@ def plaud_summary(ctx: Context, args: dict) -> dict:
     return {"recording_id": rid, "summary": text[:cap], "truncated": len(text) > cap}
 
 
-STAGE_OPS = {"set", "done", "drop", "reopen", "pin_top", "longterm", "add_reminder", "create", "watch_sent", "unwatch_sent", "link", "unlink", "merge", "add_note"}
+STAGE_OPS = {"set", "done", "drop", "reopen", "pin_top", "longterm", "add_reminder", "create", "watch_sent", "unwatch_sent", "link", "unlink", "merge", "add_note", "plan"}
 PRIORITIES = {"P0", "P1", "P2", "P3"}
 CHANGES_SCHEMA = {"type": "array", "items": {"type": "object", "properties": {
     "op": {"type": "string", "enum": sorted(STAGE_OPS)}, "task_id": {"type": ["integer", "string"], "description": "every op but create; link may name a create's ref"},
@@ -1051,6 +1058,8 @@ CHANGES_SCHEMA = {"type": "array", "items": {"type": "object", "properties": {
     "expect": {"type": "object", "description": "set only: {field: the value the edit started from}; the change is skipped if the task no longer has it"},
     "reminders": {"type": "array", "description": "create only: reminders for the new task", "items": {"type": "object", "properties": {"fire_at": {"type": "string"}, "label": {"type": "string"}, "repeat": {"type": ["string", "null"]}}}},
     "watch_sent_to": {"type": "string", "description": "create only: an email address; the task closes when mail to it is sent"}}, "required": ["op"]}}
+PLAN_HELP = ("plan (fields: day = YYYY-MM-DD, today or a later day at most a year ahead: the day the user means to work on the task, "
+             "never a deadline, so a plan never makes a task late; null clears it; task_id may be an earlier create's ref), ")
 OPS_HELP = ("ops: create (fields: name, project, due YYYY-MM-DD or YYYY-MM-DDTHH:MM, hard, effort, context, counterpart, waiting_on, manual_priority, longterm; "
             "plus reminders [{fire_at, label, repeat}] and watch_sent_to), set (the same fields plus snoozed_until; null clears a field, so due: null "
             "removes a due date), done, drop, reopen (a closed task), pin_top, "
@@ -1058,7 +1067,7 @@ OPS_HELP = ("ops: create (fields: name, project, due YYYY-MM-DD or YYYY-MM-DDTHH
             "closes itself when the mail sweep sees a message sent to it from now on; without `to` the task's counterpart address is used), unwatch_sent. "
             "link (fields: kind part_of = this task is one step toward `other`, or waits_on = this task cannot sensibly be done before `other`; other = a task id; "
             "why = one line), unlink (fields: kind, other), merge (fields: into = the task to keep; this task is dropped as the same task, its mail threads, "
-            "recordings, reminders and links move over; always staged for the user), add_note (fields: text; appended dated to the task's text), done / drop "
+            "recordings, reminders and links move over; always staged for the user), add_note (fields: text; appended dated to the task's text), " + PLAN_HELP + "done / drop "
             "(fields: optional outcome = one line on how it turned out); a create may carry fields.ref (a short name) and fields.links [{kind, other}] where "
             "other is a task id or an earlier create's ref, so splitting a task into steps is one call. Closing a task never closes the tasks linked to it. "
             "Look first (tasks_query) so you edit an existing task rather than create its twin.")
@@ -1111,7 +1120,7 @@ def _extra_fields(fields: dict) -> dict:
 
 MAX_CHANGES, MAX_REMINDERS, NAME_MAX = 40, 10, 80
 ROWS_PER_OP = {"done": 4, "drop": 4, "reopen": 5, "watch_sent": 2, "unwatch_sent": 2,     # status, completed_at, closed_by, top_rank …; a reopen also removes a same_as (2)
-               "link": 2, "unlink": 2, "merge": 2, "add_note": 1}                         # a link writes one row on each task
+               "link": 2, "unlink": 2, "merge": 2, "add_note": 1, "plan": 1}                         # a link writes one row on each task
 
 
 def _rows_written(ch: dict) -> int:
@@ -1282,6 +1291,24 @@ def _validate_changes(ctx: Context, changes, direct: bool = False) -> tuple[list
             if f.get("ref"):
                 refs.add(f["ref"])
             kept.append(out); continue
+        if op == "plan":                                     # the op's own sentences (plans.problem), said before the tray or the batch says them
+            a = task_end(i, "task_id", tid, True)
+            if a is None:
+                continue
+            if type(a) is int:
+                st = one(ctx.conn, "SELECT status FROM tasks WHERE id = ?", (a,))["status"]
+                if st != "open":
+                    rejected.append(f"#{i}: Task-{a} is not open ({st})"); continue
+            if "day" not in fields:
+                rejected.append(f"#{i}: plan needs fields.day, YYYY-MM-DD or null"); continue
+            day = fields["day"]
+            reason = None if day is None else plans.problem(day, ctx.today)
+            if reason:
+                rejected.append(f"#{i}: {reason}"); continue
+            for k in fields:
+                if k != "day":
+                    ignored.append(f"#{i}: {k} is not read; a plan change carries fields.day")
+            kept.append({"task_id": a, "op": "plan", "fields": {"day": day}}); continue
         # Links and merges come before the rule that the task must be open: the other end of a
         # `same_as` is often closed, and a closed task may still be a step of a goal.
         if op in ("link", "unlink"):

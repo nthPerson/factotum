@@ -42,6 +42,7 @@ End with exactly one fenced JSON object (nothing after it):
   the evidence proves. `null` clears a field: `"due": null` removes a due date (the task becomes
   undated and is no longer a hard deadline).
 - `add_reminder` fields: `fire_at` (ISO local date-time), `label`, optional `repeat` (daily|weekdays|weekly|monthly).
+- `plan` fields: `day` (ISO date, today or later, at most a year ahead): the day the user means to work on the task, never a deadline, so it never makes the task late; `null` clears it.
 - `link_thread` fields: `conversation_id` — only a conversation you fetched in this turn. Propose one
   for every mail thread that belongs to a task; it is a proposal like the others, and once the user applies it
   Factotum watches that thread for replies.
