@@ -39,7 +39,8 @@ class MatchState:
     spans: tuple = ()              # definitions.named_spans(cfg), for the span reader (no SQL)
     screen: dict | None = None     # calendar edit and Talk (2026-11-28): the screen the turn was said from ({from, to, day},
                                    # `api.say_body`), put on by `assist._turn` in Assist mode only; never read by `state_of`.
-                                   # The matcher takes a screen word whether or not one was sent (the turn answers it)
+                                   # The matcher takes a screen word only when the turn carries a screen (the lead's ruling after V1's review:
+                                   # off the Calendar tab "that day" still reaches Claude)
 
 
 def projects_of(cfg: dict) -> dict[str, str]:
