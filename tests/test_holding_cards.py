@@ -516,7 +516,9 @@ def test_the_cards_table_is_additive(old_tree, tmp_path):
         RA = ("table", "assistant_read")                                                         # stage 5 adds its column runs_json
         AT = ("table", "aloud_turns")      # moved on purpose (calendar edit and Talk, 2026-11-28): the screen in a turn adds its column screen_json
         assert {k: v for k, v in after_master.items() if k in before_master and k not in (RA, AT)} == {k: v for k, v in before_master.items() if k not in (RA, AT)}
-        assert "screen_json" in after_master[AT] and "screen_json" not in before_master[AT]
+        for col in ("screen_json", "claude_mode", "named_json", "fed_strangers"):      # every column this work added to it, and nothing else of its text (the whole-stage review)
+            assert col in after_master[AT] and col not in before_master[AT]
+        assert after_master[AT].startswith(before_master[AT].rstrip().rstrip(")").rstrip()[:200])
         new = ("cards", "lookups", "egress", "handoffs", "handoff_tokens", "assistant_read", "passkeys", "handoff_requests", *STATS_TABLES,
                "assistant_stats", *TAG_TABLES, *PUBLIC_TABLES, *PLAN_TABLES, *CAL_TABLES)    # task stats 1v's table, 1b's four, 2's two, the planned day's one, the Calendar tab's one (moved on purpose)
         assert {t: v for t, v in _dump(c).items() if t not in new + ("aloud_turns",)} == {t: v for t, v in before.items() if t not in ("assistant_read", "aloud_turns")}   # and every row

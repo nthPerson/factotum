@@ -377,3 +377,12 @@ openTask(212, '2026-12-01'); press('data-cal-edit', '212'); out.keyFirst = [key(
     assert r["first"] == [True, False, True, "212"]
     assert r["second"] == [True, None, None]
     assert r["keyFirst"] == [True, False, True] and r["keySecond"] is None
+
+
+def test_a_key_that_moves_the_view_shuts_a_cards_open_form():
+    """The whole-stage review, 2026-11-29: the arrow keys, Home and 1 to 5 dropped the pop-up but left a Day card's open form set (`ui.dueOpen`,
+    `cal.formIn`) with its card gone, so the page held its redraws until the tab was left. The key path now shuts it as the click path does."""
+    key = _fn("calKey")
+    assert key.index("calPopDrop();") < key.index("calCardShut();") < key.index("render();")
+    shut = _fn("calCardShut")
+    assert "calFormShut(f.id); cal.formIn = null;" in shut and "cal.cardMenu = null;" in shut

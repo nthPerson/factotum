@@ -10142,6 +10142,7 @@
     if (!took) return;
     e.preventDefault();
     calPopDrop();
+    calCardShut();      // a key that moves the view shuts a card's open form too, as a click does (`away`): its hold on the page's redraws goes with its card
     render();
   }
   // ---- Task 5: the pop-up, "Not on a day yet", dragging, the phone (design §6.4 to §6.7; D9, D11, D12, D13, D15, C12, C14, C15) ----
