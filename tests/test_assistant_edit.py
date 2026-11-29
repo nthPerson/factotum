@@ -46,7 +46,7 @@ D_M_EDIT_MANY = "Claude stages the change on each task you name. Factotum reads 
 PROMPT_LINES = [
     "To change a task that is not the focus, or several tasks at once, call `assistant_edit` once: `edits` names each task by its "
     "number with its changes, and `planned_on` with `changes` takes every task planned for that day.",
-    "Find a task he names with the read tools first; when two tasks fit, ask him which in one sentence and change nothing.",
+    "Find a task he names with `tasks_search` or `tasks_query` first, not `task_get`; when two tasks fit, ask him which in one sentence and change nothing.",      # moved on purpose (calendar edit and Talk, 2026-11-28): the security round made a task_get on a task from a mail, a recording or an event close the gate, so the prompt names the tools that find a task without it
     "`assistant_edit` only stages: never say a change is saved, and say nothing after it, Factotum reads the changes back.",
     "The focus is still changed with `focus_edit` only.",
 ]
