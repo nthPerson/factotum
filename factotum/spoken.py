@@ -143,6 +143,7 @@ TEMPLATES = {
     "v_h_day": "{n} due or planned {window}.", "v_h_day_1": "One due or planned {window}.",
     "v_ev_1": "One event, {evs}.", "v_ev": "{n} events, {evs}.", "v_ev_more": "{n} events, {evs}, and {m} more.",
     "v_ev_at": "{title} at {time}", "v_ev_all_day": "{title}, all day",
+    "v_ev_bare_1": "One event.", "v_ev_bare": "{n} events.",       # V2's fix round: events none of whose titles can be said
     "v_h_open": "{n} open tasks.", "v_h_open_1": "One open task.",
     "v_h_search": "I searched for {words}. {n} found.", "v_h_search_1": "I searched for {words}. One found.",
     "v_h_search_bare": "{n} match your search.", "v_h_search_bare_1": "One matches your search.",
@@ -1674,25 +1675,54 @@ def _search_words(result: dict) -> str:
 
 
 EVENTS_SAID = 5                 # the view `day` names at most this many of the day's events, then "and N more"
+EVENT_STEPS = (EVENTS_SAID, 3, 1)   # over MAX_LIST_SAY, fewer events are named (the rest in "and N more") before a task name goes
+EVENT_CHARS = 60                # an event's title said in at most this many characters (cut on a word; one long word cut hard)
+EVENTS_CHARS = 600              # the events sentence never passes one clip (`aloud.clips.MAX_CHARS`, pinned equal by a test)
+_TAG = re.compile(r"<[^<>\n]{0,300}>")                  # an HTML tag in a calendar title: taken out whole
+_STOPS = re.compile(r"[.!?;:]+(?=\s|$)")                # a mark that ends a sentence or a clause, inside a title
 
 
 def _event_title(title, today: date) -> str:
-    """An event's title (the calendar's text: others' words) as it is said inside “…”: one line, cut at QUOTE_WORDS, its own
-    quote marks out, no mark a listener cannot hear and no comma of its own (the events are a comma list); "" when nothing
-    is left or it holds a forbidden word (the event is then neither named nor counted)."""
-    q = _quoted(flat(title, words=QUOTE_WORDS, today=today))
-    q = " ".join(_NAME_COMMA.sub(" ", _pauses(q)).split()).strip(" .!?")
-    return "" if FORBIDDEN.search(q) else q
+    """An event's title (the calendar's text: others' words) as it is said inside “…”: cleaned as a mail's subject is
+    (`subject`'s steps: one line, no Re: or Fwd:, nothing in brackets, cut at a spaced dash, bar or @, no numeric date, a
+    shouted word in lower case, no HTML tag, address, link or `Task-N`, its own quote marks out), the whole title kept (no
+    sentence of it dropped: a stop inside it becomes a space, so "Dr. Lee" is "Dr Lee"), no comma or other pause of its own
+    (the events are a comma list), at most QUOTE_WORDS words and EVENT_CHARS characters; "" when nothing is left or it
+    holds a forbidden word (the event is then counted but never named)."""
+    s = _TAG.sub(" ", one_line(str(title if title is not None else ""))[:INPUT_CAP])
+    for _ in range(5):
+        s2 = _SUBJECT_PREFIX.sub("", s)
+        if s2 == s:
+            break
+        s = s2
+    s = _PARENS.sub(" ", s)
+    m = _SUBJECT_CUT.search(s)
+    if m and m.start() > 0:
+        s = s[:m.start()]
+    s = _MD_DATE.sub(" ", s)
+    s = " ".join(w.lower() if w.strip("!?.,:;") in SHOUTING else w for w in s.split())
+    s = _QUOTES.sub(" ", _scrub(s, today=today, refs="drop"))
+    if FORBIDDEN.search(s):
+        return ""
+    s = _STOPS.sub(" ", _NAME_COMMA.sub(" ", _pauses(s)))
+    ws = _trim_small(s.split()[:QUOTE_WORDS])
+    out = " ".join(ws)
+    if len(out) > EVENT_CHARS:                       # cut on a word where one fits, else the one long word where it stands
+        head = out[:EVENT_CHARS]
+        if out[EVENT_CHARS] != " " and " " in head:
+            head = head[:head.rfind(" ")]
+        out = " ".join(_trim_small(head.split()) or head.split())
+    return out.strip(" .,!?")
 
 
-def _events(result: dict, today: date) -> tuple[str, set] | None:
-    """The view `day`'s events sentence ("One event, “Standup” at 9 AM.", "Three events, “Retreat”, all day, “A” at 9 AM, and
-    “B” at 2:30 PM.", "Six events, … five named, and one more."), marked "words" (the titles are others'); None when the view
-    carries no event that can be said. A time as a reminder's is said (`dates.say_time`)."""
-    items = []
+def _event_items(result: dict, today: date) -> tuple[list[str], int]:
+    """(the items that can be said, in start order: "“title” at 9 AM", "“title”, all day", "“title”"; how many events the day
+    holds, those that cannot be named included). A time as a reminder's is said (`dates.say_time`)."""
+    items, n = [], 0
     for e in (result or {}).get("events") or []:
         if not isinstance(e, dict):
             continue
+        n += 1
         name = _event_title(e.get("title"), today)
         if not name:
             continue
@@ -1705,14 +1735,32 @@ def _events(result: dict, today: date) -> tuple[str, set] | None:
             items.append(T["v_ev_at"].format(title=title, time=dates.say_time(int(m.group(1)), int(m.group(2)))))
         else:
             items.append(title)
-    n = len(items)
+    return items, n
+
+
+def _events(result: dict, today: date, named: int = EVENTS_SAID) -> tuple[str, set] | None:
+    """The view `day`'s events sentence, naming at most `named` events ("One event, “Standup” at 9 AM.", "Three events,
+    “Retreat”, all day, “A” at 9 AM, and “B” at 2:30 PM.", "Six events, … five named, and one more."). Every event the day
+    holds is counted, one whose title cannot be said only in the total and in "and N more" ("Four events, A, B, C, and one
+    more."; with none that can be named, "One event." or "Two events."). Marked "words" (the titles are others'). Never over
+    EVENTS_CHARS: fewer are named until it fits. None when the day holds no event."""
+    items, n = _event_items(result, today)
     if n == 0:
         return None
-    if n == 1:
-        return T["v_ev_1"].format(evs=items[0]), {"words"}
-    if n <= EVENTS_SAID:
-        return T["v_ev"].format(n=_ncap(n), evs=", ".join(items[:-1]) + ", and " + items[-1]), {"words"}
-    return T["v_ev_more"].format(n=_ncap(n), evs=", ".join(items[:EVENTS_SAID]), m=view_count(n - EVENTS_SAID)), {"words"}
+    k = min(max(1, named), len(items))
+    while True:
+        shown, rest = items[:k], n - k
+        if not shown:
+            say = T["v_ev_bare_1"] if n == 1 else T["v_ev_bare"].format(n=_ncap(n))
+        elif rest == 0 and n == 1:
+            say = T["v_ev_1"].format(evs=shown[0])
+        elif rest == 0:
+            say = T["v_ev"].format(n=_ncap(n), evs=", ".join(shown[:-1]) + ", and " + shown[-1])
+        else:
+            say = T["v_ev_more"].format(n=_ncap(n), evs=", ".join(shown), m=view_count(rest))
+        if len(say) <= EVENTS_CHARS or k <= 1:
+            return say, {"words"}
+        k -= 1
 
 
 def _none(view: str, result: dict, today: date) -> tuple[str, set]:
@@ -1858,10 +1906,22 @@ def view_words(result: dict, rows: dict, today: date, names: dict, *, start: int
         return {"say": " ".join(s for s, _ in pieces if s), "keys_said": said, "next_start": nxt,
                 "from_others": [m for m in _MARKS if m in marks]}
 
+    lead: list = []                     # the view `day`'s events sentence, first on the first page (never after "more")
+
+    def events_at(k: int) -> None:
+        evs = _events(r, today, k) if view == "day" else None
+        lead[:] = [evs] if evs else []
+
     def capped(build, n_names: list[int]) -> dict:
-        """`build(counts, aside)` → (pieces, said keys); names drop from the end of the last part that has more than
-        the first name, then the set-aside clauses go."""
+        """`build(counts, aside)` → (pieces, said keys); for the view `day`, fewer events are named first (EVENT_STEPS, the
+        rest said in "and N more"), then names drop from the end of the last part that has more than the first name, then
+        the set-aside clauses go."""
         counts, aside = list(n_names), True
+        for k in (EVENT_STEPS if lead else ()):
+            events_at(k)
+            pieces, said, nxt = build(counts, aside)
+            if _words_in([s for s, _ in pieces]) <= MAX_LIST_SAY:
+                return done(pieces, said, nxt)
         while True:
             pieces, said, nxt = build(counts, aside)
             if _words_in([s for s, _ in pieces]) <= MAX_LIST_SAY:
@@ -1896,13 +1956,12 @@ def view_words(result: dict, rows: dict, today: date, names: dict, *, start: int
         return capped(more, [min(LIST_NAMES, len(rest))])
 
     # the view `day`: its events sentence first, on the first page (never after "more")
-    evs = _events(r, today) if view == "day" else None
-    lead = [evs] if evs else []
+    events_at(EVENTS_SAID)
 
     # nothing found
     if total <= 0 or not keys:
-        pieces = ([took] if took else []) + lead + [_none(view, r, today)]
-        return capped(lambda counts, aside: (pieces + left(aside, nothing=True), [], 0), [])
+        none = _none(view, r, today)
+        return capped(lambda counts, aside: (([took] if took else []) + lead + [none] + left(aside, nothing=True), [], 0), [])
 
     # a pick: the first task's line, how many after it, what was left out
     if shape == "pick":
@@ -1913,7 +1972,6 @@ def view_words(result: dict, rows: dict, today: date, names: dict, *, start: int
         head = []
         if took:
             head = [(T["v_h_project_loose"].format(project=project, n=_ncap(total)), set()) if project else took]
-        head += lead
         w = _window_of(r, today) if view == "due" else ""
         over_keys = next((p.get("keys") or [] for p in r.get("parts") or [] if p.get("part") == "overdue"), []) if w else []
         if w and first in over_keys:            # an overdue task first: the overdue count, its line, then the window's count
@@ -1926,9 +1984,19 @@ def view_words(result: dict, rows: dict, today: date, names: dict, *, start: int
                       else T["v_more_after_due_n"].format(n=_ncap(total - 1), window=w), set())]
         else:
             after = [] if total <= 1 else [(T["v_more_after_1"] if total == 2 else T["v_more_after_n"].format(n=_ncap(total - 1)), set())]
-        # over sixty words a pick sheds its set-aside clauses, then its why; never the lead, the span or the count
-        for aside, why in ((True, True), (False, True), (False, False)):
-            pieces = head + [_line(t, reason, today, names, EXTRA.get(view), why=why)] + after + left(aside)
+        # over sixty words a pick names fewer events (the view `day`), then sheds its set-aside clauses, then its why; never
+        # the lead, the span or the count
+        def pick(aside: bool, why: bool) -> list:
+            return head[:1 if took else 0] + lead + head[1 if took else 0:] + [_line(t, reason, today, names, EXTRA.get(view), why=why)] \
+                + after + left(aside)
+        for k in (EVENT_STEPS if lead else (None,)):
+            if k is not None:
+                events_at(k)
+            pieces = pick(True, True)
+            if _words_in([s for s, _ in pieces]) <= MAX_LIST_SAY:
+                return done(pieces, [first], 1)
+        for aside, why in ((False, True), (False, False)):
+            pieces = pick(aside, why)
             if _words_in([s for s, _ in pieces]) <= MAX_LIST_SAY:
                 break
         return done(pieces, [first], 1)
