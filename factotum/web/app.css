@@ -191,6 +191,25 @@ section.group h3.crit { color: var(--crit); } section.group h3.warn { color: var
 .chip.fade { background: var(--warn-soft); color: var(--warn); }
 .chip.rem { background: var(--accent-soft); color: var(--accent); font-family: var(--mono); }
 .chip.staged { background: var(--accent); color: var(--on-accent); }
+/* The planned day (stage 1, design 2026-11-28 §5.4; app.js planChipHtml): a plan is a teal tint, a passed one ("planned
+   earlier") a dashed teal outline, a staged one the staged fill. A mark only: never a pointer. */
+.chip.plan { background: var(--accent-soft); color: var(--accent); font-family: var(--mono); border: 1px solid transparent; }
+.chip.plan.past { background: transparent; color: var(--muted); border: 1px dashed var(--accent); }
+.chip.plan.staged { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+/* Plan for…'s picker (planPickHtml): a line of its own that wraps, the date box and Set kept together; nothing scrolls sideways. */
+.planpick { align-items: center; max-width: 100%; }
+.planpick .planlbl { font-size: 12px; color: var(--muted); }
+.planpick .planbox { display: inline-flex; gap: 6px; align-items: center; min-width: 0; max-width: 100%; }
+.planpick .planbox input[type=date] { min-width: 0; }
+/* Soft / Hard (softHardHtml): two joined toggles; the pressed one takes the accent. The bulk bar's "each keeps its own"
+   shows only while neither is pressed. */
+.softhard { display: inline-flex; flex: none; }
+.softhard .btn { margin: 0; }
+.softhard .btn:first-child { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.softhard .btn:last-child { border-top-left-radius: 0; border-bottom-left-radius: 0; margin-left: -1px; }
+.softhard .btn[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); font-weight: 600; position: relative; z-index: 1; }
+.softhard:has([aria-pressed="true"]) + .shkeep { display: none; }
+.hint.shkeep { margin: 0; }
 /* Link badges (app.js badgesFor, frame 1): each names a linked task and is a link to it. Teal for a confirmed
    link, amber for "waits on", purple for "updated by", dashed for a suggestion, solid accent while staged. */
 .lb { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; padding: 3px 9px; border-radius: 999px; font-weight: 500; text-decoration: none; white-space: nowrap; cursor: pointer; line-height: 1.45; }
@@ -991,6 +1010,10 @@ body.sheet-on .toast { z-index: 10; bottom: auto; top: calc(12px + env(safe-area
 .sheet .stog[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); font-weight: 500; }
 .sheet .stog:disabled { color: var(--muted); border-style: dashed; cursor: default; }
 .sheet .stog.slink { border-style: dashed; border-color: var(--muted); }
+.sheet .stogs.softhard { gap: 0; flex-wrap: nowrap; align-self: flex-start; }      /* Soft / Hard under the Due taps once a day is chosen (the planned day) */
+.sheet .softhard .stog:first-child { border-radius: 999px 0 0 999px; }
+.sheet .softhard .stog:last-child { border-radius: 0 999px 999px 0; margin-left: -1px; }
+.sheet .softhard .stog[aria-pressed="true"] { position: relative; z-index: 1; }
 .sheet .sgrid { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 10px; align-items: end; }
 .sheet .seffort { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 2px; padding: 3px; border-radius: 8px; background: var(--surface-2); }
 .sheet .seffort .stog { min-height: 44px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--muted); font-family: var(--mono); font-size: 12px; }
@@ -1021,6 +1044,10 @@ body.sheet-on .toast { z-index: 10; bottom: auto; top: calc(12px + env(safe-area
 .editor .edname { font-weight: 500; }
 .editor input[type=text]:focus, .editor input[type=date]:focus, .editor select:focus, .editor textarea:focus { border-color: var(--accent); outline: 1px solid var(--accent); outline-offset: 0; }
 .editor .row2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; align-items: end; }
+.editor .row2.rowdue { grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr)); }      /* Due, Hard deadline, Planned: one line where they fit */
+.editor .edplanrow { display: flex; gap: 6px; align-items: center; min-width: 0; }
+.editor .edplanrow input[type=date] { flex: 1; }
+.editor .edplanrow .btn { flex: none; white-space: nowrap; }
 .editor .edeff { display: inline-flex; align-self: flex-start; gap: 2px; padding: 3px; border-radius: 8px; background: var(--line); }
 .editor .edeff button { font: inherit; font-family: var(--mono); font-size: 12px; min-width: 38px; min-height: 30px; padding: 4px 10px; border: 0; border-radius: 6px; background: none; color: var(--fg); cursor: pointer; }
 .editor .edeff button[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); font-weight: 600; box-shadow: 0 0 0 1px var(--accent); }
@@ -1034,7 +1061,9 @@ body.sheet-on .toast { z-index: 10; bottom: auto; top: calc(12px + env(safe-area
 .edstaged .edwords { flex: 1; min-width: 12em; font-size: 13px; overflow-wrap: anywhere; }
 .edstaged .edwords b { font-weight: 600; }
 @media (max-width: 700px) {
-  .editor .row2 { grid-template-columns: minmax(0, 1fr); }
+  .editor .row2, .editor .row2.rowdue { grid-template-columns: minmax(0, 1fr); }
+  .planpick .planbox { flex: 1 1 100%; }
+  .planpick .planbox input[type=date] { flex: 1; }
   .editor input[type=text], .editor input[type=date], .editor select, .editor textarea { font-size: 16px; min-height: 44px; padding: 8px 12px; }
   .editor .edeff { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); align-self: stretch; }
   .editor .edeff button { min-height: 44px; }

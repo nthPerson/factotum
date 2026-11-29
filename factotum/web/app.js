@@ -205,6 +205,17 @@
   const SETTINGS_VOICE = ['review.aloud.enabled', 'links.suggestions_per_review'];
   // What the Settings menu holds between redraws: the sections on the screen, the first of them it was scrolled to, a frame asked.
   const setNav = { on: [], first: null, frame: 0 };
+  // The planned day (stage 1, design 2026-11-28 §5): every fixed word of a plan and of Soft / Hard. A plan is the day the owner
+  // means to work on a task, not a date it is due: a passed one is "planned earlier", never said as a due date that has passed
+  // (tests/test_planned_page.py reads this line). `past` and `far` are the server's plans.PAST and plans.FAR, word for word.
+  const PLAN_WORD = { planFor: 'Plan for…', move: 'Move plan…', clear: 'Clear plan', planned: 'Planned', today: 'Today', tomorrow: 'Tomorrow',
+    past: 'A plan is for today or a later day.', far: 'A plan is at most a year ahead.', staged: 'Plan staged · press Apply in the tray to save it',
+    cleared: 'its plan cleared', plannedFor: 'planned for {day}', earlier: 'planned {day}', soft: 'Soft', hard: 'Hard',
+    softDate: 'Soft date', hardDeadline: 'Hard deadline', keepEach: 'each keeps its own' };
+  const PLAN_AHEAD = 366;      // plans.MAX_AHEAD: the last day a plan may be is today plus this many days
+  const PLAN_DAY = /^\d{4}-\d{2}-\d{2}$/;      // a plan's day as views.overlay reads it (`_PLAN_DAY`, ASCII digits)
+  const PLAN_TAP_MS = 400;      // a day pressed this soon after Plan for… opened the picker is the second tap of that press: not taken
+  let planOpenedAt = 0;      // when Plan for… last opened a picker
   const ALOUD_NOT_COUNTED = '#tabs, [data-fold], .chev, [data-chev], a, #tray-toggle, [data-aloud], #aloud-talk';
   const ALOUD_ICON = { play: '<svg width="14" height="14" viewBox="0 0 14 14" fill="currentColor"><path d="M3 1.5v11l9.5-5.5z"/></svg>', pause: '<svg width="14" height="14" viewBox="0 0 14 14" fill="currentColor"><rect x="2.5" y="1.5" width="3.2" height="11" rx="0.8"/><rect x="8.3" y="1.5" width="3.2" height="11" rx="0.8"/></svg>', mic: '<svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><rect x="4.75" y="1" width="4.5" height="7.5" rx="2.25"/><path d="M2.5 6.5a4.5 4.5 0 0 0 9 0M7 11v2"/></svg>', type: '<svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><rect x="1" y="3.25" width="12" height="7.5" rx="1.3"/><path d="M3.6 5.9h.01M5.8 5.9h.01M8.2 5.9h.01M10.4 5.9h.01M4.6 8.3h4.8"/></svg>' };
   // Ten milliseconds of silence (80 samples at 8 kHz): played inside the tap that starts or resumes, so the browser lets the element play later.
@@ -267,7 +278,8 @@
              bulkLink: false, bulkSwap: false,   // two selected rows: the Link line is open, and its two tasks are swapped (stage 6)
              rvEdit: false,                      // Review: the card's editor is open (kept in this browser; 2026-11-18)
              sgLinkFor: null, sgLinkHit: null,   // the suggestion card whose Link a task is open, and the task its picker found
-             searchFilters: false };             // a phone's Search filters are unfolded
+             searchFilters: false,               // a phone's Search filters are unfolded
+             planOpen: null, dueHard: null, bulkHard: null };      // the planned day: the task whose picker is open; Soft / Hard pressed in the open due form and in the bulk bar (null: none)
   // Stage 5: which hand-off each prompt card holds, kept for this tab, so a sent card's page (/c/<id>: not waiting any more) still
   // draws after a reload (handoffKeepCard writes it).
   try { const k = JSON.parse(sessionStorage.getItem('factotum.cardHo') || '{}'); ui.cardHo = k && typeof k === 'object' && !Array.isArray(k) ? k : {}; } catch (_) { ui.cardHo = {}; }
@@ -316,9 +328,14 @@
     const top = staged.get(t.id + ':top'), lt = staged.get(t.id + ':lt');
     const edits = EDIT_FIELDS.map(f => staged.get(editKey(t.id, f))).filter(Boolean);
     const merged = [...staged.values()].some(s => s.op === 'merge' && s.task_id === t.id);
-    if (!st && !due && !rel && !merged && !edits.length && !top && !lt) return t;
+    const plan = staged.get(t.id + ':plan');      // the planned day (stage 1): views.overlay's P1, step for step
+    if (!st && !due && !rel && !merged && !edits.length && !top && !lt && !plan) return t;
     const setOf = e => e && e.op === 'set' ? e.fields : {};
     const v = Object.assign({}, t, due ? due.fields : {}, ...edits.map(e => e.fields), setOf(top), setOf(lt), st ? st.fields : {});
+    if (plan && plan.op === 'plan') {      // a day of null (or none) takes the plan off, a YYYY-MM-DD string sets it, anything else changes nothing
+      const day = plan.fields && typeof plan.fields === 'object' && !Array.isArray(plan.fields) ? plan.fields.day : undefined;
+      if (day == null) delete v.planned; else if (typeof day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(day)) v.planned = day;
+    }
     if (rel) v.rel = rel;
     if (merged) v.status = 'dropped';      // a staged merge: the duplicate leaves the lists
     if (top && top.op === 'pin_top') v.top_rank = v.top_rank || 99;
@@ -1008,22 +1025,46 @@
     if (!quiet) render();
   }
   // `quiet` (the editor, stage 6): no render and no toast; the editor redraws what is around its fields itself.
-  function stageDue(id, due, quiet = false) {
-    stageExtra(id + ':due', id, 'set', { due: due || null }, due ? 'due ' + dayWords(due) : 'due date removed', {}, quiet);      // the page's own words: "due Fri Nov 14"
+  // `hard` (the planned day, §5.7: Soft / Hard beside the date), when given with a date, is sent with it and said in the label
+  // ("due Fri Nov 14 · hard deadline"); without it only the date is sent, as before.
+  function stageDue(id, due, quiet = false, hard) {
+    const withHard = !!due && hard !== undefined && hard !== null;
+    const fields = withHard ? { due, hard: hard ? 1 : 0 } : { due: due || null };
+    const label = due ? 'due ' + dayWords(due) + (withHard ? ' · ' + (hard ? PLAN_WORD.hardDeadline : PLAN_WORD.softDate).toLowerCase() : '') : 'due date removed';      // the page's own words: "due Fri Nov 14"
+    stageExtra(id + ':due', id, 'set', fields, label, {}, quiet);
     if (!quiet) toast((due ? 'Due date staged' : 'Removal of the due date staged') + ' · press Apply in the tray to save it');
   }
-  function dueForm(id, current) {
+  // Soft or hard beside a date the page sets (the planned day, §5.7): two joined toggles, `on` 0 (Soft), 1 (Hard) or null
+  // (neither pressed: the bulk bar, where each ticked task keeps its own). `attrs` names the form they belong to.
+  function softHardHtml(attrs, on) {
+    return `<span class="softhard" role="group" aria-label="${PLAN_WORD.softDate} or ${PLAN_WORD.hardDeadline.toLowerCase()}"><button type="button" class="btn small" ${attrs} data-v="0" aria-pressed="${on === 0}" title="${PLAN_WORD.softDate}">${PLAN_WORD.soft}</button><button type="button" class="btn small" ${attrs} data-v="1" aria-pressed="${on === 1}" title="${PLAN_WORD.hardDeadline}">${PLAN_WORD.hard}</button></span>`;
+  }
+  // A Soft / Hard press shown in place, with no render: the date typed in the box beside them stays as typed.
+  function softHardShow(root, sel, on) {
+    root.querySelectorAll(sel).forEach(x => x.setAttribute('aria-pressed', String(on !== null && on !== undefined && +x.dataset.v === on)));
+  }
+  // `hard`: the task's own flag; open, the form presses it (an undated task starts Soft) until Soft or Hard is pressed (ui.dueHard).
+  function dueForm(id, current, hard) {
     const st = staged.get(id + ':due');
     if (st) return `<span class="chip staged">${esc(st.label)}</span><button class="btn small" data-due-clear="${id}">Undo</button>`;
     if (ui.dueOpen !== id) return `<button class="btn small" data-due-open="${id}">📅 ${current ? 'Change due' : 'Set due'}</button>${current ? `<button class="btn small" data-due-none="${id}" title="The task keeps everything else and becomes undated">✕ Remove due date</button>` : ''}`;
-    return `<span class="remform" data-due-form="${id}"><input type="date" value="${esc((current || '').slice(0, 10))}" aria-label="Due date"><button class="btn small" data-due-set="${id}">Set</button>${current ? `<button class="btn small" data-due-none="${id}">Remove due date</button>` : ''}<button class="btn small" data-due-cancel="${id}">Cancel</button></span>`;
+    const present = current && hard ? 1 : 0, on = ui.dueHard === null || ui.dueHard === undefined ? present : ui.dueHard;
+    return `<span class="remform" data-due-form="${id}" data-hard-now="${present}"><input type="date" value="${esc((current || '').slice(0, 10))}" aria-label="Due date">${softHardHtml(`data-due-hard="${id}"`, on)}<button class="btn small" data-due-set="${id}">Set</button>${current ? `<button class="btn small" data-due-none="${id}">Remove due date</button>` : ''}<button class="btn small" data-due-cancel="${id}">Cancel</button></span>`;
   }
   function wireDue(root) {
-    root.querySelectorAll('[data-due-open]').forEach(b => b.onclick = () => { ui.dueOpen = +b.dataset.dueOpen; render(); });
-    root.querySelectorAll('[data-due-cancel]').forEach(b => b.onclick = () => { ui.dueOpen = null; render(); });
-    root.querySelectorAll('[data-due-set]').forEach(b => b.onclick = () => { const id = +b.dataset.dueSet; const v = root.querySelector(`[data-due-form="${id}"] input`).value; if (!v) { toast('Pick a date'); return; } ui.dueOpen = null; stageDue(id, v); });
-    root.querySelectorAll('[data-due-none]').forEach(b => b.onclick = () => { ui.dueOpen = null; stageDue(+b.dataset.dueNone, null); });
+    root.querySelectorAll('[data-due-open]').forEach(b => b.onclick = () => { ui.dueOpen = +b.dataset.dueOpen; ui.dueHard = null; render(); });
+    root.querySelectorAll('[data-due-cancel]').forEach(b => b.onclick = () => { ui.dueOpen = null; ui.dueHard = null; render(); });
+    root.querySelectorAll('[data-due-set]').forEach(b => b.onclick = () => {
+      const id = +b.dataset.dueSet; const v = root.querySelector(`[data-due-form="${id}"] input`).value; if (!v) { toast('Pick a date'); return; }
+      const f = root.querySelector(`[data-due-form="${id}"]`), hard = ui.dueHard === null || ui.dueHard === undefined ? +((f && f.dataset.hardNow) || 0) : ui.dueHard;
+      ui.dueOpen = null; ui.dueHard = null; stageDue(id, v, false, hard);
+    });
+    root.querySelectorAll('[data-due-none]').forEach(b => b.onclick = () => { ui.dueOpen = null; ui.dueHard = null; stageDue(+b.dataset.dueNone, null); });
     root.querySelectorAll('[data-due-clear]').forEach(b => b.onclick = () => { staged.delete(+b.dataset.dueClear + ':due'); syncTray(); render(); });
+    root.querySelectorAll('[data-due-hard]').forEach(b => b.onclick = () => { ui.dueHard = +b.dataset.v; softHardShow(root, `[data-due-hard="${b.dataset.dueHard}"]`, ui.dueHard); });
+    // The bulk bar's Soft / Hard: a press picks one for every ticked task, a second press on it lets each keep its own again.
+    root.querySelectorAll('[data-bulk-hard]').forEach(b => b.onclick = () => { const v = +b.dataset.v; ui.bulkHard = ui.bulkHard === v ? null : v; softHardShow(root, '[data-bulk-hard]', ui.bulkHard); });
+    if (!ui.sel || !ui.sel.size) ui.bulkHard = null;      // the next selection starts with neither pressed
   }
   function stageReminder(id) {
     const f = document.querySelector(`[data-rem-form="${id}"]`); if (!f) return;
@@ -1364,7 +1405,7 @@
       snooze: () => stage(id, 'set', { snoozed_until: isoPlus(1) }, 'snoozed to tomorrow'),
       tomorrow: () => stageDue(id, isoPlus(1)),
       nextweek: () => stageDue(id, isoPlus(7 - ((TODAY().getDay() + 6) % 7))),
-      setdue: () => stageDue(id, extra),
+      setdue: () => stageDue(id, extra, false, ui.bulkHard === null || ui.bulkHard === undefined ? undefined : ui.bulkHard),      // the bulk bar's Soft / Hard, when one is pressed
       cleardue: () => stageDue(id, null),
       // Pin and Long-term stand beside the decision (spoken Review stage 1): a Review card stays where it is, and a bare
       // id stays the task's decision alone. Pressed back to what the server holds, the staged change goes instead.
@@ -1764,6 +1805,7 @@
     if (c.op === 'tag') return `${id}:tags:${Object.keys(f.lists || {})[0]}`;
     if (c.op === 'judge_evidence') return 'e:' + f.evidence_id;
     if (c.op === 'create') return 'new:' + (suffix || Date.now());      // a task that does not exist yet has no id to key it by
+    if (c.op === 'plan') return id + ':plan';      // the planned day (stage 1): beside the decision, whatever the caller's suffix
     if (suffix) return `${id}:${suffix}`;
     // Pin and Long-term stand beside the decision (spoken Review stage 1; review_decide.stage_key): only a decision keeps the bare id.
     const only = k => Object.keys(f).length === 1 && k in f;
@@ -1791,6 +1833,7 @@
     if (c.op === 'followup_answer' && f.kind === 'tag') return 'the tag: ' + (TAG_ANSWER_WORD[f.answer] || 'not sure');
     if (c.op === 'followup_answer') return 'why it went: ' + (DROP_WORD[f.answer] || 'not sure');
     if (c.op === 'tag') return tagStagedWords(f.lists);
+    if (c.op === 'plan') return f.day ? PLAN_WORD.plannedFor.replace('{day}', () => dayWords(f.day)) : PLAN_WORD.cleared;      // "planned for Thu Dec 3"
     if ((c.op === 'done' || c.op === 'drop') && f.outcome) return `${c.op === 'done' ? 'done' : 'dropped'} · “${cut60(f.outcome)}”`;
     return '';
   }
@@ -2573,7 +2616,7 @@
     return PHONE() ? shortBar() : `<div class="bulk" id="bulk"><b id="bulk-n"></b> selected
         <button class="btn small" data-bulk="done">Done</button><button class="btn small" data-bulk="drop">Drop</button>
         <button class="btn small" data-bulk="snooze">Snooze to tomorrow</button>
-        <span class="remform"><input type="date" id="bulk-date" aria-label="Due date"><button class="btn small" data-bulk="setdue">Set due</button><button class="btn small" data-bulk="cleardue">Remove due date</button></span>
+        <span class="remform"><input type="date" id="bulk-date" aria-label="Due date">${softHardHtml('data-bulk-hard', ui.bulkHard)}<span class="hint shkeep">${PLAN_WORD.keepEach}</span><button class="btn small" data-bulk="setdue">Set due</button><button class="btn small" data-bulk="cleardue">Remove due date</button></span>
         <button class="btn small" data-bulk="top">Pin to Top</button><button class="btn small" data-bulk="longterm">Long-term</button>${ui.sel.size === 2 ? `<button class="btn small" data-bulk="link" aria-expanded="${ui.bulkLink}">Link</button>` : ''}
         <span class="spacer"></span><button class="btn small" data-bulk="clear">Clear</button>${bulkLinkHtml()}</div>`;
   }
@@ -2585,7 +2628,7 @@
         ${ui.sel.size === 2 ? `<button class="btn small" data-bulk="link" aria-expanded="${ui.bulkLink}">Link</button>` : ''}<button class="btn small" id="bulk-more" aria-expanded="${ui.bulkMore}">More</button>
         <span class="spacer"></span><button class="btn small" data-bulk="clear" aria-label="Clear selection">✕</button>${bulkLinkHtml()}
         ${ui.bulkMore ? `<div class="bulk-more">
-          <span class="remform"><input type="date" id="bulk-date" aria-label="Due date"><button class="btn small" data-bulk="setdue">Set due</button><button class="btn small" data-bulk="cleardue">Remove due date</button></span>
+          <span class="remform"><input type="date" id="bulk-date" aria-label="Due date">${softHardHtml('data-bulk-hard', ui.bulkHard)}<span class="hint shkeep">${PLAN_WORD.keepEach}</span><button class="btn small" data-bulk="setdue">Set due</button><button class="btn small" data-bulk="cleardue">Remove due date</button></span>
           <button class="btn small" data-bulk="top">Pin to Top</button><button class="btn small" data-bulk="longterm">Long-term</button></div>` : ''}</div>`;
   }
   // A section of rows with a heading that folds it: {key, title, rows, cls, tag}. A folded section
@@ -2624,6 +2667,7 @@
       `<span class="chip proj">${esc(x.project || '—')}</span>`,
       extraChip || '',
       d ? `<span class="chip due ${dueCls} ${x.hard ? 'hard' : ''}" data-due="${x.id}" title="${x.hard ? 'Hard deadline' : 'Soft date'} · click to cycle">${d.label}</span>` : `<span class="chip due" data-due="${x.id}" title="No date · click to set">no date</span>`,
+      planChipHtml(x),      // the planned day: a mark only, never clicked (the due chip stays the only chip that acts)
       `<span class="chip eff">${esc(x.effort || '?')}</span>`,
       st ? `<span class="chip staged">${esc(st.label)}</span>` : '',
       ...BESIDE.map(sfx => staged.get(x.id + sfx)).filter(Boolean).map(e => `<span class="chip staged">${esc(e.label)}</span>`),      // Pin and Long-term staged beside the decision say so by name
@@ -2665,7 +2709,7 @@
           <button class="btn small" data-act="top" data-id="${x.id}">${x.top_rank ? 'Unpin' : 'Pin to Top'}</button>
           <button class="btn small" data-act="longterm" data-id="${x.id}">${x.longterm ? 'Clear long-term' : 'Mark long-term'}</button>
           ${startBtnHtml(x, detailCache.get(x.id), TIME_WORD)}
-          ${dueForm(x.id, x.due)}
+          ${dueForm(x.id, x.due, x.hard)}${planFormHtml(x.id, x.planned)}
           ${reminderForm(x.id)}
           <span class="spacer"></span>
           ${mailOn() ? `<button class="btn small" data-chat-canned="search_mail" data-id="${x.id}" title="A chat turn: finds the threads about this task and offers to link them">✉ Search related emails</button>
@@ -7067,7 +7111,7 @@
         ${ui.laterOpen && ui.datePick ? `<div class="remform datepick"><label for="rv-date" class="hint">Comes back on</label><input type="date" id="rv-date" min="${isoPlus(1)}" value="${isoPlus(1)}" aria-label="Pick a date"><button class="btn small primary" data-opt="until-date">Use this date</button></div>` : ''}
         ${(it.evidence || []).filter(e => e.change && !staged.has('e:' + e.id)).map(e => e.by === 'ripple' ? rippleLineHtml(e, x.id) : e.change.op === 'follow_thread' ? (suggestionStaged(e.id) ? '' : mailAboutHtml(e, x.id)) : `<div class="extra"><span class="chip">Planner suggests</span><span>${esc(e.label)}${e.reason ? ` <span class="hint" style="margin:0">— ${esc(e.reason)}</span>` : ''}</span><button class="btn small primary" data-opt="accept:${e.id}">Accept</button><button class="btn small" data-opt="dismiss:${e.id}">Dismiss</button></div>`).join('')}
         ${linkSuggestionsHtml(it)}
-        <div class="extra"><button class="btn small" data-opt="pin" aria-pressed="${!!x.top_rank}">${x.top_rank ? '★ On Top · unpin' : '★ Pin to Top'}</button><button class="btn small" data-opt="longterm" aria-pressed="${!!x.longterm}">${x.longterm ? 'Long-term · clear' : 'Mark long-term (never fades)'}</button>${dueForm(x.id, x.due)}${reminderForm(x.id)}</div>
+        <div class="extra"><button class="btn small" data-opt="pin" aria-pressed="${!!x.top_rank}">${x.top_rank ? '★ On Top · unpin' : '★ Pin to Top'}</button><button class="btn small" data-opt="longterm" aria-pressed="${!!x.longterm}">${x.longterm ? 'Long-term · clear' : 'Mark long-term (never fades)'}</button>${dueForm(x.id, x.due, x.hard)}${planFormHtml(x.id, x.planned)}${reminderForm(x.id)}</div>
         ${reviewPlaceHtml(x.id)}
         ${sayHtml(entry)}
       </div>
@@ -7349,11 +7393,11 @@
       ${field('What it is about', `<textarea id="sg-context-${id}" class="grow" rows="3">${esc(d.context)}</textarea>`)}
       <div class="row2">
         ${field('Due', `<input id="sg-due-${id}" type="date" value="${esc(day)}">`)}
-        ${field('Project', `<select id="sg-project-${id}"><option value="">No project</option>${projects.map(q => `<option value="${esc(q)}" ${q === d.project ? 'selected' : ''}>${esc(q)}</option>`).join('')}</select>`)}
+        <label class="edhard"><input type="checkbox" id="sg-hard-${id}" ${d.hard && day ? 'checked' : ''} ${day ? '' : 'disabled'}>Hard deadline: something breaks if this is late</label>
       </div>
       <div class="row2">
+        ${field('Project', `<select id="sg-project-${id}"><option value="">No project</option>${projects.map(q => `<option value="${esc(q)}" ${q === d.project ? 'selected' : ''}>${esc(q)}</option>`).join('')}</select>`)}
         <div class="edf"><span class="edl" id="sg-effl-${id}">Effort</span><div class="edeff" role="group" aria-labelledby="sg-effl-${id}">${EFFORTS.map(v => `<button type="button" data-sg-effort="${id}" data-v="${v}" aria-pressed="${d.effort === v}">${v}</button>`).join('')}</div></div>
-        <label class="edhard"><input type="checkbox" id="sg-hard-${id}" ${d.hard && day ? 'checked' : ''} ${day ? '' : 'disabled'}>Hard deadline: something breaks if this is late</label>
       </div>
       <div class="edf"><label class="edl" for="sg-who-${id}">Who is this for, or who are you waiting on</label>
         <div class="edwho"><select id="sg-whokind-${id}" aria-label="Is this task for them, or are you waiting on them">${[['for', 'is for'], ['waiting', 'waiting on']].map(([v, l]) => `<option value="${v}" ${v === d.kind ? 'selected' : ''}>${l}</option>`).join('')}</select><input id="sg-who-${id}" type="text" autocomplete="off" enterkeyhint="done" value="${esc(d.who)}"></div></div>
@@ -7800,6 +7844,96 @@
     return j < 0 ? null : { j, name: String(props[j].fields.name || '') };
   }
   const dayWords = iso => { const d = new Date(String(iso).slice(0, 10) + 'T12:00:00'); return isNaN(d) ? String(iso) : d.toLocaleDateString([], { weekday: 'short' }) + ' ' + d.toLocaleDateString([], { month: 'short', day: 'numeric' }); };
+  // ---------- the planned day (stage 1, design 2026-11-28 §5): the mark, Plan for… and its picker, the editor's field ----------
+  // A plan is staged under "<id>:plan" (op `plan`, fields {day}: an ISO day, or null to clear) and decides nothing. Its words are
+  // PLAN_WORD's; a day is said with dayWords (the line above: "Thu Dec 3"). Stage 2's pop-up reuses planPickHtml, wirePlan,
+  // stagePlan and planRefusal.
+  // '' or why `day` cannot be planned (C5), in the server's own sentences: before today, or more than PLAN_AHEAD days after it. A
+  // clear (null) is never refused. The op checks again at Apply; this only says it sooner.
+  function planRefusal(day) {
+    if (day === null || day === undefined) return '';
+    const d = String(day);
+    if (d < data.today) return PLAN_WORD.past;
+    if (d > isoPlus(PLAN_AHEAD)) return PLAN_WORD.far;
+    return '';
+  }
+  // A plan's day on its mark: '▸ today'; '▸ Thu' 1 to 6 days ahead; '▸ Dec 10' from 7; a passed one '▸ planned Tue' within 6 days
+  // back, else '▸ planned Nov 20' (`passed`: drawn as planned earlier).
+  function planWords(day) {
+    const n = daysTo(String(day).slice(0, 10)), d = new Date(String(day).slice(0, 10) + 'T12:00:00');
+    const wd = d.toLocaleDateString([], { weekday: 'short' }), md = d.toLocaleDateString([], { month: 'short', day: 'numeric' });
+    if (n === 0) return { text: '▸ ' + PLAN_WORD.today.toLowerCase(), passed: false };
+    if (n > 0) return { text: '▸ ' + (n < 7 ? wd : md), passed: false };
+    return { text: '▸ ' + PLAN_WORD.earlier.replace('{day}', () => (n >= -6 ? wd : md)), passed: true };
+  }
+  // The mark beside the due chip (chipsHtml): a teal tint, a passed plan a dashed outline, a staged one the staged fill. Not a
+  // control: nothing wires it.
+  function planChipHtml(x) {
+    if (!x || !x.planned || !PLAN_DAY.test(String(x.planned))) return '';
+    const w = planWords(x.planned), st = staged.has(x.id + ':plan'), said = PLAN_WORD.plannedFor.replace('{day}', () => dayWords(x.planned));
+    return `<span class="chip plan${w.passed ? ' past' : ''}${st ? ' staged' : ''}" title="${esc(said.charAt(0).toUpperCase() + said.slice(1))}">${esc(w.text)}</span>`;
+  }
+  // Stages the plan (null clears it), or says why not and stages nothing. `quiet` (the editor, the command): no render, no toast
+  // but a refusal's. True when it staged.
+  function stagePlan(id, day, quiet = false) {
+    const why = planRefusal(day);
+    if (why) { toast(why); return false; }
+    if (day !== null && day !== undefined && !PLAN_DAY.test(String(day))) return false;      // never a day the server would not read as one
+    if (ui.planOpen === id) ui.planOpen = null;
+    stageExtra(id + ':plan', id, 'plan', { day: day || null }, day ? PLAN_WORD.plannedFor.replace('{day}', () => dayWords(day)) : PLAN_WORD.cleared, {}, quiet);
+    if (!quiet) toast(PLAN_WORD.staged);
+    return true;
+  }
+  // The picker: Today, Tomorrow, the next five days by name, a date box (today to a year ahead) with Set, and Cancel.
+  function planPickHtml(id) {
+    const name = n => n === 0 ? PLAN_WORD.today : n === 1 ? PLAN_WORD.tomorrow : new Date(isoPlus(n) + 'T12:00:00').toLocaleDateString([], { weekday: 'short' });
+    const days = [0, 1, 2, 3, 4, 5, 6].map(n => `<button type="button" class="btn small" data-plan-day="${isoPlus(n)}" data-plan-for="${id}">${esc(name(n))}</button>`).join('');
+    return `<span class="remform planpick" data-plan-pick="${id}"><span class="planlbl">${PLAN_WORD.planFor}</span>${days}<span class="planbox"><input type="date" data-plan-box="${id}" min="${esc(data.today)}" max="${isoPlus(PLAN_AHEAD)}" aria-label="${PLAN_WORD.planned}"><button type="button" class="btn small" data-plan-set="${id}">Set</button></span><button type="button" class="btn small" data-plan-cancel="${id}">Cancel</button></span>`;
+  }
+  // Plan for… on an opened row and a Review card: the staged plan with Undo; the picker while open; else one button, "Plan for…",
+  // or "▸ Thu · Move plan…" for a task with a plan. Nothing here clears a plan (D12: the editor's Clear plan does).
+  function planFormHtml(id, current) {
+    const st = staged.get(id + ':plan');
+    if (st) return `<span class="chip plan staged">${esc(st.label)}</span><button type="button" class="btn small" data-plan-undo="${id}">Undo</button>`;
+    if (ui.planOpen === id) return planPickHtml(id);
+    const has = !!current && PLAN_DAY.test(String(current));
+    return `<button type="button" class="btn small" data-plan-open="${id}">${has ? esc(planWords(current).text) + ' · ' + PLAN_WORD.move : PLAN_WORD.planFor}</button>`;
+  }
+  // Plan for… only opens the picker; a day pressed within PLAN_TAP_MS of that is the press's second tap and stages nothing. The
+  // date box is used on Set (or Enter), never on its own change (a phone's wheel fires it while still turning).
+  function wirePlan(root) {
+    const setFrom = id => { const box = root.querySelector(`[data-plan-box="${id}"]`), v = box ? box.value : ''; if (!v) { toast('Pick a date'); return; } stagePlan(id, v); };
+    root.querySelectorAll('[data-plan-open]').forEach(b => b.onclick = () => { ui.planOpen = +b.dataset.planOpen; planOpenedAt = Date.now(); render(); });
+    root.querySelectorAll('[data-plan-cancel]').forEach(b => b.onclick = () => { ui.planOpen = null; render(); });
+    root.querySelectorAll('[data-plan-day]').forEach(b => b.onclick = () => { if (Date.now() - planOpenedAt < PLAN_TAP_MS) return; stagePlan(+b.dataset.planFor, b.dataset.planDay); });
+    root.querySelectorAll('[data-plan-set]').forEach(b => b.onclick = () => setFrom(+b.dataset.planSet));
+    root.querySelectorAll('[data-plan-box]').forEach(el => el.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); setFrom(+el.dataset.planBox); } e.stopPropagation(); }));
+    root.querySelectorAll('[data-plan-undo]').forEach(b => b.onclick = () => { staged.delete(+b.dataset.planUndo + ':plan'); syncTray(); render(); });
+  }
+  // The editor's Planned field, as edDue: a day is staged quietly, the server's day again takes the key out. An emptied box clears
+  // nothing (D12: Clear plan is the one control that clears) and shows the day again; a refused day is said and put back.
+  function edPlan(id, el) {
+    const t = byId(id); if (!t) return;
+    const v = el.value || null, server = t.planned || null, key = id + ':plan';
+    const was = staged.has(key) ? (staged.get(key).fields || {}).day || null : server;
+    if (v === was) return;      // the change and the blur that follows it
+    if (!v) { el.value = was || ''; return; }
+    if (v === server) { staged.delete(key); persistStaged(); }
+    else if (!stagePlan(id, v, true)) { el.value = was || ''; return; }
+    editRefresh(id);
+  }
+  // Clear plan, beside the editor's Planned field while the task has a plan (its own or a staged one).
+  function edPlanClearHtml(id, planned) {
+    return planned ? `<button type="button" class="btn small" data-ed-plan-clear="${id}">${PLAN_WORD.clear}</button>` : '';
+  }
+  // Clear plan stages a clear of the server's plan; a plan only staged is just taken out of the tray.
+  function wireEdPlan(root) {
+    root.querySelectorAll('[data-ed-plan-clear]').forEach(b => b.onclick = () => {
+      const id = +b.dataset.edPlanClear, t = byId(id); if (!t) return;
+      if (t.planned) stagePlan(id, null, true); else { staged.delete(id + ':plan'); persistStaged(); }
+      editRefresh(id);
+    });
+  }
   function setWords(f) {
     const out = [];
     for (const [k, v] of Object.entries(f || {})) {
@@ -8086,7 +8220,7 @@
     return b.changes.filter(c => c.field !== 'link' || logLinkWords(c)).map(c => c.field === 'link' ? `<div class="logc"><span class="code">Task-${c.task_id}</span> <span class="name">${esc(c.task_name || '')}</span> <span class="f">${esc(logLinkWords(c, b))}</span>${noteAfter(c)}</div>`
       : c.field === 'evidence' ? `<div class="logc">${c.task_id ? `<span class="code">Task-${c.task_id}</span> <span class="name">${esc(c.task_name || '')}</span>` : '<span class="code">suggestion</span>'} <span class="f">evidence #${c.new && c.new.evidence_id}</span> ${esc((c.new || {}).verdict || '')}</div>`
       : c.field === 'created' ? `<div class="logc"><span class="code">Task-${c.task_id}</span> <span class="name">${esc(c.task_name || '')}</span> <span class="f">created</span></div>`
-      : c.field === 'thread' || c.field === 'time' || c.field === 'answer' || (c.field === 'reminder' && (c.new || {}).snoozed) ? `<div class="logc"><span class="code">Task-${c.task_id}</span> <span class="name">${esc(c.task_name || '')}</span> <span class="f">${esc(fieldSaid(c))}</span>${noteAfter(c)}</div>`
+      : c.field === 'thread' || c.field === 'time' || c.field === 'answer' || c.field === 'planned' || (c.field === 'reminder' && (c.new || {}).snoozed) ? `<div class="logc"><span class="code">Task-${c.task_id}</span> <span class="name">${esc(c.task_name || '')}</span> <span class="f">${esc(fieldSaid(c))}</span>${noteAfter(c)}</div>`
       : `<div class="logc"><span class="code">Task-${c.task_id}</span> <span class="name">${esc(c.task_name || '')}</span> <span class="f">${esc(c.field)}</span> ${logVal(c.old)} → ${logVal(c.new)}${noteAfter(c)}</div>`).join('');
   }
   // One line for a batch: per task, the change that matters most (a status over a date over a note).
@@ -8107,7 +8241,7 @@
       if (c.field === 'link' && !logLinkWords(c)) continue;
       const label = c.field === 'link' ? logLinkWords(c, b) : c.field === 'status' ? (v === 'open' ? 'reopened' : String(v)) : c.field === 'created' ? 'created' : c.field === 'due' ? (v ? 'due ' + String(v).slice(0, 10) : 'due date removed')
         : c.field === 'snoozed_until' ? (v ? 'later, back ' + String(v).slice(0, 10) : 'back from later') : c.field === 'reminder' ? ((v || {}).snoozed ? fieldSaid(c) : 'reminder set') : c.field === 'top_rank' ? (v ? 'Top' : 'unpinned')
-        : c.field === 'evidence' ? ((v || {}).verdict === 'dismissed' ? 'dismissed' : 'seen') : c.field === 'thread' || c.field === 'time' || c.field === 'answer' ? fieldSaid(c) : c.field === 'close_on_sent_since' ? (v ? 'closes on send' : 'watch ended') : c.field.replace(/_/g, ' ');
+        : c.field === 'evidence' ? ((v || {}).verdict === 'dismissed' ? 'dismissed' : 'seen') : c.field === 'thread' || c.field === 'time' || c.field === 'answer' || c.field === 'planned' ? fieldSaid(c) : c.field === 'close_on_sent_since' ? (v ? 'closes on send' : 'watch ended') : c.field.replace(/_/g, ' ');
       const key = c.task_id || 'e' + ((v || {}).evidence_id || '');
       // an added same_as (a merge) outranks everything; a removed one only as part of a reopen, which it then says
       const r = c.field === 'link' ? ((v || {}).kind === 'same_as' ? 6 : unmerge(c) && reopenedIn(b, c.task_id) ? 5.5 : 4) : RANK[c.field] || 1, cur = per.get(key);
@@ -8134,6 +8268,7 @@
     if (c.field === 'top_rank') return v ? (o ? `Top ${o} → ${v}` : 'pinned to Top') : 'unpinned';
     if (c.field === 'longterm') return v ? 'long-term' : 'not long-term';
     if (c.field === 'hard') return v ? 'hard deadline' : 'soft date';
+    if (c.field === 'planned') return v ? PLAN_WORD.plannedFor.replace('{day}', () => dayWords(v)) : PLAN_WORD.cleared;      // the planned day: History's "Planned for Thu Dec 3."
     if (c.field === 'waiting_on') return v ? 'waiting on ' + cut(v, 50) : 'no longer waiting';
     if (c.field === 'close_on_sent_since') return v ? 'closes when the mail is sent' : 'sent-mail watch ended';
     if (c.field === 'evidence') return 'evidence #' + ((v || {}).evidence_id || '?') + ' ' + ((v || {}).verdict || '');
@@ -10264,7 +10399,7 @@
     if (!r.name) return `<div class="addprev"><div class="lbl">Not added yet</div>
       <div class="refused">${refused.map(x => `<div>${x.words ? `<span class="code">${esc(x.words)}</span> ` : ''}${esc(x.why)}</div>`).join('')}</div></div>`;
     const chip = x => x.kind === 'waits_on' || x.kind === 'part_of' ? `<span class="lb ${x.kind === 'waits_on' ? 'wait' : 'ok'}">${linkTasks(x.label)}</span>`
-      : `<span class="chip${x.kind === 'project' ? ' proj' : x.kind === 'due' || x.kind === 'effort' ? ' mono' : ''}">${esc(x.label)}</span>`;
+      : `<span class="chip${x.kind === 'project' ? ' proj' : x.kind === 'due' || x.kind === 'effort' ? ' mono' : x.kind === 'plan' ? ' plan' : ''}">${esc(x.label)}</span>`;
     return `<div class="addprev"><div class="lbl">Will be added as</div>
       <div class="aprow"><div class="apname"><span class="newtag">new</span> <span class="nm">${esc(r.name)}</span></div><div class="apchips">${parts.map(chip).join('')}</div></div>
       ${parts.length ? `<div class="legend">${parts.map(x => `<span><span class="code">${esc(x.words)}</span> ${esc(x.legend)}</span>`).join('')}</div>` : ''}
@@ -10400,7 +10535,7 @@
   // taps, `draft.newName` the name, so a redraw or a Cancel loses nothing typed.
   const SHEET_EFFORTS = ['XS', 'S', 'M', 'L'];
   const sheetDays = () => [['Today', data.today], ['Tomorrow', isoPlus(1)], ['Fri', nextFri()]];
-  const freshSheet = () => ({ due: null, pick: false, project: '', effort: '', links: [], hit: null, linking: false });
+  const freshSheet = () => ({ due: null, hard: false, pick: false, project: '', effort: '', links: [], hit: null, linking: false });
   // A proposed new task's fields as the sheet's taps: a day that is not one of the three shows under Pick a date;
   // a link to a task number becomes a chip (the last of each kind), a link to another new task's ref is left out.
   function sheetOf(f) {
@@ -10410,7 +10545,7 @@
       const j = links.findIndex(x => x.kind === l.kind); if (j >= 0) links.splice(j, 1);
       links.push({ kind: l.kind, other: l.other });
     }
-    return Object.assign(freshSheet(), { due, pick: !!due && !sheetDays().some(([, d]) => d === due),
+    return Object.assign(freshSheet(), { due, hard: !!(f.hard && due), pick: !!due && !sheetDays().some(([, d]) => d === due),
       project: (data.projects || []).includes(f.project) ? f.project : '', effort: f.effort || '', links });
   }
   // A task the link picker found: an open one from the lists, a closed one from the search answers.
@@ -10437,7 +10572,7 @@
     return `<span class="handle" aria-hidden="true"></span>
       <div class="shead"><span class="stitle">New task</span><button type="button" class="slink-plain" data-sheet-cancel>Cancel</button></div>
       <label class="sfield">What needs doing<input id="new-name" type="text" autocomplete="off" enterkeyhint="done" value="${esc(draft.newName)}"></label>
-      <div class="sfield"><span>Due</span><div class="stogs">${due}</div>${s.pick ? `<input type="date" id="sheet-date" value="${esc(s.due || '')}" aria-label="Due date">` : ''}</div>
+      <div class="sfield"><span>Due</span><div class="stogs">${due}</div>${s.pick ? `<input type="date" id="sheet-date" value="${esc(s.due || '')}" aria-label="Due date">` : ''}${s.due || s.pick ? `<div class="stogs softhard" role="group" aria-label="${PLAN_WORD.softDate} or ${PLAN_WORD.hardDeadline.toLowerCase()}">${tog('data-sheet-hard="0"', !s.hard, PLAN_WORD.soft)}${tog('data-sheet-hard="1"', !!s.hard, PLAN_WORD.hard)}</div>` : ''}</div>
       <div class="sgrid"><label class="sfield">Project<select id="sheet-project"><option value="">No project</option>${(data.projects || []).map(p => `<option value="${esc(p)}" ${p === s.project ? 'selected' : ''}>${esc(p)}</option>`).join('')}</select></label>
         <div class="sfield"><span>Effort</span><div class="seffort">${SHEET_EFFORTS.map(v => tog(`data-sheet-effort="${v}"`, s.effort === v, v)).join('')}</div></div></div>
       <div class="sfield"><span>Linked to</span><div class="slinks">${chips}<button type="button" class="stog slink" data-sheet-linking aria-expanded="${s.linking}">Link a task</button></div>${linking}</div>
@@ -10478,7 +10613,7 @@
     const s = ui.sheet; if (!s) return;
     if (!draft.newName.trim()) { toast('Type what needs doing first'); focusSheetBox('new-name'); return; }
     const link = kind => (s.links.find(l => l.kind === kind) || {}).other ?? null;
-    addTask({ fields: { name: draft.newName, due: s.due, project: s.project || null, effort: s.effort || null, after: link('waits_on'), under: link('part_of') } },
+    addTask({ fields: { name: draft.newName, due: s.due, hard: s.due && s.hard ? 1 : null, project: s.project || null, effort: s.effort || null, after: link('waits_on'), under: link('part_of') } },
       { box: 'sheet', clear: () => { draft.newName = ''; } }).then(id => { if (id != null && ui.sheet) closeSheet(); });
   }
   // The name, as a sentence, to the Today box's conversation: the sheet closes and the tab becomes Today first.
@@ -10514,6 +10649,7 @@
     };
     const di = el.querySelector('#sheet-date'); if (di) di.onchange = () => { s.due = di.value || null; };
     const sp = el.querySelector('#sheet-project'); sp.onchange = () => { s.project = sp.value; };
+    el.querySelectorAll('[data-sheet-hard]').forEach(b => b.onclick = () => { s.hard = b.dataset.sheetHard === '1'; again(); });      // Soft / Hard once a day is chosen (the planned day, §5.7)
     el.querySelectorAll('[data-sheet-effort]').forEach(b => b.onclick = () => { const v = b.dataset.sheetEffort; s.effort = s.effort === v ? '' : v; again(); });
     el.querySelectorAll('[data-sheet-unlink]').forEach(b => b.onclick = () => { s.links = s.links.filter(l => l.kind !== b.dataset.sheetUnlink); again(); });
     el.querySelector('[data-sheet-linking]').onclick = () => { s.linking = !s.linking; s.hit = null; draft.picks.sheet = ''; again(); if (s.linking) focusSheetBox('pick-sheet'); };
@@ -10603,13 +10739,14 @@
       ${field('Name', `<input id="ed-name-${id}" class="edname" type="text" autocomplete="off" enterkeyhint="done" value="${esc(edValue(x, 'name'))}">`)}
       ${field('Where this stands', `<textarea id="ed-context-${id}" class="grow" rows="4">${esc(edValue(x, 'context'))}</textarea>`)}
       ${field('Why now', `<input id="ed-why-${id}" type="text" autocomplete="off" enterkeyhint="done" maxlength="300" placeholder="One line on why this matters now" value="${esc(edValue(x, 'why_now'))}">`)}
-      <div class="row2">
+      <div class="row2 rowdue">
         ${field('Due', `<input id="ed-due-${id}" type="date" value="${esc(due)}">`)}
-        ${field('Project', `<select id="ed-project-${id}"><option value="">No project</option>${projects.map(p => `<option value="${esc(p)}" ${p === x.project ? 'selected' : ''}>${esc(p)}</option>`).join('')}</select>`)}
+        <label class="edhard"${due ? '' : ' title="Set a due date first"'}><input type="checkbox" id="ed-hard-${id}" ${x.hard && due ? 'checked' : ''} ${due ? '' : 'disabled'}>Hard deadline: something breaks if this is late</label>
+        <div class="edf edplan"><label class="edl" for="ed-plan-${id}">${PLAN_WORD.planned}</label><div class="edplanrow"><input id="ed-plan-${id}" type="date" min="${esc(data.today)}" max="${isoPlus(PLAN_AHEAD)}" value="${esc(x.planned || '')}"><span data-ed-plan-slot="${id}">${edPlanClearHtml(id, x.planned)}</span></div></div>
       </div>
       <div class="row2">
+        ${field('Project', `<select id="ed-project-${id}"><option value="">No project</option>${projects.map(p => `<option value="${esc(p)}" ${p === x.project ? 'selected' : ''}>${esc(p)}</option>`).join('')}</select>`)}
         <div class="edf"><span class="edl" id="ed-effl-${id}">Effort</span><div class="edeff" role="group" aria-labelledby="ed-effl-${id}">${EFFORTS.map(v => `<button type="button" data-ed-effort="${id}" data-v="${v}" aria-pressed="${x.effort === v}">${v}</button>`).join('')}</div></div>
-        <label class="edhard"${due ? '' : ' title="Set a due date first"'}><input type="checkbox" id="ed-hard-${id}" ${x.hard && due ? 'checked' : ''} ${due ? '' : 'disabled'}>Hard deadline: something breaks if this is late</label>
       </div>
       <div class="edf"><label class="edl" for="ed-who-${id}">Who is this for, or who are you waiting on</label>
         <div class="edwho"><select id="ed-whokind-${id}" aria-label="Is this task for them, or are you waiting on them">${[['for', 'is for'], ['waiting', 'waiting on']].map(([v, l]) => `<option value="${v}" ${v === kind ? 'selected' : ''}>${l}</option>`).join('')}</select><input id="ed-who-${id}" type="text" autocomplete="off" enterkeyhint="done" value="${esc(edValue(x, 'who'))}"></div></div>
@@ -10705,6 +10842,9 @@
     const due = !!x.due;
     document.querySelectorAll(`#panel #ed-hard-${id}`).forEach(h => { h.disabled = !due; h.checked = !!(x.hard && due); h.parentElement.title = due ? '' : 'Set a due date first'; });
     document.querySelectorAll(`#panel [data-ed-effort="${id}"]`).forEach(b => b.setAttribute('aria-pressed', String(b.dataset.v === x.effort)));
+    // The planned day: Clear plan shows while there is a plan (the server's or a staged one); the box follows it unless it has the focus.
+    document.querySelectorAll(`#panel [data-ed-plan-slot="${id}"]`).forEach(el => { el.innerHTML = edPlanClearHtml(id, x.planned); wireEdPlan(el); });
+    document.querySelectorAll(`#panel #ed-plan-${id}`).forEach(el => { if (el !== document.activeElement) el.value = x.planned || ''; });
   }
   // A press in progress, from its pointerdown until just after its click: a redraw that would move what is under
   // the pointer waits until then (`afterPress`, one per key, the latest kept). The blur of a typed field stages it
@@ -10762,6 +10902,9 @@
       kind.onchange = () => { if (who.value.trim()) edWho(id, who.value, kind.value); else ui.edWho[id] = kind.value; };
       due.onchange = due.onblur = () => edDue(id, due);
       due.addEventListener('keydown', e => e.stopPropagation());
+      const plan = $('plan');      // the planned day: staged as the date is (edPlan); Clear plan beside it (wireEdPlan)
+      if (plan) { plan.onchange = plan.onblur = () => edPlan(id, plan); plan.addEventListener('keydown', e => e.stopPropagation()); }
+      wireEdPlan(ed);
       proj.onchange = () => { const v = proj.value || null; stageEdit(id, 'project', { project: v }, v ? 'project ' + v : 'no project'); };
       hard.onchange = () => { const on = hard.checked ? 1 : 0; stageEdit(id, 'hard', { hard: on }, on ? 'hard deadline' : 'soft date'); };
       ed.querySelectorAll('[data-ed-effort]').forEach(b => b.onclick = () => stageEdit(id, 'effort', { effort: b.dataset.v }, 'effort ' + b.dataset.v));
@@ -11023,7 +11166,7 @@
     const rn = document.getElementById('rv-note'); if (rn) rn.oninput = () => { ui.rvNotes[rn.closest('.card').dataset.key] = rn.value; };
     // A new item in front is shown from its top (a press near the bottom would otherwise leave the next card scrolled down).
     if (ui.tab === 'review' && ui.page === null && rp.drawing !== rp.drawn) { const first = rp.drawn === null; rp.drawn = rp.drawing; rp.drawnAt = Date.now(); aloudFront(rp.drawn); if (!first) window.scrollTo(0, 0); }
-    wireReminders(panel); wireDue(panel);
+    wireReminders(panel); wireDue(panel); wirePlan(panel);
     panel.querySelectorAll('[data-undo]').forEach(b => b.onclick = async () => {
       b.disabled = true;
       let res;
@@ -11223,8 +11366,14 @@
       return;
     }
     if (res.is_command) {
-      res.changes.forEach(c => stageChange(c, c.op === 'set' ? Object.entries(c.fields).map(([k, v]) => `${k} ${v || 'cleared'}`).join(', ') : c.op));
-      toast(`Staged ${res.changes.length} change${res.changes.length === 1 ? '' : 's'}`);
+      // A plan (`plan 212 fri`, `plan 212 none`) goes through stagePlan, which says a refused day in the server's words and stages nothing.
+      let n = 0, planned = false;
+      res.changes.forEach(c => {
+        if (c.op === 'plan') { if (stagePlan(c.task_id, (c.fields || {}).day, true)) { n++; planned = true; } }
+        else { stageChange(c, c.op === 'set' ? Object.entries(c.fields).map(([k, v]) => `${k} ${v || 'cleared'}`).join(', ') : c.op); n++; }
+      });
+      if (planned) render();
+      if (n || !res.changes.some(c => c.op === 'plan')) toast(`Staged ${n} change${n === 1 ? '' : 's'}`);
     } else if (ui.tab !== 'chat') {      // plain words under the box, on this tab (stage 6); sendTurn gives them back if a turn runs
       const pl = placeOf('today', null);
       if (!pl.loaded) await loadPlace(pl);
