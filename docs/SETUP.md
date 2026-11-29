@@ -3530,8 +3530,12 @@ and a backup through the backup API (the source opened read-only) into `data/bac
 
 **The deploy.** The release changes no data, so there is no stop-first rule. The one guarded line of "The deploy, step by step" (the merge pinned to the reviewed commit, its full SHA, never the branch name, and the restart on ONE guarded line,
 written out above for "This release: hand-off approval" and used as it stands for the release sections since) is a step to be run as it stands. `CHECKOUT` is the main checkout the service runs from and `DB=$CHECKOUT/data/factotum.db`; check
-that the main checkout is clean and at the deployed commit (`c9cae66` or what followed it) and that the reviewed commit follows it, then run the line pinned to `<the lead fills the commit>`. **Not yet deployed** (written at the build; the lead
-edits this paragraph at the release with the commit, the time, the backup's name and what the after-checks showed).
+that the main checkout is clean and at the deployed commit (`c9cae66` or what followed it) and that the reviewed commit follows it, then run the line pinned to `9e93f2bbd8f07cfd3406ef27a5dc1118446d074c`. **Deployed 2026-11-29 at 05:22 PST**, in ONE guarded step pinned to that commit, at the
+owner's word given beforehand ("release when checked"). Before it: the main checkout clean at `c9cae66`, a fast-forward possible, no Claude run in flight, no hand-off live, no voice session live; the backup
+`data/backups/factotum-before-calendar-edit-20261129-052235.db` (version 3, integrity ok). After it: the service back as a new process with `NRestarts` one higher (14 to 15), `active`, "Application startup complete" and no `Traceback`;
+`user_version` still 3 and the five columns there; every route of the after-checks answering 200 (`/api/tasks`, `/api/lists`, `/api/review`, `/api/tray`, `/api/review/pass/now`, `/api/settings`, `/api/aloud`, `/calendar`, `/`, `/help/voice`,
+`/api/calendar` in both details, `/api/voice/guide`); the tabs in the order Today, Calendar, Review, Chat, Search, Timeline, Projects, Stats, Log, Settings and no `today-label` in the page; the voice guide listing "plan it for this day",
+"what's due this day", "what's planned on screen", "what's on this day" and "move everything I planned for Friday to Saturday".
 
 **After the deploy** (all GETs and read-only queries; nothing writes):
 

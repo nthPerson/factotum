@@ -494,7 +494,7 @@ in the existing window words; a task barred from a plan is refused in Task 2's s
 Friday"; "what's planned this week" lists what he planned; "plan it for Friday" and "clear the plan" stage a plan in Assist mode; at a Review item, with sentences through Claude on, he says it in a sentence. The deploy, its checks and back-out are
 SETUP §18 "This release: the plan by voice (stage 3)"; what is left open is "Known open points after the plan by voice, stage 3". The design's three stages are all built; none is released.
 
-The calendar's Edit menu and Talk on the Calendar tab (built 2026-11-29, designed 2026-11-28, not yet released; design `docs/superpowers/specs/2026-11-28-calendar-edit-and-talk-design.md`; plan
+The calendar's Edit menu and Talk on the Calendar tab (built 2026-11-29, designed 2026-11-28, released 2026-11-29 at 05:22 PST pinned to 9e93f2b; design `docs/superpowers/specs/2026-11-28-calendar-edit-and-talk-design.md`; plan
 `docs/superpowers/plans/2026-11-28-calendar-edit-and-talk.md`; two tracks in two worktrees, the page on the branch `calendar-more` and the voice's server side on `calendar-voice`, joined by the say route's one optional field `screen`; commits
 ce4f451 (the plan) to the head of `calendar-more`). Asked for by the owner on 2026-11-28 after using the released Calendar tab: change a due date or add a reminder from a task's pop-up, talk while looking at the days, Month that says
 what it hides, the Calendar tab second, and a voice that knows the days on screen and can change several tasks he names in one sentence. Nothing is paid beyond the existing `aloud-turn` line, no Claude run kind, Settings key or table
