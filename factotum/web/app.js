@@ -176,13 +176,13 @@
   // Stats stage 3: the resume context's fixed words (Stats tab, "Resume context"); the text itself is the server's, drawn as text.
   const RESUME_WORD = { open: 'Resume context', hide: 'Hide the resume context', head: 'Resume context for {span}', sub: 'Private: built from your own records for the period above. Check it before pasting it anywhere.', loading: 'Building the resume context…', failed: 'The resume context could not be read: {why}', retry: 'Try again', copy: 'Copy', copied: 'Copied.', copyFailed: 'Copying did not work here. Select the text and copy it.', download: 'Download', refused: 'The resume context cannot be built until this is put right in your config file:', conflicts: 'These names would have named a project you do not name in the resume: give the entry a public_name in your tag lists, or retire it.', highlights: 'Highlights for the resume are approved on the public page\'s preview.', previewLink: 'Open the preview' };
   // The Calendar tab (stage 2, design 2026-11-28 §6): every fixed word of the tab; names, titles and labels drawn beside them are others' text, through esc.
-  const CAL_WORD = { title: 'Calendar', today: 'Today', prev: 'Back', next: 'Forward', legend: '✓ named · # counted', legendYear: '✓ shaded · # left out', hardDay: 'hard due date', zooms: { day: 'Day', three: '3 days', week: 'Week', month: 'Month', year: 'Year' }, pills: { due: 'Due', planned: 'Planned', created: 'Created', finished: 'Finished', events: 'Events' }, counts: { dueHard: '⚑ {n} due', dueSoft: '⚐ {n} due', planned: '▸ {n} planned', created: '＋{n} made', finished: '✓ {n} finished', events: '{n} events', event: '1 event' }, more: '+{n} more', kept: 'Events are kept from {from} to {to}.', loading: 'Reading the calendar…', failed: 'The calendar could not be read: {why}', retry: 'Try again', behind: '{n} behind', ahead: '{n} ahead', allDay: 'all day', head: '{day} · {n} planned', headNone: '{day}', notPlanned: 'not planned', dueOn: '⚐ due {day}', dueHardOn: '⚑ due {day}', plannedOn: '▸ planned {day}', kinds: { dueHard: 'Hard due date', dueSoft: 'Soft due date', planned: 'Planned', earlier: 'Planned earlier', plannedToday: 'Planned today', created: 'Created', finished: 'Finished', event: 'Event' }, origin: { recording: 'from a recording', canvas: 'from Canvas', mail: 'from a mail', hand: 'by hand', chat: 'from Chat', claude: 'by Claude', calendar: 'from the calendar', planner: 'by the planner' }, bell: '🔔', made: 'made {day}', finishedOn: '✓ finished {day}', took: 'took {took}', whyNow: 'Why now: {x}', links: { stepAt: 'step {n} of {of} of “{name}”', stepOf: 'a step of “{name}”', steps: '{open} of {total} steps open', waitsOn: 'waits on “{name}”', frees: 'frees “{name}”' }, reminderAt: '{bell} {day}, {time}', noCards: 'No task is named on this day.' };
+  const CAL_WORD = { title: 'Calendar', today: 'Today', prev: 'Back', next: 'Forward', legend: '✓ named · # counted', legendYear: '✓ shaded · # left out', hardDay: 'hard due date', zooms: { day: 'Day', three: '3 days', week: 'Week', month: 'Month', year: 'Year' }, pills: { due: 'Due', planned: 'Planned', created: 'Created', finished: 'Finished', events: 'Events' }, counts: { dueHard: '⚑ {n} due', dueSoft: '⚐ {n} due', planned: '▸ {n} planned', created: '＋{n} made', finished: '✓ {n} finished', events: '{n} events', event: '1 event' }, more: '+{n} more', kept: 'Events are kept from {from} to {to}.', loading: 'Reading the calendar…', failed: 'The calendar could not be read: {why}', retry: 'Try again', behind: '{n} behind', ahead: '{n} ahead', allDay: 'all day', head: '{day} · {n} planned', headNone: '{day}', notPlanned: 'not planned', dueOn: '⚐ due {day}', dueHardOn: '⚑ due {day}', plannedOn: '▸ planned {day}', kinds: { dueHard: 'Hard due date', dueSoft: 'Soft due date', planned: 'Planned', earlier: 'Planned earlier', plannedToday: 'Planned today', created: 'Created', finished: 'Finished', event: 'Event' }, origin: { recording: 'from a recording', canvas: 'from Canvas', mail: 'from a mail', hand: 'by hand', chat: 'from Chat', claude: 'by Claude', calendar: 'from the calendar', planner: 'by the planner' }, bell: '🔔', made: 'made {day}', finishedOn: '✓ finished {day}', took: 'took {took}', whyNow: 'Why now: {x}', links: { stepAt: 'step {n} of {of} of “{name}”', stepOf: 'a step of “{name}”', steps: '{open} of {total} steps open', waitsOn: 'waits on “{name}”', frees: 'frees “{name}”' }, reminderAt: '{bell} {day}, {time}', noCards: 'No task is named on this day.', rows: { project: 'Project', due: 'Due', created: 'Created', whyNow: 'Why now', planned: 'Planned', linked: 'Linked', reminder: 'Reminder', finished: 'Finished' }, soft: 'soft date', hard: 'hard date', effort: 'effort {e}', noPlan: 'Not on a day yet', earlierPlan: 'planned earlier', open: 'More ▾', less: 'Less ▴', otherLink: 'and 1 other link', otherLinks: 'and {n} other links', otherRem: 'and 1 other reminder', otherRems: 'and {n} other reminders', link: { stepOf: 'Step {n} of {of} of “{name}”', stepAny: 'A step of “{name}”', steps: '{done} of {total} steps done', waitsOn: 'Waits on “{name}”', waitedOn: 'Waited on “{name}”, now closed', frees: 'Frees “{name}”', mergedInto: 'Merged into “{name}”', mergedFrom: 'Merged from “{name}”' }, done: '✓ Done', openTask: 'Open', inGoogle: 'Open in Google Calendar', eventAllDay: 'All day', side: 'Not on a day yet · {n}', sideSub: 'Open tasks with no planned day, most pressing first. Drag one onto a day.', sideSubPhone: 'Tap one to plan it.', showMore: 'Show more', noDate: 'no date', fold: 'Hide', unfold: 'Not on a day yet', bottom: '{n} not on a day yet', planSome: 'Plan some ›', close: 'Close', back: '‹ Back', listHead: '{day} · {kind}', selPlanned: '{n} planned', selDue: '{n} due' };
   // The Calendar tab's state: `zoom`, `pills` (on: named, off: counted; D7), `yearPills` (Year's own: on: shaded, off: left out), `fold` (Task 5's panel) and
   // `ws` (the week's first day, 0 Monday) are kept in this browser under `factotum.calendar`; `anchor` the day the span is built around (the tab opens at
   // today); `res` GET /api/calendar as last answered, `key` the span it answered, `seq` the newest ask (an older answer is dropped); `gen` moved by load()
   // after every Apply and Undo, `resGen` the `gen` the held answer was asked under (calNeeds asks again when they differ); `failed` the key whose ask
-  // failed (asked again only by Try again or a new key); `hours` the hour grid's scroll kept across redraws of one view ({key, min}: the minute at its top); `dayMore` the day whose Day view shows every card; `sel`, `more`, `pop`, `tap`, `hoverT`, `leaveT` are Task 5's (the phone's day, Show more, the pop-up).
-  const cal = { zoom: 'month', anchor: '', pills: { due: true, planned: true, events: true, created: false, finished: false }, yearPills: { due: true, planned: true, created: true, finished: true, events: false }, fold: false, ws: 0, res: null, key: '', seq: 0, loading: false, error: '', failed: '', gen: 0, resGen: 0, hours: null, dayMore: '', sel: null, more: false, pop: null, tap: { id: null, at: 0 }, hoverT: 0, leaveT: 0 };
+  // failed (asked again only by Try again or a new key); `hours` the hour grid's scroll kept across redraws of one view ({key, min}: the minute at its top); `dayMore` the day whose Day view shows every card; `sel` the phone's selected day, `more` the panel's Show more, `pop` the pop-up in front ({kind, id, day, listKind, pinned, more, rect, sel, back}) and `popHtml` its markup as last drawn, `tap` the last click on a chip (the hand-rolled double-click), `hoverT` / `leaveT` the hover's timers, `drag` the drag in progress ({id, from}).
+  const cal = { zoom: 'month', anchor: '', pills: { due: true, planned: true, events: true, created: false, finished: false }, yearPills: { due: true, planned: true, created: true, finished: true, events: false }, fold: false, ws: 0, res: null, key: '', seq: 0, loading: false, error: '', failed: '', gen: 0, resGen: 0, hours: null, dayMore: '', sel: null, more: false, pop: null, popHtml: '', tap: { id: null, at: 0 }, hoverT: 0, leaveT: 0, drag: null };
   try { Object.assign(cal, calClean(JSON.parse(localStorage.getItem('factotum.calendar') || '{}'))); } catch (_) {}
   // The hour grid of Week, 3 days and Day (Task 4): pixels per hour; app.css reads it as --cal-hour, set on the grid by the script.
   const CAL_HOUR_PX = 40;
@@ -9626,6 +9626,7 @@
     const el = document.querySelector('#panel .cal');
     if (!el) return;
     el.outerHTML = renderCalendar();
+    wirePlan(document.getElementById('panel'));
     wireCalendar(document.getElementById('panel'));
   }
   // The answer's days with the page's own staged rows laid over at once (C15), never changing `res`: a staged plan (`<id>:plan`, op plan) moves
@@ -9666,15 +9667,17 @@
     const n = cap == null ? all.length : cap;
     return { named: all.slice(0, n), more: Math.max(0, all.length - n), counts };
   }
-  // A day's counts at its foot. Drawn as text until Task 5, which makes each a button listing the day's tasks of that kind in the pop-up.
+  // A day's counts at its foot, each a button: one click lists that day's tasks (or events) of that kind in the pop-up's frame (§6.4).
   function calCountsHtml(counts, w, day) {
     if (!counts || !counts.length) return '';
-    const one = c => {
-      const [cls, s] = c.kind === 'due' ? (c.hard ? ['c-dh', w.counts.dueHard] : ['c-ds', w.counts.dueSoft]) : c.kind === 'planned' ? ['c-pl', w.counts.planned]
-        : c.kind === 'finished' ? ['c-fi', w.counts.finished] : c.kind === 'created' ? ['c-cr', w.counts.created] : ['c-ev', c.n === 1 ? w.counts.event : w.counts.events];
-      return `<span class="calcount ${cls}" data-cal-count="${esc(c.kind)}:${esc(day || '')}">${esc(calFill(s, { n: c.n }))}</span>`;
-    };
+    const one = c => `<button type="button" class="calcount ${calCountWords(c, w)[0]}" data-cal-count="${esc(c.kind)}:${esc(day || '')}">${esc(calCountWords(c, w)[1])}</button>`;
     return `<div class="calfoot">${counts.map(one).join('')}</div>`;
+  }
+  // A count's class and words (pure): "⚑ 2 due", "✓ 5 finished", "＋7 made", "1 event".
+  function calCountWords(c, w) {
+    const [cls, s] = c.kind === 'due' ? (c.hard ? ['c-dh', w.counts.dueHard] : ['c-ds', w.counts.dueSoft]) : c.kind === 'planned' ? ['c-pl', w.counts.planned]
+      : c.kind === 'finished' ? ['c-fi', w.counts.finished] : c.kind === 'created' ? ['c-cr', w.counts.created] : ['c-ev', c.n === 1 ? w.counts.event : w.counts.events];
+    return [cls, calFill(s, { n: c.n })];
   }
   // One named line (D10: the task's own name, cut by CSS). Every name and title through esc; data-cal-id, -kind and -day for Task 5's pop-up and drag.
   // A due date's time is the chip's `title`; it is drawn in the chip only with opts.times (Week, 3 days and Day), never in Month. opts.cls adds a class
@@ -9698,8 +9701,8 @@
     else if (line.kind === 'created') { cls = 'k-cr' + (t && t.status && t.status !== 'open' ? ' closed' : ''); glyph = '＋'; }
     else { cls = 'k-fi'; glyph = '✓'; }
     const gone = !!(it && it.gone), staged = gone || !!(it && it.staged) || sf.includes('name') || (line.kind === 'planned' && sf.includes('effort'));
-    const mark = gone ? ' staged gone' : staged ? ' staged' : '';
-    return `<div class="calln ${cls}${mark}${extra}" data-cal-id="${esc(id)}" data-cal-kind="${line.kind}" data-cal-day="${day}"${tip}><span class="calnm">${glyph} ${esc(name)}</span>${tail}${second}</div>`;
+    const mark = gone ? ' staged gone' : staged ? ' staged' : '', drag = o.drag && calDraggable(line, o) ? ' draggable="true"' : '';
+    return `<div class="calln ${cls}${mark}${extra}" data-cal-id="${esc(id)}" data-cal-kind="${line.kind}" data-cal-day="${day}"${tip}${drag}><span class="calnm">${glyph} ${esc(name)}</span>${tail}${second}</div>`;
   }
   // The bar: ‹ Today › and the span in words, the zoom control, the pills (Events only when the calendar is on; in Year its own set and legend:
   // shaded or left out) with the legend; under it, once,
@@ -9716,13 +9719,16 @@
       + `<span class="calspan">${esc(calSpanWords(cal.zoom, q.from, q.to))}</span></div>`
       + `<div class="calzoom" role="group">${zooms}</div><div class="calpills"><span class="callegend">${esc(year ? w.legendYear : w.legend)}</span>${pills}</div></div>${note}`;
   }
-  // One day's cell (Month): its number (today's ringed), up to `cap` named lines, "+N more", the counts.
+  // One day's cell (Month): its number (today's ringed), up to `cap` named lines, "+N more", the counts. On a phone (opts.phone, D15) the cell is a
+  // button that selects the day (data-cal-sel): its number and calMarks, never names.
   function calCellHtml(iso, day, w, opts) {
     const o = opts || {}, d = calDate(iso), num = o.label || d.getDate() === 1 ? d.toLocaleDateString([], { month: 'short', day: 'numeric' }) : String(d.getDate());
+    if (o.phone) return `<button type="button" class="calcell calpc${iso < o.today ? ' past' : ''}${iso === o.sel ? ' sel' : ''}" data-cal-sel="${esc(iso)}" aria-label="${esc(dayWords(iso))}">`
+      + `<span class="caldn${iso === o.today ? ' today' : ''}">${esc(num)}</span>${calMarks(day)}</button>`;
     const l = calLines(day, o.pills, o.cap === undefined ? 5 : o.cap);
     const more = l.more ? `<button type="button" class="calmore" data-cal-more="${esc(iso)}">${esc(calFill(w.more, { n: l.more }))}</button>` : '';
     return `<div class="calcell${iso < o.today ? ' past' : ''}" data-cal-day="${esc(iso)}"><button type="button" class="caldn${iso === o.today ? ' today' : ''}" data-cal-goday="${esc(iso)}">${esc(num)}</button>`
-      + l.named.map(line => calLineHtml(line, o.res, w, { day: iso })).join('') + more + calCountsHtml(l.counts, w, iso) + '</div>';
+      + l.named.map(line => calLineHtml(line, o.res, w, { day: iso, drag: o.drag })).join('') + more + calCountsHtml(l.counts, w, iso) + '</div>';
   }
   // Month (C4): five rows of seven days from the span's first day (the week's first day), with the weekday names above.
   function calMonthHtml(res, days, w, opts) {
@@ -9836,7 +9842,7 @@
     all.splice(at < 0 ? all.length : at, 0, ...rems);
     const cap = o.cap === undefined ? 8 : o.cap, named = cap == null ? all : all.slice(0, cap), rest = all.length - named.length;
     if (o.dayView && !named.length && !counts.length) return '';
-    const lines = named.map(line => calLineHtml(line, res, w, { day: iso, times: true, cls: o.wide ? 'wide' : 'two',
+    const lines = named.map(line => calLineHtml(line, res, w, { day: iso, times: true, cls: o.wide ? 'wide' : 'two', drag: o.drag,
       second: o.wide ? calSecond(line, tasks[String(line.item && line.item.id)], w) : '' })).join('');
     const more = rest ? `<button type="button" class="calmore" data-cal-more="${esc(iso)}">${esc(calFill(w.more, { n: rest }))}</button>` : '';
     return `<div class="calstrip${o.today && iso < o.today ? ' past' : ''}" data-cal-day="${esc(iso)}">${lines}${more}${calCountsHtml(counts, w, iso)}</div>`;
@@ -9889,7 +9895,7 @@
   // it holds something).
   function calWeekHtml(res, days, w, opts) {
     const o = opts || {}, n = Math.round((calDate(res.to) - calDate(res.from)) / 86400000) + 1, isos = Array.from({ length: n }, (_, i) => calAdd(res.from, i));
-    const hours = calHours(days, isos, o.pills), so = { pills: o.pills, today: o.today, wide: !!o.wide, dayView: !!o.dayView, cap: o.dayView ? null : undefined, hours };
+    const hours = calHours(days, isos, o.pills), so = { pills: o.pills, today: o.today, wide: !!o.wide, dayView: !!o.dayView, cap: o.dayView ? null : undefined, hours, drag: o.drag };
     const heads = o.dayView ? '' : '<div class="calwh0"></div>' + isos.map(iso => `<button type="button" class="calwh${iso === o.today ? ' today' : ''}${o.today && iso < o.today ? ' past' : ''}" data-cal-goday="${esc(iso)}">`
       + `${esc(calHeadWords(iso, days[iso], w))}</button>`).join('');
     const strips = isos.map(iso => calStripHtml(days[iso], res, w, Object.assign({}, so, { day: iso })));
@@ -9910,8 +9916,9 @@
   }
   // A Day view card (D8, C14): one per task on the day, `lines` its lines there (due, planned, finished, created): the kinds and times as a small
   // heading ("Hard due date · 23:59 · Planned today · M", upper case by CSS), the whole name, the project, Task-N, where it came from, its dates, why
-  // now, its links (calLinkWords), its next reminder, the first lines of where it stands, and an empty place (data-cal-btns) for the pop-up's buttons,
-  // which Task 5 draws. The card's edge is its first line's kind; staged and gone as a chip. Every value through esc.
+  // now, its links (calLinkWords), its next reminder, the first lines of where it stands, and the pop-up's buttons (data-cal-btns: calButtonsHtml of the
+  // task with opts.staged laid over; the day picker under them when opts.pick is its id). The card's edge is its first line's kind; staged and gone as
+  // a chip. Every value through esc.
   function calCardHtml(lines, t, w, opts) {
     const o = opts || {}, list = Array.isArray(lines) ? lines : [lines], first = list[0], k = w.kinds, sf = t.staged_fields || [];
     const said = line => {
@@ -9937,7 +9944,7 @@
       + `<div class="calmeta">${dates.map(x => `<span>${esc(x)}</span>`).join('')}</div>`
       + (t.why_now ? `<p class="ctx">${esc(calFill(w.whyNow, { x: t.why_now }))}</p>` : '')
       + (links.length ? `<p class="ctx">${esc(links.join(' · '))}</p>` : '') + (rem ? `<p class="ctx">${esc(rem)}</p>` : '')
-      + (t.head ? `<p class="calhd">${esc(t.head)}</p>` : '') + `<div class="calbtns" data-cal-btns="${esc(t.id)}"></div></article>`;
+      + (t.head ? `<p class="calhd">${esc(t.head)}</p>` : '') + `<div class="calbtns" data-cal-btns="${esc(t.id)}">${calButtonsHtml(calTaskNow(t, o.staged), w, o.pick === t.id)}</div></article>`;
   }
   // Day (D8, C14): the day's header as Week's, then the hour grid on the left (its strip holding the all-day events, the reminders outside the grid's
   // hours and the counts of the kinds whose pill is off) and on the right a card per task whose kind's pill is on, in the order due, planned,
@@ -9952,7 +9959,7 @@
       by.get(id).push(line);
     }
     const every = [...by.entries()], shown = o.dayMore === iso ? every : every.slice(0, 12), rest = every.length - shown.length;
-    const cards = shown.map(([id, ls]) => calCardHtml(ls, tasks[id] || { id, name: 'Task-' + id }, w, { day: iso, today: o.today })).join('')
+    const cards = shown.map(([id, ls]) => calCardHtml(ls, tasks[id] || { id: +id, name: 'Task-' + id }, w, { day: iso, today: o.today, staged: o.staged, pick: o.pick })).join('')
       + (rest ? `<button type="button" class="calmore calcardsmore" data-cal-cards="${esc(iso)}">${esc(calFill(w.more, { n: rest }))}</button>` : '');
     return `<div class="calday"><div class="calwh${iso === o.today ? ' today' : ''}">${esc(calHeadWords(iso, d, w))}</div>`
       + `<div class="caldayh">${calWeekHtml(res, days, w, Object.assign({}, o, { dayView: true, wide: false }))}</div>`
@@ -10002,32 +10009,50 @@
     let body;
     if (!res) body = failed ? err : `<div class="empty">${esc(w.loading)}</div>`;
     else {
-      const opts = { today: data.today, pills: cal.pills, ws: cal.ws, dayMore: cal.dayMore };
+      const phone = PHONE(), opts = { today: data.today, pills: cal.pills, ws: cal.ws, dayMore: cal.dayMore, zoom: cal.zoom, drag: !phone && !TOUCH(), staged, pick: calPickFor() };
       if (cal.zoom === 'year') body = err + calYearHtml(res, w, Object.assign({}, opts, { pills: cal.yearPills }));
       else {
         const days = calLay(res, staged, data.today);
-        body = err + (cal.zoom === 'month' ? calMonthHtml(res, days, w, opts) : cal.zoom === 'day' ? calDayHtml(res, days, w, opts)
-          : calWeekHtml(res, days, w, Object.assign({}, opts, { wide: cal.zoom === 'three' })));
+        const view = phone && (cal.zoom === 'month' || cal.zoom === 'week') ? calPhoneHtml(res, days, w, opts)
+          : cal.zoom === 'month' ? calMonthHtml(res, days, w, opts) : cal.zoom === 'day' ? calDayHtml(res, days, w, opts)
+          : calWeekHtml(res, days, w, Object.assign({}, opts, { wide: cal.zoom === 'three' }));
+        body = err + (phone ? view + calBottomHtml(res, w) : `<div class="calmain"><div class="calview">${view}</div>${calSideHtml(res, w, opts)}</div>`);
       }
     }
     return `<div class="cal" data-cal-zoomed="${cal.zoom}">${calBarHtml(cal.res, w, q)}${body}</div>`;
   }
   // The tab's controls (wire() calls it beside wireStats): the arrows and Today, a zoom, a pill (Year's own set while the zoom is Year), Try again, a
   // day's number, a Week or 3 days header or a "+N more" (Day view of that day), a month's name (Month at its first day), Day's "+N more" under its
-  // cards (every card of that day, in place). The hour grid keeps the minute at its top while the same view (zoom, first day, length) is drawn again
-  // (an answer, an Apply, a pill), and opens at its first hour when the view changed: a draw with no grid (Month, Year, reading) or another span
-  // forgets it, so a zoom or a span changed away and back opens at the first hour. A look sends nothing but GET /api/calendar. Task 5
-  // wires the chips, the counts, the panel and the drag here.
+  // cards (every card of that day, in place); each of those that changes the view lets the pop-up go. The hour grid keeps the minute at its top
+  // while the same view (zoom, first day, length) is drawn again (an answer, an Apply, a pill), and opens at its first hour when the view changed: a
+  // draw with no grid (Month, Year, reading) or another span forgets it, so a zoom or a span changed away and back opens at the first hour. Task 5:
+  // a count lists its tasks in the pop-up; every chip and panel line takes hover, one click and the double-click (calChipWire); the panel's fold and
+  // Show more; the phone's day (data-cal-sel) and its bar (data-cal-sheet); a Day card's Done, Move plan… / Plan for… and Open; on a desktop the
+  // drag (calDropWire); then the pop-up (calPopSync). A look sends nothing but GET /api/calendar.
   function wireCalendar(panel) {
     const on = (sel, f) => panel.querySelectorAll(sel).forEach(b => b.onclick = () => f(b.dataset));
-    on('[data-cal-nav]', ds => { cal.anchor = ds.calNav === 'today' ? data.today : calMove(cal.zoom, cal.anchor || data.today, ds.calNav === 'prev' ? -1 : 1); render(); });
-    on('[data-cal-zoom]', ds => { cal.zoom = ds.calZoom; calSave(); render(); });
-    on('[data-cal-pill]', ds => { const set = cal.zoom === 'year' ? cal.yearPills : cal.pills; set[ds.calPill] = !set[ds.calPill]; calSave(); render(); });
+    const away = f => ds => { calPopDrop(); f(ds); };
+    on('[data-cal-nav]', away(ds => { cal.anchor = ds.calNav === 'today' ? data.today : calMove(cal.zoom, cal.anchor || data.today, ds.calNav === 'prev' ? -1 : 1); render(); }));
+    on('[data-cal-zoom]', away(ds => { cal.zoom = ds.calZoom; calSave(); render(); }));
+    on('[data-cal-pill]', away(ds => { const set = cal.zoom === 'year' ? cal.yearPills : cal.pills; set[ds.calPill] = !set[ds.calPill]; calSave(); render(); }));
     on('[data-cal-retry]', () => { cal.failed = ''; cal.error = ''; render(); });
-    on('[data-cal-goday]', ds => { cal.zoom = 'day'; cal.anchor = ds.calGoday; calSave(); render(); });
-    on('[data-cal-more]', ds => { cal.zoom = 'day'; cal.anchor = ds.calMore; calSave(); render(); });
-    on('[data-cal-month]', ds => { cal.zoom = 'month'; cal.anchor = ds.calMonth + '-01'; calSave(); render(); });
+    on('[data-cal-goday]', away(ds => { cal.zoom = 'day'; cal.anchor = ds.calGoday; calSave(); render(); }));
+    on('[data-cal-more]', away(ds => { cal.zoom = 'day'; cal.anchor = ds.calMore; calSave(); render(); }));
+    on('[data-cal-month]', away(ds => { cal.zoom = 'month'; cal.anchor = ds.calMonth + '-01'; calSave(); render(); }));
     on('[data-cal-cards]', ds => { cal.dayMore = ds.calCards; render(); });
+    on('[data-cal-sel]', away(ds => { cal.sel = ds.calSel; render(); }));
+    on('[data-cal-fold]', () => { cal.fold = !cal.fold; calSave(); render(); });
+    on('[data-cal-showmore]', () => { cal.more = true; render(); });
+    on('[data-cal-sheet]', () => calPopOpen({ kind: 'unplanned', id: '', day: '' }, true));
+    on('[data-cal-done]', ds => act(+ds.calDone, 'done'));
+    on('[data-cal-plan]', ds => { ui.planOpen = +ds.calPlan; planOpenedAt = Date.now(); render(); });
+    on('[data-cal-open]', ds => calOpen(+ds.calOpen));
+    panel.querySelectorAll('[data-cal-count]').forEach(b => b.onclick = () => {
+      const [k, d] = String(b.dataset.calCount).split(':');
+      calPopOpen({ kind: 'list', id: '', listKind: k, day: d || '', rect: calRect(b), sel: `[data-cal-count="${calQ(b.dataset.calCount)}"]` }, true);
+    });
+    panel.querySelectorAll('[data-cal-id]').forEach(calChipWire);
+    if (cal.zoom !== 'year' && !PHONE() && !TOUCH()) calDropWire(panel);
     const boxes = panel.querySelectorAll('[data-cal-hours]');
     if (!boxes.length) cal.hours = null;
     boxes.forEach(box => {
@@ -10036,13 +10061,15 @@
       box.scrollTop = Math.max(0, Math.round((cal.hours.min - h0 * 60) * px));
       box.onscroll = () => { cal.hours = { key: k, min: h0 * 60 + box.scrollTop / px }; };
     });
+    calPopSync();
   }
   // The tab's keys, a document keydown registered at load: only on the Calendar tab with no page or sheet over it, no modifier and not in a box:
-  // ← → move, Home goes to today, 1 to 5 the zooms (Day, 3 days, Week, Month, Year). Task 5 adds Esc for a pinned pop-up.
+  // ← → move, Home goes to today, 1 to 5 the zooms (Day, 3 days, Week, Month, Year), each letting the pop-up go; Esc closes the pop-up (pinned or not).
   function calKey(e) {
     if (ui.tab !== 'calendar' || ui.page !== null || ui.card != null || ui.sheet || e.ctrlKey || e.metaKey || e.altKey) return;
     const t = e.target, so = document.getElementById('signedout');
     if ((t && typeof t.matches === 'function' && t.matches('input, select, textarea')) || (so && !so.hidden)) return;
+    if (e.key === 'Escape') { if (!cal.pop) return; e.preventDefault(); calPopClose(); return; }
     const zooms = { 1: 'day', 2: 'three', 3: 'week', 4: 'month', 5: 'year' };
     let took = true;
     if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') cal.anchor = calMove(cal.zoom, cal.anchor || data.today, e.key === 'ArrowLeft' ? -1 : 1);
@@ -10051,10 +10078,420 @@
     else took = false;
     if (!took) return;
     e.preventDefault();
+    calPopDrop();
     render();
   }
-  // The Calendar tab's keys (calKey), registered once at load; it names nothing of the voice controller. Task 5 registers calDocClick beside it.
+  // ---- Task 5: the pop-up, "Not on a day yet", dragging, the phone (design §6.4 to §6.7; D9, D11, D12, D13, D15, C12, C14, C15) ----
+  // A value put into an attribute selector (pure): its quotes and backslashes escaped.
+  function calQ(v) { return String(v == null ? '' : v).replace(/["\\]/g, '\\$&'); }
+  // An element's box as a plain object (the pop-up keeps it to stand beside when its chip is drawn again elsewhere); null without one.
+  function calRect(el) {
+    if (!el || typeof el.getBoundingClientRect !== 'function') return null;
+    const r = el.getBoundingClientRect();
+    return { left: r.left, right: r.right, top: r.top, bottom: r.bottom };
+  }
+  // The selector that finds a chip again after a redraw (pure): its id, kind and day.
+  function calSelOf(ds) {
+    return `[data-cal-id="${calQ(ds.calId)}"][data-cal-kind="${calQ(ds.calKind)}"]` + (ds.calDay ? `[data-cal-day="${calQ(ds.calDay)}"]` : '');
+  }
+  // A task as the page shows it now (pure): the answer's T with the page's own staged plan (`<id>:plan`, an ISO day or null) and a staged Done or Drop
+  // (the bare id: gone) laid over, never changing T.
+  function calTaskNow(t, stagedMap) {
+    const out = Object.assign({}, t), m = stagedMap || new Map(), e = m.get(t.id + ':plan'), d = m.get(t.id);
+    if (e && e.op === 'plan' && e.fields && (e.fields.day === null || PLAN_DAY.test(String(e.fields.day)))) { out.planned = e.fields.day; out.plan_staged = true; }
+    if (d && (d.op === 'done' || d.op === 'drop')) out.gone = true;
+    return out;
+  }
+  // A link in the pop-up's words (pure, plain text, drawn through esc by the caller): a step of, its steps done, waits on (waited on once the other is
+  // closed), frees, merged into / from. The other task's name is others' text, put in by function (calFill), so a "$&" in it is drawn as written.
+  function calPopLink(l, w) {
+    if (!l) return '';
+    const name = l.name ? String(l.name) : 'Task-' + l.other, k = w.link;
+    if (l.kind === 'step_of') return l.n && l.of ? calFill(k.stepOf, { n: l.n, of: l.of, name }) : calFill(k.stepAny, { name });
+    if (l.kind === 'steps') { const total = +l.total || 0; return calFill(k.steps, { done: Math.max(0, total - (+l.open || 0)), total }); }
+    if (l.kind === 'waits_on') return calFill(l.open === false ? k.waitedOn : k.waitsOn, { name });
+    if (l.kind === 'frees') return calFill(k.frees, { name });
+    if (l.kind === 'merged_into') return calFill(k.mergedInto, { name });
+    if (l.kind === 'merged_from') return calFill(k.mergedFrom, { name });
+    return '';
+  }
+  // The pop-up's rows (pure, D11, C14): [key, label, html, cut, tail] in the order Project, Due, Created, Why now, Planned, Linked, Reminder for an open
+  // task; a row with nothing is left out, except Planned, which says "Not on a day yet". Name, Project, Due, Created and Planned are never cut; Why
+  // now, Linked and Reminder are cut to two lines (cut true) unless `more` holds their key; cut, Linked and Reminder show their first item and `tail`
+  // ("and 1 other link"); opened, every link and every waiting reminder. A closed task: Project, Finished (with the time answer), Created. No "Where
+  // this stands". Every value through esc.
+  function calPopRows(t, w, more) {
+    const m = more instanceof Set ? more : new Set(more || []), rows = [], sf = t.staged_fields || [];
+    const origin = t.origin && Object.prototype.hasOwnProperty.call(w.origin, t.origin) ? w.origin[t.origin] : '';
+    const created = t.created_day ? esc(dayWords(t.created_day) + (origin ? ', ' + origin : '')) : '';
+    const proj = t.project ? `<span${sf.includes('project') ? ' class="staged"' : ''}>${esc(t.project)}</span>` : '';
+    if (t.status !== 'open') {
+      if (proj) rows.push(['project', w.rows.project, proj, false, '']);
+      if (t.finished_day) rows.push(['finished', w.rows.finished, `<span class="fi">✓ ${esc(dayWords(t.finished_day))}</span>` + (t.took ? ' · ' + esc(calFill(w.took, { took: t.took })) : ''), false, '']);
+      if (created) rows.push(['created', w.rows.created, created, false, '']);
+      return rows;
+    }
+    if (proj) rows.push(['project', w.rows.project, proj, false, '']);
+    if (t.due_day) {
+      const st = sf.includes('due') || sf.includes('hard') ? ' staged' : '';
+      rows.push(['due', w.rows.due, `<span class="${t.hard ? 'h' : 's'}${st}">${t.hard ? '⚑' : '⚐'} ${esc(dayWords(t.due_day) + (t.due_time ? ', ' + t.due_time : ''))}</span>, ${esc(t.hard ? w.hard : w.soft)}`, false, '']);
+    }
+    if (created) rows.push(['created', w.rows.created, created, false, '']);
+    if (t.why_now) rows.push(['whyNow', w.rows.whyNow, esc(t.why_now), !m.has('whyNow'), '']);
+    const p = t.planned && PLAN_DAY.test(String(t.planned)) ? String(t.planned) : '';
+    const eff = t.effort ? ' · ' + esc(calFill(w.effort, { e: t.effort })) : '';
+    rows.push(['planned', w.rows.planned, p ? `<span${t.plan_staged ? ' class="staged"' : ''}>${esc(dayWords(p))}</span>` + (p < data.today ? ' · ' + esc(w.earlierPlan) : '') + eff : esc(w.noPlan), false, '']);
+    const several = (key, items, one, many) => {
+      if (!items.length) return;
+      const open = m.has(key), rest = items.length - 1;
+      rows.push([key, w.rows[key], (open ? items : items.slice(0, 1)).map(x => `<span class="ln">${esc(x)}</span>`).join(''), !open, open || !rest ? '' : rest === 1 ? one : calFill(many, { n: rest })]);
+    };
+    several('linked', (t.links || []).map(l => calPopLink(l, w)).filter(Boolean), w.otherLink, w.otherLinks);
+    const rems = (t.reminders || []).map(r => {
+      const at = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})/.exec(String((r && r.at) || ''));
+      return at ? calFill(w.reminderAt, { bell: w.bell, day: dayWords(at[1]), time: at[2] }) + (r.label ? ' · ' + r.label : '') : '';
+    }).filter(Boolean);
+    several('reminder', rems, w.otherRem, w.otherRems);
+    return rows;
+  }
+  // The pop-up's buttons (D12): an open task: Done (left out once a Done is staged), Move plan… or Plan for… when it has no plan, Open, and the day
+  // picker (stage 1's planPickHtml) under them when `pick`; a closed task: Open only. Never a way to clear a plan.
+  function calButtonsHtml(t, w, pick) {
+    const id = esc(t.id), open = `<button type="button" class="btn small" data-cal-open="${id}">${esc(w.openTask)}</button>`;
+    if (t.status !== 'open') return `<div class="calpbtns">${open}</div>`;
+    const has = !!t.planned && PLAN_DAY.test(String(t.planned));
+    const done = t.gone ? '' : `<button type="button" class="btn small primary" data-cal-done="${id}">${esc(w.done)}</button>`;
+    return `<div class="calpbtns">${done}<button type="button" class="btn small" data-cal-plan="${id}">${esc(has ? PLAN_WORD.move : PLAN_WORD.planFor)}</button>${open}</div>`
+      + (pick ? planPickHtml(t.id) : '');
+  }
+  // The task whose day picker a Day card draws: the open picker's, unless the pop-up in front shows that task (one picker on the screen).
+  function calPickFor() { return ui.planOpen != null && !(cal.pop && cal.pop.kind === 'task' && cal.pop.id === ui.planOpen) ? ui.planOpen : null; }
+  // An event of the answer by its day and id (its own day first, then any day), or null.
+  function calEventOf(res, day, id) {
+    const days = (res && res.days) || {}, find = d => ((days[d] || {}).events || []).find(e => String(e.id) === String(id));
+    return find(day) || Object.keys(days).map(find).find(Boolean) || null;
+  }
+  // What the pop-up holds (pure but for ui.planOpen; opts.staged the page's staged rows, opts.sheet a phone's or a touch screen's sheet): a task:
+  // "Task-N · <status>", the whole name, calPopRows (a cut row clamped with More, an opened one with Less) and calButtonsHtml; an event: its title, its
+  // day and time, and "Open in Google Calendar" only for a link starting with https:// (a new tab, rel noopener), no buttons; a list (a count): the
+  // day and the count's words, then each of that day's items of that kind as a line that opens its own pop-up in the same frame; `unplanned` (the
+  // phone's sheet): the panel's lines. A sheet has Close; a pop-up opened from a list has Back. '' when there is nothing to show.
+  function calPopHtml(pop, res, w, opts) {
+    const o = opts || {}, p = pop || {}, tasks = (res && res.tasks) || {}, st = o.staged || new Map();
+    const back = p.back ? `<button type="button" class="calpback" data-cal-back>${esc(w.back)}</button>` : '';
+    const top = o.sheet ? `<div class="calpoph">${back || '<span></span>'}<button type="button" class="calpclose" data-cal-close>${esc(w.close)}</button></div>` : back ? `<div class="calpoph">${back}</div>` : '';
+    if (p.kind === 'task') {
+      const raw = tasks[String(p.id)];
+      if (!raw) return '';
+      const t = calTaskNow(raw, st), sf = t.staged_fields || [];
+      const rows = calPopRows(t, w, p.more).map(([k, label, html, cut, tail]) => {
+        const can = k === 'whyNow' || k === 'linked' || k === 'reminder';
+        const foot = can ? `<div class="rowfoot"><button type="button" class="rowmore" data-cal-rowmore="${k}" data-cal-rowall="${tail ? 1 : 0}">${esc(cut ? w.open : w.less)}</button>${tail ? ` · <span>${esc(tail)}</span>` : ''}</div>` : '';
+        return `<span class="calpl">${esc(label)}</span><div class="calpv" data-cal-row="${k}"><div class="${cut ? 'cut' : 'full'}">${html}</div>${foot}</div>`;
+      }).join('');
+      return top + `<div class="num">${esc('Task-' + t.id)} · ${esc(t.status || '')}</div><div class="nm${sf.includes('name') ? ' staged' : ''}${t.gone ? ' gone' : ''}">${esc(t.name || 'Task-' + t.id)}</div>`
+        + `<div class="calprows">${rows}</div>${calButtonsHtml(t, w, ui.planOpen === t.id)}`;
+    }
+    if (p.kind === 'event') {
+      const ev = calEventOf(res, p.day, p.id);
+      if (!ev) return '';
+      const when = ev.all_day || calMin(ev.start) == null ? w.eventAllDay : ev.start + (calMin(ev.end) != null ? '–' + ev.end : '');
+      const link = typeof ev.link === 'string' && ev.link.startsWith('https://') ? `<a class="calglink" href="${esc(ev.link)}" target="_blank" rel="noopener">${esc(w.inGoogle)}</a>` : '';
+      return top + `<div class="num">${esc(w.kinds.event)}</div><div class="nm">${esc(ev.title)}</div><div class="when">${esc((p.day ? dayWords(p.day) + ' · ' : '') + when)}</div>${link}`;
+    }
+    if (p.kind === 'list') {
+      const d = calLay(res, st, data.today)[p.day] || {}, items = d[p.listKind] || [], kind = p.listKind === 'events' ? 'event' : p.listKind;
+      if (!items.length) return '';
+      const said = calCountWords({ kind: p.listKind, n: items.length, hard: p.listKind === 'due' && items.some(it => it && it.hard) }, w)[1];
+      const lines = items.map(item => calLineHtml({ kind, item }, res, w, { day: p.day, cls: 'two', times: true })).join('');
+      return top + `<div class="num">${esc(calFill(w.listHead, { day: dayWords(p.day), kind: said }))}</div><div class="calplist">${lines}</div>`;
+    }
+    if (p.kind === 'unplanned') {
+      if (!res || !res.unplanned) return '';
+      const u = calUnplanned(res, st);
+      return top + `<div class="nm">${esc(calFill(w.side, { n: u.n }))}</div><p class="calsub">${esc(w.sideSubPhone)}</p><div class="calsidel">${calSideLines(res, u, w, { drag: false, staged: st })}</div>`;
+    }
+    return '';
+  }
+  // The pop-up's host (#cal-pop, div.calpop, role dialog), made once at the end of the body, outside #panel, so a redraw of the tab never rebuilds it
+  // under the pointer: its markup is set only when calPopHtml's answer changed (a date typed in the picker survives an answer), then its controls are
+  // wired. A picker that closed after its plan was staged brings back the list the task was opened from. Placed beside its chip (found again by its
+  // selector after a redraw, else where it last stood), kept inside the window, flipped above or to the left near an edge; on a touch screen or a
+  // phone a sheet at the bottom (class calsheet), above the tray when the tray is up. Hidden with no pop-up, off the tab or under a page. Called
+  // from wireCalendar on every draw, and by the pop-up's own controls.
+  function calPopSync() {
+    if (cal.pop && !(ui.tab === 'calendar' && ui.page === null && ui.card == null)) calPopDrop();
+    let host = document.getElementById('cal-pop');
+    if (!host) {
+      if (!cal.pop || typeof document.createElement !== 'function' || !document.body) return;
+      host = document.createElement('div');
+      host.id = 'cal-pop'; host.className = 'calpop'; host.hidden = true;
+      host.setAttribute('role', 'dialog');
+      host.addEventListener('pointerenter', e => { if (!e.pointerType || e.pointerType === 'mouse') { clearTimeout(cal.leaveT); cal.leaveT = 0; } });
+      host.addEventListener('pointerleave', calLeave);
+      document.body.appendChild(host);
+    }
+    const p = cal.pop;
+    if (p && p.kind === 'task' && p.picking !== undefined && ui.planOpen !== p.id) {
+      const moved = JSON.stringify(staged.get(p.id + ':plan') || null) !== p.picking;
+      delete p.picking;
+      if (moved && p.back) cal.pop = p.back;
+    }
+    const sheet = TOUCH() || PHONE(), html = cal.pop && cal.res ? calPopHtml(cal.pop, cal.res, CAL_WORD, { sheet, staged }) : '';
+    if (!html) { if (cal.pop) calPopDrop(); host.hidden = true; cal.popHtml = ''; return; }
+    const fresh = html !== cal.popHtml;
+    if (fresh) { host.innerHTML = html; cal.popHtml = html; calPopWire(host); }
+    host.classList.toggle('calsheet', sheet);
+    host.hidden = false;
+    calPopPlace(host, sheet);
+    if (fresh) calPopFits(host);
+  }
+  // A cut row whose text fits in its two lines and that hides no other item needs no More: its foot is hidden (measured, so after the draw).
+  function calPopFits(host) {
+    host.querySelectorAll('[data-cal-rowall="0"]').forEach(b => {
+      const v = typeof b.closest === 'function' ? b.closest('.calpv') : null, c = v && v.querySelector('.cut'), f = b.closest && b.closest('.rowfoot');
+      if (c && f && c.scrollHeight <= c.clientHeight + 1) f.hidden = true;
+    });
+  }
+  // Where the pop-up stands: a sheet at the bottom (lifted above the tray when it is up), or beside its anchor inside the window.
+  function calPopPlace(host, sheet) {
+    const p = cal.pop, s = host.style;
+    if (sheet) {
+      const tr = document.getElementById('tray'), up = tr && tr.classList && tr.classList.contains('on') ? tr.offsetHeight : 0;
+      s.left = ''; s.top = ''; s.bottom = up ? up + 'px' : '';
+      return;
+    }
+    const a = p.sel && typeof document.querySelector === 'function' ? document.querySelector('#panel ' + p.sel) : null;
+    if (a) p.rect = calRect(a) || p.rect;
+    const r = p.rect || { left: 16, right: 16, top: 80, bottom: 80 }, vw = window.innerWidth || 1024, vh = window.innerHeight || 768;
+    s.bottom = ''; s.left = '0px'; s.top = '0px';
+    const W = host.offsetWidth || 380, H = host.offsetHeight || 300;
+    let x = r.left, y = r.bottom + 4;
+    if (x + W > vw - 8) x = r.right - W;
+    x = Math.max(8, Math.min(x, vw - 8 - W));
+    if (y + H > vh - 8) { y = r.top - 4 - H; if (y < 8) y = Math.max(8, vh - 8 - H); }
+    s.left = Math.round(x) + 'px'; s.top = Math.round(y) + 'px';
+  }
+  // The pop-up's controls, wired each time its markup is set: More / Less (opens the row in place and pins), Done (act; the pop-up goes, or back to the
+  // list it came from), Move plan… / Plan for… (opens stage 1's picker in place; its day buttons and date box stage through stagePlan by wirePlan),
+  // Open (calOpen), Close, Back, Show more, and a list's line (its own pop-up in the same frame).
+  function calPopWire(host) {
+    const all = (sel, f) => host.querySelectorAll(sel).forEach(b => b.onclick = () => f(b.dataset));
+    all('[data-cal-rowmore]', ds => {
+      const p = cal.pop; if (!p) return;
+      if (!(p.more instanceof Set)) p.more = new Set();
+      if (p.more.has(ds.calRowmore)) p.more.delete(ds.calRowmore); else p.more.add(ds.calRowmore);
+      p.pinned = true; calPopSync();
+    });
+    all('[data-cal-done]', ds => { const id = +ds.calDone, back = cal.pop && cal.pop.back; calPopDrop(); cal.pop = back || null; act(id, 'done'); calPopSync(); });
+    all('[data-cal-plan]', ds => {
+      const id = +ds.calPlan;
+      ui.planOpen = id; planOpenedAt = Date.now();
+      if (cal.pop) { cal.pop.pinned = true; cal.pop.picking = JSON.stringify(staged.get(id + ':plan') || null); }
+      calPopSync();
+    });
+    all('[data-cal-open]', ds => calOpen(+ds.calOpen));
+    all('[data-cal-close]', () => calPopClose());
+    all('[data-cal-back]', () => { const b = cal.pop && cal.pop.back; calPopDrop(); cal.pop = b || null; calPopSync(); });
+    all('[data-cal-showmore]', () => { cal.more = true; calPopSync(); });
+    host.querySelectorAll('[data-cal-id]').forEach(b => b.onclick = () => {
+      const k = b.dataset.calKind, p = cal.pop, ev = k === 'event';
+      calPopOpen({ kind: ev ? 'event' : 'task', id: ev ? String(b.dataset.calId) : +b.dataset.calId, day: b.dataset.calDay || (p && p.day) || '', back: p, rect: p && p.rect, sel: p && p.sel }, true);
+    });
+    wirePlan(host);
+  }
+  // Shows the pop-up `p` and sends nothing: pinned when asked, or kept pinned when it was already pinned for the same thing (its opened rows kept too).
+  function calPopOpen(p, pinned) {
+    clearTimeout(cal.hoverT); clearTimeout(cal.leaveT); cal.hoverT = 0; cal.leaveT = 0;
+    const was = cal.pop, same = !!was && was.kind === p.kind && String(was.id) === String(p.id) && (was.day || '') === (p.day || '') && (was.listKind || '') === (p.listKind || '');
+    if (was && was.kind === 'task' && ui.planOpen === was.id && !(p.kind === 'task' && p.id === was.id)) ui.planOpen = null;
+    cal.pop = Object.assign({ more: same && was.more instanceof Set ? was.more : new Set() }, p, { pinned: !!pinned || (same && !!was.pinned) });
+    if (same && !p.back && was.back) cal.pop.back = was.back;
+    calPopSync();
+  }
+  // Lets the pop-up go without drawing (its picker with it); the caller draws.
+  function calPopDrop() {
+    clearTimeout(cal.hoverT); clearTimeout(cal.leaveT); cal.hoverT = 0; cal.leaveT = 0;
+    if (cal.pop && cal.pop.kind === 'task' && ui.planOpen === cal.pop.id) ui.planOpen = null;
+    cal.pop = null;
+  }
+  // Closes the pop-up.
+  function calPopClose() { calPopDrop(); calPopSync(); }
+  // The pointer rests on a chip or a panel line (a desktop's mouse only, never during a drag): after a short pause its pop-up shows, unless one is pinned.
+  function calHover(e, make) {
+    if ((e && e.pointerType && e.pointerType !== 'mouse') || TOUCH() || PHONE() || cal.drag) return;
+    clearTimeout(cal.leaveT); cal.leaveT = 0;
+    if (cal.pop && cal.pop.pinned) return;
+    const p = make();
+    if (cal.pop && cal.pop.kind === p.kind && String(cal.pop.id) === String(p.id) && (cal.pop.day || '') === (p.day || '')) return;
+    clearTimeout(cal.hoverT);
+    cal.hoverT = setTimeout(() => { cal.hoverT = 0; if (!cal.drag && !(cal.pop && cal.pop.pinned)) calPopOpen(p, false); }, 350);
+  }
+  // The pointer left a chip or the pop-up: a pop-up shown by hover goes after a moment, unless the pointer came into it or onto its chip again.
+  function calLeave(e) {
+    if (e && e.pointerType && e.pointerType !== 'mouse') return;
+    clearTimeout(cal.hoverT); cal.hoverT = 0;
+    if (!cal.pop || cal.pop.pinned) return;
+    clearTimeout(cal.leaveT);
+    cal.leaveT = setTimeout(() => { cal.leaveT = 0; if (cal.pop && !cal.pop.pinned) calPopClose(); }, 200);
+  }
+  // One click on a chip or a panel line pins its pop-up; a second click on the same task within 400 ms is the double-click and opens the task
+  // (calOpen), tracked by hand because a redraw can replace the node between the two. On a touch screen or a phone a tap opens the sheet; no double-tap.
+  function calTap(id, kind, day, el) {
+    const ev = kind === 'event', key = (ev ? 'e:' : 't:') + id, now = Date.now(), touch = TOUCH() || PHONE();
+    if (!touch && !ev && cal.tap.id === key && now - cal.tap.at < 400) { cal.tap = { id: null, at: 0 }; calOpen(+id); return; }
+    cal.tap = { id: key, at: now };
+    calPopOpen({ kind: ev ? 'event' : 'task', id: ev ? String(id) : +id, day: day || '', rect: calRect(el), sel: el && el.dataset ? calSelOf(el.dataset) : '' }, true);
+  }
+  // Open and the double-click (D13): the pop-up goes, then on a desktop the task's row on Today, else on Timeline, else its read-only page; on a
+  // phone its page.
+  function calOpen(id) {
+    calPopClose();
+    cal.tap = { id: null, at: 0 };
+    if (PHONE()) openTask(id); else jumpTo(id, false);
+  }
+  // A chip's or a panel line's hover, click and (when drawn draggable) drag. A drag lets any pop-up go and opens none.
+  function calChipWire(el) {
+    const ds = el.dataset, kind = ds.calKind, ev = kind === 'event', id = ev ? String(ds.calId) : +ds.calId, day = ds.calDay || '';
+    el.onclick = () => calTap(id, kind, day, el);
+    el.addEventListener('pointerenter', e => calHover(e, () => ({ kind: ev ? 'event' : 'task', id, day, rect: calRect(el), sel: calSelOf(ds) })));
+    el.addEventListener('pointerleave', calLeave);
+    if (!el.hasAttribute('draggable')) return;
+    el.addEventListener('dragstart', e => {
+      calPopClose();
+      cal.drag = { id, from: kind === 'unplanned' ? 'panel' : 'plan' };
+      if (e.dataTransfer) { e.dataTransfer.setData('text/plain', id + ':' + cal.drag.from); e.dataTransfer.effectAllowed = 'move'; }
+    });
+    el.addEventListener('dragend', () => { cal.drag = null; });
+  }
+  // The drop targets (a desktop's Day, 3 days, Week and Month): every day cell, strip, hour column and Day card (an element with data-cal-day that is
+  // no chip) takes a drag of this tab and stages that day; the panel (data-cal-drop) takes only a planned chip and clears its plan. `.over` marks it.
+  function calDropWire(panel) {
+    const target = (el, day) => {
+      el.addEventListener('dragover', e => { if (!cal.drag || (day === 'panel' && cal.drag.from !== 'plan')) return; e.preventDefault(); el.classList.add('over'); });
+      el.addEventListener('dragleave', e => { if (e.relatedTarget && typeof el.contains === 'function' && el.contains(e.relatedTarget)) return; el.classList.remove('over'); });
+      el.addEventListener('drop', e => {
+        e.preventDefault(); el.classList.remove('over');
+        const m = /^(\d+):(plan|panel)$/.exec((e.dataTransfer && e.dataTransfer.getData('text/plain')) || '');
+        cal.drag = null;
+        if (m) calDrop(+m[1], m[2], day);
+      });
+    };
+    panel.querySelectorAll('[data-cal-day]').forEach(el => { if (!el.hasAttribute('data-cal-id')) target(el, el.dataset.calDay); });
+    panel.querySelectorAll('[data-cal-drop]').forEach(el => target(el, 'panel'));
+  }
+  // Whether a line may be dragged (pure but for the device): a planned chip or a panel line, not gone (a staged Done), on a desktop (no phone, no
+  // touch screen), never in Year.
+  function calDraggable(line, opts) {
+    const k = line && line.kind, it = (line && line.item) || {}, zoom = (opts && opts.zoom) || cal.zoom;
+    return (k === 'planned' || k === 'unplanned') && !it.gone && !PHONE() && !TOUCH() && zoom !== 'year';
+  }
+  // A drop (C12, §6.5): onto a day, stagePlan(id, day) (a past day is refused there with the page's sentence and stages nothing); a planned chip
+  // onto the panel, stagePlan(id, null). A day that is the server's own plan takes the staged plan out of the tray instead (unstage, as the
+  // editor's Planned field does), and a drop where the task already is stages nothing. Anything else does nothing. True when it staged or unstaged.
+  function calDrop(id, from, day) {
+    if (from !== 'panel' && from !== 'plan') return false;
+    let target;
+    if (day === 'panel') { if (from !== 'plan') return false; target = null; }
+    else if (PLAN_DAY.test(String(day))) target = String(day);
+    else return false;
+    const key = id + ':plan', t = byId(id), server = t && PLAN_DAY.test(String(t.planned || '')) ? String(t.planned) : null;
+    if (t && target === server) { if (!staged.has(key)) return false; unstage(key); return true; }
+    return stagePlan(id, target);
+  }
+  // "Not on a day yet" (pure, §6.6): the answer's `unplanned` ids less every task the page has staged a day for; a task whose plan the page has
+  // staged cleared (and that is open in the answer, and not listed) first, marked staged in `staged`, until the next answer orders it.
+  function calUnplanned(res, stagedMap) {
+    const tasks = (res && res.tasks) || {}, src = (res && res.unplanned && res.unplanned.ids) || [], plan = new Map(), first = [];
+    for (const [key, e] of (stagedMap || new Map())) {
+      const m = /^(\d+):plan$/.exec(String(key));
+      if (m && e && e.op === 'plan' && e.fields && (e.fields.day === null || PLAN_DAY.test(String(e.fields.day)))) plan.set(+m[1], e.fields.day);
+    }
+    const ids = src.filter(id => !(plan.has(id) && plan.get(id) !== null));
+    for (const [id, day] of plan) if (day === null && !ids.includes(id) && tasks[String(id)] && tasks[String(id)].status === 'open') first.push(id);
+    const out = first.concat(ids);
+    return { ids: out, n: out.length, staged: new Set(first) };
+  }
+  // The panel's lines (pure but for cal.more): the first twelve (every one after Show more), each the name on up to two lines, then its due date with
+  // its flag ("⚑ Dec 15" class h, "⚐ Dec 9" class s) or "no date", and its effort; draggable on a desktop (opts.drag); a gone one struck through.
+  function calSideLines(res, u, w, opts) {
+    const o = opts || {}, tasks = (res && res.tasks) || {}, ids = cal.more ? u.ids : u.ids.slice(0, 12), st = o.staged || new Map();
+    const md = iso => calDate(iso).toLocaleDateString([], { month: 'short', day: 'numeric' });
+    const lines = ids.map(id => {
+      const t = calTaskNow(tasks[String(id)] || { id, name: 'Task-' + id }, st), sf = t.staged_fields || [];
+      const due = t.due_day ? `<span class="${t.hard ? 'h' : 's'}${sf.includes('due') || sf.includes('hard') ? ' staged' : ''}">${t.hard ? '⚑' : '⚐'} ${esc(md(t.due_day))}</span>` : esc(w.noDate);
+      const drag = o.drag && calDraggable({ kind: 'unplanned', item: { id, gone: !!t.gone } }, o) ? ' draggable="true"' : '';
+      return `<div class="t${t.gone ? ' gone' : ''}${u.staged.has(id) ? ' staged' : ''}" data-cal-id="${esc(id)}" data-cal-kind="unplanned"${drag}><span class="calsn">${esc(t.name || 'Task-' + id)}</span>`
+        + `<small>${due}${t.effort ? ' · ' + esc(t.effort) : ''}</small></div>`;
+    }).join('');
+    return lines + (u.ids.length > ids.length ? `<button type="button" class="calmore calshowmore" data-cal-showmore>${esc(w.showMore)}</button>` : '');
+  }
+  // The panel on a desktop (D9, §6.6; Day, 3 days, Week and Month): "Not on a day yet · N", what it is, the lines; it folds to a narrow strip (cal.fold,
+  // kept in this browser); the whole panel takes a planned chip dropped on it (data-cal-drop). Inside .cal, so the Top list stays hidden.
+  function calSideHtml(res, w, opts) {
+    const o = opts || {};
+    if (!res || !res.unplanned) return '';
+    const u = calUnplanned(res, o.staged || new Map());
+    if (cal.fold) return `<aside class="calside folded" data-cal-drop="panel"><button type="button" class="calunfold" data-cal-fold aria-expanded="false">${esc(w.unfold)} · ${u.n}</button></aside>`;
+    return `<aside class="calside" data-cal-drop="panel"><div class="calsideh"><b>${esc(calFill(w.side, { n: u.n }))}</b><button type="button" class="calfold" data-cal-fold aria-expanded="true">${esc(w.fold)}</button></div>`
+      + `<p class="calsub">${esc(w.sideSub)}</p><div class="calsidel">${calSideLines(res, u, w, o)}</div></aside>`;
+  }
+  // The phone's Month marks of a day (pure, D15): up to four of ● hard date (m-dh), ○ soft date (m-ds), ● planned (m-pl), ▪ event (m-ev), in that
+  // order, then "+N" for the rest; a gone item (a staged Done) has none.
+  function calMarks(day) {
+    const d = day || {}, live = k => (d[k] || []).filter(it => !(it && it.gone)), marks = [];
+    live('due').filter(it => it.hard).forEach(() => marks.push(['m-dh', '●']));
+    live('due').filter(it => !it.hard).forEach(() => marks.push(['m-ds', '○']));
+    live('planned').forEach(() => marks.push(['m-pl', '●']));
+    (d.events || []).forEach(() => marks.push(['m-ev', '▪']));
+    const shown = marks.slice(0, 4), rest = marks.length - shown.length;
+    return `<span class="calmarks" aria-hidden="true">${shown.map(([c, g]) => `<i class="${c}">${g}</i>`).join('')}${rest ? `<small>+${rest}</small>` : ''}</span>`;
+  }
+  // The phone's Month and Week (D15, §6.7): the weekday names and the days as marks (35 or 7), a tap selecting one (cal.sel; today, else the span's
+  // first day, when unset or outside the span), then calSelHtml of the selected day.
+  function calPhoneHtml(res, days, w, opts) {
+    const o = opts || {}, week = o.zoom === 'week', isos = Array.from({ length: week ? 7 : 35 }, (_, i) => calAdd(res.from, i));
+    const sel = cal.sel && cal.sel >= res.from && cal.sel <= res.to ? cal.sel : o.today >= res.from && o.today <= res.to ? o.today : res.from;
+    const head = isos.slice(0, 7).map(iso => `<div class="calwd">${esc(calDate(iso).toLocaleDateString([], { weekday: 'short' }))}</div>`).join('');
+    const cells = isos.map((iso, i) => calCellHtml(iso, days[iso], w, Object.assign({}, o, { phone: true, sel, label: i === 0 }))).join('');
+    return `<div class="calmonth calphone${week ? ' wk' : ''}"><div class="calwds">${head}</div><div class="calgrid">${cells}</div></div>` + calSelHtml(res, days, sel, w, Object.assign({}, o, { week }));
+  }
+  // Under the phone's Month and Week: the selected day's header ("Tue Dec 1 · 1 planned · 1 due", a staged Done left out); Month then names every
+  // kind whose pill is on, names on two lines, then the counts; Week draws that day's "all day" strip and hour grid (Task 4's functions).
+  function calSelHtml(res, days, iso, w, opts) {
+    const o = opts || {}, d = days[iso] || {}, live = k => (d[k] || []).filter(it => !(it && it.gone)).length;
+    const head = [dayWords(iso)].concat(live('planned') ? [calFill(w.selPlanned, { n: live('planned') })] : [], live('due') ? [calFill(w.selDue, { n: live('due') })] : []).join(' · ');
+    let body;
+    if (o.week) {
+      const hours = calHours(days, [iso], o.pills), strip = calStripHtml(d, res, w, { day: iso, pills: o.pills, today: o.today, hours });
+      body = `<div class="calwk" style="--cal-n: 1"><div class="calwkt"><div class="calsg">${esc(w.allDay)}</div>${strip}</div>`
+        + calGridHtml([iso], res, w, { days, hours, pills: o.pills, today: o.today, zoom: 'sel' }) + '</div>';
+    } else {
+      const l = calLines(d, o.pills, null);
+      body = l.named.map(line => calLineHtml(line, res, w, { day: iso, cls: 'two', times: true })).join('') + calCountsHtml(l.counts, w, iso);
+    }
+    return `<section class="calsel"><h3 class="calselh">${esc(head)}</h3><div class="calsell">${body}</div></section>`;
+  }
+  // The phone's bar at the bottom (§6.6): "37 not on a day yet" and Plan some ›, which opens the list as a sheet; on Day, 3 days, Week and Month,
+  // never with the tray up (something staged), the New task sheet or a page (one thing at the bottom; app.css hides it while a box has focus).
+  function calBottomHtml(res, w) {
+    if (!res || !res.unplanned || staged.size || ui.sheet || ui.page !== null || cal.zoom === 'year') return '';
+    const n = calUnplanned(res, staged).n;
+    if (!n) return '';
+    return `<div class="calbottom"><span>${esc(w.bottom).replace('{n}', () => `<b>${n}</b>`)}</span><button type="button" class="btn small" data-cal-sheet>${esc(w.planSome)}</button></div>`;
+  }
+  // A click anywhere on the page (registered at load): a pop-up of the Calendar tab closes on a click outside it and outside a chip, a count or the
+  // phone's bar (theirs open one); a click on a control its own press took off the page is not "outside".
+  function calDocClick(e) {
+    if (!cal.pop || ui.tab !== 'calendar') return;
+    const t = e && e.target;
+    if (!t || t.isConnected === false) return;
+    if (typeof t.closest === 'function' && t.closest('#cal-pop, [data-cal-id], [data-cal-count], [data-cal-sheet]')) return;
+    calPopClose();
+  }
+  // The Calendar tab's two document listeners (calKey, calDocClick), registered once at load; they name nothing of the voice controller.
   document.addEventListener('keydown', calKey);
+  document.addEventListener('click', calDocClick);
   // An answer from the list: one batch through the task's time route ({bucket, how: 'later'}), said "Saved" with an Undo that names that
   // batch (the Apply's Undo, lastBatch, is left as it was); a 409 is a task not finished any more. Then the list and the panels read again.
   async function statsAnswer(id, bucket) {

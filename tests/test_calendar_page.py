@@ -18,6 +18,7 @@ import test_screen_lists as SL
 from factotum import api, batches, reminders
 from factotum.db import set_setting
 from factotum.gcal import KEPT_KEY
+from screen_helpers import cut
 from test_aloud_page import HTML, JS, NODE, _fn
 
 D = date(2026, 11, 28)
@@ -36,10 +37,16 @@ def _const(name):
 TRY = re.search(r"\n  try \{ Object\.assign\(cal, calClean\(.*", JS).group(0)
 CONSTS = ("CAL_WORD", "cal", "CAL_HOUR_PX", "dayWords", "TABS")
 FUNCS = ("calClean", "calSave", "calDate", "calIso", "calAdd", "calFill", "calLongDay", "calSpan", "calMove", "calSpanWords", "calQuery",
-         "calNeeds", "calLoad", "calRedraw", "calLay", "calLines", "calCountsHtml", "calLineHtml", "calBarHtml", "calCellHtml",
+         "calNeeds", "calLoad", "calRedraw", "calLay", "calLines", "calCountsHtml", "calCountWords", "calLineHtml", "calBarHtml", "calCellHtml",
          "calMonthHtml", "calMin", "calInGrid", "calHours", "calBlock", "calLanes", "calPoints", "calSecond", "calHeadWords", "calStripHtml", "calPointHtml",
          "calGridHtml", "calWeekHtml", "calLinkWords", "calCardHtml", "calDayHtml", "calShade", "calYearCount", "calMonthTotal", "calYearHtml", "renderCalendar", "wireCalendar",
-         "calKey", "parseAddress", "load")
+         "calKey", "calQ", "calRect", "calSelOf", "calTaskNow", "calPopLink", "calPopRows", "calButtonsHtml", "calPickFor", "calEventOf", "calPopHtml",
+         "calPopSync", "calPopFits", "calPopPlace", "calPopWire", "calPopOpen", "calPopDrop", "calPopClose", "calHover", "calLeave", "calTap", "calOpen",
+         "calChipWire", "calDropWire", "calDraggable", "calDrop", "calUnplanned", "calSideLines", "calSideHtml", "calMarks", "calPhoneHtml", "calSelHtml",
+         "calBottomHtml", "calDocClick", "parseAddress", "load")
+# Stage 1's plan on the page, which Task 5 consumes as built (cut whole: PLAN_WORD spans two lines).
+STAGE1 = ("PLAN_WORD", "PLAN_AHEAD", "PLAN_DAY", "PLAN_TAP_MS", "isoPlus")
+STAGE1_FUNCS = ("planRefusal", "stagePlan", "planPickHtml", "wirePlan", "unstage")
 
 HARNESS = r"""
 const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -54,27 +61,63 @@ const toasts = [];
 const toast = (...a) => { toasts.push(a); };
 const tray = { rev: 0, booted: true, carryFailed: '' };
 let staged = new Map();
-const data = { today: '2026-11-28' };
-const ui = { tab: 'calendar', page: null, card: null, sheet: null };
+const data = { today: '2026-11-28', tasks: [] };
+const ui = { tab: 'calendar', page: null, card: null, sheet: null, planOpen: null };
 const store = new Map();
 let storeThrows = false;
 const localStorage = { getItem: k => { if (storeThrows) throw new Error('no storage'); return store.has(k) ? store.get(k) : null; },
   setItem: (k, v) => { if (storeThrows) throw new Error('no storage'); store.set(k, String(v)); } };
 const signedout = { hidden: true };
 const location = { pathname: '/', hash: '' };
+const window = { innerWidth: 1440, innerHeight: 900 };
 function attrsOf(s) { const a = {}; for (const m of s.matchAll(/([\w-]+)(?:="([^"]*)")?/g)) a[m[1]] = m[2] === undefined ? '' : m[2]; return a; }
 const camel = k => k.replace(/-(\w)/g, (_, c) => c.toUpperCase());
+// A fake element: its attributes, dataset, onclick, listeners (fire runs them), classes and a box.
+function mkEl(tag, a) {
+  const ds = {}; for (const k of Object.keys(a)) if (k.startsWith('data-')) ds[camel(k.slice(5))] = a[k];
+  const cls = new Set(String(a.class || '').split(/\s+/).filter(Boolean)), on = {};
+  const el = { tag, attrs: a, dataset: ds, onclick: null, on, style: {}, isConnected: true, cls,
+    addEventListener(t, f) { (on[t] = on[t] || []).push(f); }, fire(t, e) { (on[t] || []).forEach(f => f(e)); },
+    hasAttribute(k) { return k in a; }, getAttribute(k) { return a[k]; }, setAttribute(k, v) { a[k] = String(v); },
+    classList: { add: c => cls.add(c), remove: c => cls.delete(c), contains: c => cls.has(c), toggle: (c, f) => { if (f === undefined ? !cls.has(c) : f) cls.add(c); else cls.delete(c); } },
+    getBoundingClientRect: () => ({ left: 100, right: 220, top: 200, bottom: 216 }), closest: () => null, contains: () => false };
+  return el;
+}
+function matches(e, sel) { const m = /^\[([\w-]+)(?:="([^"]*)")?\]$/.exec(sel); return !!m && m[1] in e.attrs && (m[2] === undefined || e.attrs[m[1]] === m[2]); }
 function panelOf(html) {
   const els = [];
-  for (const t of html.matchAll(/<(\w+)([^>]*)>/g)) { const a = attrsOf(t[2]), ds = {}; for (const k of Object.keys(a)) if (k.startsWith('data-')) ds[camel(k.slice(5))] = a[k]; els.push({ attrs: a, dataset: ds, onclick: null }); }
-  return { els, querySelectorAll(sel) { const m = /^\[([\w-]+)\]$/.exec(sel); return els.filter(e => m && m[1] in e.attrs); },
+  for (const t of html.matchAll(/<(\w+)([^>]*)>/g)) els.push(mkEl(t[1], attrsOf(t[2])));
+  return { els, querySelectorAll(sel) { return els.filter(e => matches(e, sel)); }, querySelector(sel) { return els.find(e => matches(e, sel)) || null; },
+    find(attr, val) { return els.find(x => attr in x.attrs && (val === undefined || x.attrs[attr] === val)) || null; },
     click(attr, val) { const e = els.find(x => attr in x.attrs && (val === undefined || x.attrs[attr] === val)); if (!e) throw new Error('no ' + attr + '=' + val); if (!e.onclick) throw new Error('not wired ' + attr); e.onclick(); } };
 }
 let html = '', panel = panelOf('');
-const document = { getElementById: id => (id === 'signedout' ? signedout : id === 'today-label' ? { textContent: '' } : null), querySelector: () => null };
-const render = () => { renders++; if (ui.tab === 'calendar' && ui.page === null) { html = renderCalendar(); panel = panelOf(html); wireCalendar(panel); } };
+// The pop-up's host as calPopSync makes it: its markup parsed into fake elements each time it is set.
+let popHost = null, popSets = 0;
+function hostEl() {
+  const h = mkEl('div', {}); let inner = '';
+  h.p = panelOf(''); h.hidden = true; h.offsetWidth = 380; h.offsetHeight = 300;
+  Object.defineProperty(h, 'innerHTML', { get() { return inner; }, set(v) { inner = v; popSets++; h.p = panelOf(v); } });
+  h.querySelectorAll = s => h.p.querySelectorAll(s); h.querySelector = s => h.p.querySelector(s);
+  return h;
+}
+const document = { getElementById: id => (id === 'signedout' ? signedout : id === 'today-label' ? { textContent: '' } : id === 'cal-pop' ? popHost : null), querySelector: () => null,
+  createElement: () => (popHost = hostEl()), body: { appendChild: () => {} } };
+const render = () => { renders++; if (ui.tab === 'calendar' && ui.page === null) { html = renderCalendar(); panel = panelOf(html); wirePlan(panel); wireCalendar(panel); } };
 const settle = async () => { for (let i = 0; i < 20; i++) await new Promise(r => setImmediate(r)); };
 const key = (k, more) => { const e = Object.assign({ key: k, target: { matches: () => false }, ctrlKey: false, metaKey: false, altKey: false, prevented: false }, more || {}); e.preventDefault = () => { e.prevented = true; }; calKey(e); return e.prevented; };
+// What acts, recorded: act (Done), stageExtra (under stagePlan), jumpTo and openTask (Open), taskOpened (never called by the tab).
+const acts = [], stages = [], jumps = [], opens = [], opened = [];
+const act = (id, kind) => { acts.push([id, kind]); staged.set(id, { task_id: id, op: kind, fields: {}, label: kind }); render(); };
+const stageExtra = (k, task_id, op, fields, label, extra, quiet) => { stages.push([k, op, fields]); staged.set(k, { task_id, op, fields, label }); if (!quiet) render(); };
+const syncTray = () => {}, jumpTo = (id, expand) => { jumps.push([id, expand]); }, openTask = id => { opens.push(id); }, taskOpened = id => { opened.push(id); };
+const byId = id => data.tasks.find(t => t.id === id);
+let planOpenedAt = 0;
+// Timers by hand (calHover's pause, calLeave's moment): fakeTimers() puts them in place, runTimers() runs every live one.
+const timers = [];
+const fakeTimers = () => { globalThis.setTimeout = (f, ms) => { timers.push({ f, ms, live: true }); return timers.length; }; globalThis.clearTimeout = id => { if (id && timers[id - 1]) timers[id - 1].live = false; }; };
+const runTimers = () => { const due = timers.filter(t => t.live); due.forEach(t => { t.live = false; }); due.forEach(t => t.f()); };
+let now = 100000; Date.now = () => now;
 // load()'s neighbours
 let pending = [], summary = null, detailGen = 0;
 const find = { cache: new Map(), done: null, found: null }, srch = { stale: false }, stv = { at: 5 }, detailCache = new Map();
@@ -86,7 +129,8 @@ const cardsReload = () => {}, watchSummary = () => {}, refreshEnded = () => {}, 
 def _run(body, data=None, env=None):
     if NODE is None:
         pytest.skip("node is not installed")
-    code = "\n".join(_const(c) for c in CONSTS) + TRY + "\n" + "\n".join(_fn(f) for f in FUNCS)
+    code = ("\n".join(_const(c) for c in CONSTS) + "\n" + "\n".join(cut(JS, c) for c in STAGE1) + TRY + "\n"
+            + "\n".join(_fn(f) for f in FUNCS + STAGE1_FUNCS))
     script = (f"const DATA = {json.dumps(data or {})};\n" + HARNESS + code + "\n(async () => {\nconst out = {};\n" + body
               + "\nrequire('fs').writeSync(1, JSON.stringify(out) + '\\n');\n})().then(() => process.exit(0), e => { console.error(e && e.stack || e); process.exit(1); });\n")
     got = subprocess.run([NODE, "-"], input=script, capture_output=True, text=True, timeout=30,
@@ -263,12 +307,12 @@ out.pl = calCountsHtml(lines.counts, W, '2026-11-25');
 out.rest = calCountsHtml([{ kind: 'created', n: 7 }, { kind: 'finished', n: 5 }, { kind: 'events', n: 2 }, { kind: 'events', n: 1 }], W, '2026-11-20');
 out.none = calCountsHtml([], W, '2026-11-20');
 """)
-    assert '<span class="calcount c-dh" data-cal-count="due:2026-12-01">⚑ 2 due</span>' in r["dh"]
-    assert '<span class="calcount c-ds" data-cal-count="due:2026-12-01">⚐ 1 due</span>' in r["ds"]
-    assert "<button" not in r["dh"] + r["ds"] + r["pl"] + r["rest"]
+    assert '<button type="button" class="calcount c-dh" data-cal-count="due:2026-12-01">⚑ 2 due</button>' in r["dh"]
+    assert '<button type="button" class="calcount c-ds" data-cal-count="due:2026-12-01">⚐ 1 due</button>' in r["ds"]
+    assert "<span" not in r["dh"] + r["ds"] + r["pl"] + r["rest"]
     assert 'class="calcount c-pl" data-cal-count="planned:2026-11-25">▸ 2 planned<' in r["pl"] and "⚑ 2 due" in r["pl"]
     for cls, words in (("c-cr", "＋7 made"), ("c-fi", "✓ 5 finished"), ("c-ev", "2 events"), ("c-ev", "1 event")):
-        assert f'class="calcount {cls}"' in r["rest"] and f">{words}</span>" in r["rest"]
+        assert f'class="calcount {cls}"' in r["rest"] and f">{words}</button>" in r["rest"]
     assert r["rest"].startswith('<div class="calfoot">') and r["none"] == ""
 
 
@@ -437,16 +481,18 @@ const days = calLay(DATA.month, new Map(), '2026-11-28'), all = { due: true, pla
 out.capped = calCellHtml('2026-11-28', days['2026-11-28'], CAL_WORD, { today: '2026-11-28', pills: all, res: DATA.month });
 out.whole = calCellHtml('2026-11-28', days['2026-11-28'], CAL_WORD, { today: '2026-11-28', pills: all, res: DATA.month, cap: null });
 cal.zoom = 'month'; cal.anchor = '2026-11-28'; cal.pills = all; tray.rev = DATA.month.rev; render(); await settle();
+cal.pills = { due: true, planned: true, events: true, created: false, finished: false }; render();
+out.counts = panel.els.filter(e => 'data-cal-count' in e.attrs).map(e => typeof e.onclick);
+cal.pills = all; render();
 const n = calls.length;
 panel.click('data-cal-more', '2026-11-28');
 out.more = [cal.zoom, cal.anchor, calls.slice(n).map(c => c.path), JSON.parse(store.get('factotum.calendar')).zoom];
-out.counts = panel.els.filter(e => 'data-cal-count' in e.attrs).map(e => e.onclick);
 """, {"month": world["month"]})
     assert r["capped"].count('class="calln') == 5 and "+47 more" in r["capped"]
     assert r["whole"].count('class="calln') == 52 and "calmore" not in r["whole"]
     assert "calInterimHtml" not in JS and "calrow" not in JS
     assert r["more"] == ["day", "2026-11-28", ["/api/calendar?from=2026-11-28&to=2026-11-28&detail=days"], "day"]
-    assert r["counts"] == [None] * len(r["counts"])
+    assert r["counts"] and r["counts"] == ["function"] * len(r["counts"])
 
 
 def test_the_top_rail_is_not_drawn_on_the_calendar_tab():
@@ -530,6 +576,7 @@ out.typing = [renders === r0, swapped.startsWith('<div class="cal" ')];
 
 
 def test_a_look_sends_nothing_but_the_calendar_read(world):
+    p1 = world["ids"]["p1"]
     r = _run(r"""
 cal.anchor = ''; render(); await settle();
 for (const z of ['day', 'three', 'week', 'month', 'year']) { panel.click('data-cal-zoom', z); await settle(); }
@@ -538,15 +585,29 @@ for (const p of ['due', 'planned', 'created', 'finished', 'events']) { panel.cli
 panel.click('data-cal-nav', 'prev'); await settle(); out.prev = cal.anchor;
 panel.click('data-cal-nav', 'next'); await settle(); panel.click('data-cal-nav', 'next'); await settle(); out.next = cal.anchor;
 panel.click('data-cal-nav', 'today'); await settle(); out.today = cal.anchor;
+// Task 5's looks: hover, pin, More and Less, a count's list and a line in it, an event, the panel's Show more and fold, Esc and a click elsewhere
+fakeTimers();
+const c = () => panel.els.find(e => e.attrs['data-cal-kind'] === 'planned' && e.attrs['data-cal-id'] === 'P1');
+c().fire('pointerenter', { pointerType: 'mouse' }); runTimers(); out.hovered = !!cal.pop;
+c().fire('pointerleave', { pointerType: 'mouse' }); runTimers();
+c().onclick(); popHost.p.click('data-cal-rowmore', 'whyNow'); out.opened = popHost.innerHTML.includes('Less ▴'); popHost.p.click('data-cal-rowmore', 'whyNow');
+key('Escape');
+panel.click('data-cal-count', 'finished:2026-11-28'); popHost.p.find('data-cal-id').onclick(); out.line = cal.pop && cal.pop.kind;
+calDocClick({ target: { isConnected: true, closest: () => null } });
+now += 5000; panel.els.find(e => e.attrs['data-cal-kind'] === 'event').onclick(); out.event = cal.pop && cal.pop.kind; key('Escape');
+panel.click('data-cal-showmore'); panel.click('data-cal-fold'); panel.click('data-cal-fold'); await settle();
 out.calls = calls; out.toasts = toasts.length; out.staged = staged.size;
+out.acts = [acts.length, stages.length, jumps.length, opens.length, opened.length];
 out.saved = JSON.parse(store.get('factotum.calendar'));
-""", {"month": world["month"], "year": world["year"]})
+""".replace("'P1'", f"'{p1}'"), {"month": world["month"], "year": world["year"]})
     assert r["prev"] == "2026-10-31" and r["next"] == "2026-12-26" and r["today"] == "2026-11-28"
     assert r["calls"] and all(c["path"].startswith("/api/calendar?") and c["method"] == "GET" and c["body"] is None for c in r["calls"])
     details = {re.search(r"detail=(\w+)", c["path"]).group(1) for c in r["calls"]}
     assert details == {"days", "counts"}
     assert any("detail=counts" in c["path"] and "from=2026-01-01&to=2026-12-31" in c["path"] for c in r["calls"])
-    assert r["toasts"] == 0 and r["staged"] == 0
+    assert r["toasts"] == 0 and r["staged"] == 0 and r["acts"] == [0, 0, 0, 0, 0]
+    assert r["hovered"] is True and r["opened"] is True and r["line"] == "task" and r["event"] == "event"
+    assert not [c for c in r["calls"] if "/api/tasks" in c["path"]]
     assert r["saved"]["zoom"] == "month" and r["saved"]["pills"] == {"due": True, "planned": True, "events": True, "created": False, "finished": False}
 
 
@@ -754,18 +815,18 @@ render(); out.scrollSpanBack = hb().map(e => e.scrollTop);
     assert ">21:00</span>" not in eo and "calduel" not in eo and 'data-cal-h0="7"' in eo
     assert re.search(rf'class="calln k-dh two" data-cal-id="{ids["quiz"]}" data-cal-kind="due" data-cal-day="2026-12-01" title="23:59">'
                      r'<span class="calnm">⚑ Made-up quiz[^<]*</span><small class="calt">23:59</small></div>', _box(eo, "calstrip", "2026-12-01"))
-    assert '<span class="calcount c-ev" data-cal-count="events:2026-12-01">2 events</span>' in _box(eo, "calstrip", "2026-12-01")
-    assert ">2 events</span>" in _box(eo, "calstrip", "2026-12-02") and ">1 event</span>" in _box(eo, "calstrip", "2026-12-04")
+    assert '<button type="button" class="calcount c-ev" data-cal-count="events:2026-12-01">2 events</button>' in _box(eo, "calstrip", "2026-12-01")
+    assert ">2 events</button>" in _box(eo, "calstrip", "2026-12-02") and ">1 event</button>" in _box(eo, "calstrip", "2026-12-04")
     do = r["dueOff"]
     assert "calduel" not in do and ">23:00</span>" in do and "calbell" in do and f'data-cal-id="{ids["quiz"]}" data-cal-kind="due"' not in do
-    assert '<span class="calcount c-dh" data-cal-count="due:2026-12-01">⚑ 2 due</span>' in _box(do, "calstrip", "2026-12-01")
+    assert '<button type="button" class="calcount c-dh" data-cal-count="due:2026-12-01">⚑ 2 due</button>' in _box(do, "calstrip", "2026-12-01")
     assert f'data-cal-id="{ids["soft"]}"' not in _box(do, "calstrip", "2026-12-01")
     nine = r["nine"]
     assert nine.count('class="calln') == 8 and 'data-cal-more="2026-12-02">+1 more</button>' in nine
     assert 'class="calln k-fi two" data-cal-id="91" data-cal-kind="finished"' in nine and 'class="calln k-cr two" data-cal-id="100"' in nine
     assert nine.startswith('<div class="calstrip" data-cal-day="2026-12-02">')
     off = r["nineOff"]
-    assert off.count('class="calln') == 1 and "calmore" not in off and ">＋8 made</span>" in off
+    assert off.count('class="calln') == 1 and "calmore" not in off and ">＋8 made</button>" in off
     assert r["goday"] == ["day", "2026-12-02"] and r["nineMore"] == ["day", "2026-12-02"]
 
 
@@ -823,19 +884,22 @@ out.empty = calDayHtml(Object.assign({}, res, { tasks: {} }), {}, CAL_WORD, { to
     assert "🔔 Sat Nov 28, 16:00 · Made-up reminder label" in p1 and "▸ planned Sat Nov 28" in p1 and "made " in p1
     assert '<div class="calch">Planned today · S</div>' in p2
     assert not any(v in p2 for v in ("from a recording", "from Canvas", "from a mail", "by hand", "from Chat", "by Claude", "from the calendar", "by the planner"))
-    assert "<button" not in hard + p1 + p2 and f'<div class="calbtns" data-cal-btns="{ids["p1"]}"></div>' in p1
+    for c, i in ((hard, ids["hard"]), (p1, ids["p1"]), (p2, ids["p2"])):
+        btns = re.search(rf'<div class="calbtns" data-cal-btns="{i}">(.*?)</div></div></article>', c, re.S).group(1)
+        assert re.findall(r"data-cal-(done|plan|open)=", btns) == ["done", "plan", "open"] and "Clear" not in btns, i
+    assert ">Move plan…</button>" in p1 and ">Plan for…</button>" in hard
     assert "⚑ due Sat Nov 28, 23:59" in hard and "not planned" in hard
-    assert ">✓ 3 finished</span>" in d and ">＋44 made</span>" in d and '<div class="calch">Finished</div>' not in d
+    assert ">✓ 3 finished</button>" in d and ">＋44 made</button>" in d and '<div class="calch">Finished</div>' not in d
     assert '<div class="calblk" data-cal-id="e1" data-cal-kind="event" data-cal-day="2026-11-28" style="top: 80px; height: 40px; left: 0%; width: calc(100% - 2px)">' in d
     assert "calduel" not in d and "calbell" in d and 'style="height: 560px"' in d and ">20:00</span>" in d and ">21:00</span>" not in d
     assert f'data-cal-id="{ids["hard"]}" data-cal-kind="due"' not in d
     f = r["fin"]
     fins = [card(f, i) for i in ids["fin"]]
     assert all('<div class="calch">Finished</div>' in c and "✓ finished Sat Nov 28" in c and 'class="calcard e-fi"' in c for c in fins)
-    assert "✓ 3 finished</span>" not in f
+    assert "✓ 3 finished</button>" not in f
     o = r["off"]
     assert "<article" not in o and "No task is named on this day." in o
-    assert ">⚑ 1 due</span>" in o and ">▸ 2 planned</span>" in o and ">2 events</span>" in o and "calblk" not in o and "calduel" not in o
+    assert ">⚑ 1 due</button>" in o and ">▸ 2 planned</button>" in o and ">2 events</button>" in o and "calblk" not in o and "calduel" not in o
     b = r["both"]
     assert b.count("<article") == 1 and '<div class="calch">Soft due date · Planned · S</div>' in b and 'class="calcard e-ds staged"' in b
     assert "<span>from a mail</span>" in b and "No task is named on this day." in r["empty"]
@@ -882,7 +946,7 @@ out.order = calStripHtml(many.days['2026-12-01'], many, CAL_WORD, { day: '2026-1
     assert "calduel" not in r["r2100"] and '<small class="calt">21:00</small>' in _box(r["r2100"], "calstrip", "2026-12-01")
     assert '<div class="calduel" data-cal-id="5" data-cal-kind="due" data-cal-day="2026-12-01" style="top: 0px">' in r["r0700"]
     off = r["off"]
-    assert "calduel" not in off and 'data-cal-id="5"' not in off and '<span class="calcount c-dh" data-cal-count="due:2026-12-01">⚑ 1 due</span>' in off
+    assert "calduel" not in off and 'data-cal-id="5"' not in off and '<button type="button" class="calcount c-dh" data-cal-count="due:2026-12-01">⚑ 1 due</button>' in off
     assert '<small class="calt">23:59</small><span class="cal2">Lab · not planned</span>' in r["wide"]
     day = r["day"]
     assert "calduel" not in day and 'style="height: 560px"' in day and '<div class="calch">Hard due date · 23:59</div>' in day
@@ -979,7 +1043,7 @@ def test_the_calendar_code_names_nothing_of_the_voice_controller_and_sits_where_
     for f in FUNCS[:-2]:
         assert f"\n  function {f}(" in block or f"\n  async function {f}(" in block, f
         assert not CONTROLLER.search(_fn(f)), f
-    assert "\n  document.addEventListener('keydown', calKey);" in block
+    assert "\n  document.addEventListener('keydown', calKey);\n  document.addEventListener('click', calDocClick);" in block
     assert not CONTROLLER.search(_const("CAL_WORD")) and not CONTROLLER.search(_const("cal"))
     clean = _fn("calClean")
     assert not re.search(r"\b(cal|CAL_WORD|data|ui|tray|staged)\b\.", clean)
@@ -992,3 +1056,369 @@ def test_the_page_passes_node_check():
     page = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "factotum", "web", "app.js")
     got = subprocess.run([NODE, "--check", page], capture_output=True, text=True, timeout=30)
     assert got.returncode == 0, got.stderr
+
+
+# ---- Task 5: the pop-up, "Not on a day yet", dragging, the phone (design §6.4 to §6.7; D9, D11, D12, D13, D15, C12, C14, C15) ----
+
+EN = {"LANG": "en_US.UTF-8"}
+
+# A made-up answer of GET /api/calendar for Month (Nov 16 to Dec 20, 2026; today Sat Nov 28): an open task with every row (212, planned Tue Dec 1),
+# a hard-dated one with no plan (231), a bare one (9), five finished on Thu Nov 26 (198 and 301 to 304), events on Tue Dec 1 (one with a link
+# that is not https), and 37 tasks not on a day (35 made-up ones from 1000, then 231 and 9). data.tasks holds the server's own plans.
+POP = r"""
+const T = (id, o) => Object.assign({ id, name: 'Made-up task ' + id, status: 'open', project: null, effort: null, due_day: null, due_time: null, hard: false,
+  created_day: '2026-11-20', origin: 'hand', why_now: null, planned: null, plan_staged: false, staged_fields: [], gone: false, finished_day: null, took: null,
+  links: [], reminders: [] }, o);
+const FULL = T(212, { name: 'Made-up slides for the reading group talk on drift correction', project: 'Reading group', effort: 'M', due_day: '2026-12-08',
+  created_day: '2026-11-25', origin: 'recording', why_now: 'Made-up reason: the reading group moved the talk up a week, so the slides have to be ready by Friday for a check.',
+  planned: '2026-12-01', links: [{ kind: 'step_of', other: 200, name: 'Give the talk', n: 2, of: 4 }, { kind: 'waits_on', other: 205, name: 'Made-up figures', open: true }],
+  reminders: [{ id: 77, at: '2026-12-01T09:00', label: 'Start the slides' }, { id: 78, at: '2026-12-03T16:00', label: 'Send the draft' }] });
+const HARD = T(231, { name: 'Made-up quiz before the cutoff', project: 'Systems course', due_day: '2026-12-01', due_time: '23:59', hard: true, created_day: '2026-11-24', origin: 'canvas' });
+const BARE = T(9, { created_day: '2026-11-24', origin: 'canvas' });
+const FIN = T(198, { name: 'Made-up probes returned', status: 'done', project: 'Lab work', finished_day: '2026-11-26', took: 'about an hour', created_day: '2026-11-22', origin: 'hand' });
+const SIDE = Array.from({ length: 35 }, (_, i) => T(1000 + i, { name: 'Made-up waiting task number ' + i }));
+Object.assign(SIDE[0], { due_day: '2026-12-15', hard: true, effort: 'M' });
+Object.assign(SIDE[1], { due_day: '2026-12-09', effort: 'XS' });
+Object.assign(SIDE[2], { effort: 'S' });
+const D0 = () => ({ events: [], due: [], planned: [], finished: [], created: [], reminders: [] });
+const day = o => Object.assign(D0(), o);
+const RES = { from: '2026-11-16', to: '2026-12-20', today: '2026-11-28', detail: 'days', rev: 0, week_start: 0, events_on: true, kept: null,
+  days: { '2026-12-01': day({ events: [{ id: 's1', title: 'Made-up seminar', all_day: false, start: '10:00', end: '11:15', link: 'https://calendar.example.invalid/s1' },
+      { id: 'j1', title: 'Made-up odd link', all_day: false, start: '12:00', end: null, link: 'javascript:alert(1)' }],
+      due: [{ id: 231, time: '23:59', hard: true, staged: false, gone: false }], planned: [{ id: 212, earlier: false, staged: false, gone: false }], created: [9] }),
+    '2026-11-26': day({ finished: [198, 301, 302, 303, 304] }) },
+  tasks: { 212: FULL, 231: HARD, 9: BARE, 198: FIN },
+  unplanned: { ids: SIDE.map(t => t.id).concat([231, 9]), n: 37 } };
+SIDE.forEach(t => { RES.tasks[t.id] = t; });
+[301, 302, 303, 304].forEach(id => { RES.tasks[id] = T(id, { status: 'done', finished_day: '2026-11-26' }); });
+data.tasks = [{ id: 212, planned: '2026-12-01' }, { id: 231, planned: null }, { id: 9, planned: null }].concat(SIDE.map(t => ({ id: t.id, planned: null })));
+const show = (res, zoom, anchor) => { cal.zoom = zoom || 'month'; cal.anchor = anchor || '2026-11-28'; cal.res = res || RES; cal.key = calQuery(cal.zoom, cal.anchor, 0).key; tray.rev = 0; render(); };
+const chip = (id, kind) => panel.els.find(e => e.attrs['data-cal-id'] === String(id) && e.attrs['data-cal-kind'] === kind);
+const rows = x => x.map(([k, label, h, cut, tail]) => ({ k, label, h, cut, tail }));
+"""
+
+
+def _text(h):
+    import html as H
+    return H.unescape(re.sub(r"<[^>]+>", "", h))
+
+
+def test_the_popup_rows_in_order():
+    r = _run(POP + r"""
+const W = CAL_WORD;
+out.full = rows(calPopRows(FULL, W, new Set()));
+out.opened = rows(calPopRows(FULL, W, new Set(['whyNow', 'linked', 'reminder'])));
+out.hard = rows(calPopRows(HARD, W, new Set()));
+out.bare = rows(calPopRows(BARE, W, new Set()));
+out.pop = calPopHtml({ kind: 'task', id: 212, more: new Set() }, RES, W, { staged: new Map() });
+out.popBare = calPopHtml({ kind: 'task', id: 9, more: new Set() }, RES, W, { staged: new Map() });
+out.popOpened = calPopHtml({ kind: 'task', id: 212, more: new Set(['linked']) }, RES, W, { staged: new Map() });
+""", env=EN)
+    full = {x["k"]: x for x in r["full"]}
+    assert [x["k"] for x in r["full"]] == ["project", "due", "created", "whyNow", "planned", "linked", "reminder"]
+    assert [x["label"] for x in r["full"]] == ["Project", "Due", "Created", "Why now", "Planned", "Linked", "Reminder"]
+    assert {k: x["cut"] for k, x in full.items()} == {"project": False, "due": False, "created": False, "whyNow": True, "planned": False,
+                                                     "linked": True, "reminder": True}
+    assert _text(full["project"]["h"]) == "Reading group"
+    assert _text(full["due"]["h"]) == "⚐ Tue Dec 8, soft date"
+    assert _text({x["k"]: x for x in r["hard"]}["due"]["h"]) == "⚑ Tue Dec 1, 23:59, hard date"
+    assert _text(full["created"]["h"]) == "Wed Nov 25, from a recording"
+    assert _text(full["planned"]["h"]) == "Tue Dec 1 · effort M"
+    assert _text(full["linked"]["h"]) == "Step 2 of 4 of “Give the talk”" and full["linked"]["tail"] == "and 1 other link"
+    assert _text(full["reminder"]["h"]) == "🔔 Tue Dec 1, 09:00 · Start the slides" and full["reminder"]["tail"] == "and 1 other reminder"
+    opened = {x["k"]: x for x in r["opened"]}
+    assert not any(x["cut"] for x in r["opened"]) and not any(x["tail"] for x in r["opened"])
+    assert re.findall(r'<span class="ln">([^<]*)</span>', opened["linked"]["h"]) == ["Step 2 of 4 of “Give the talk”", "Waits on “Made-up figures”"]
+    assert [_text(x) for x in re.findall(r'<span class="ln">(.*?)</span>', opened["reminder"]["h"])] == [
+        "🔔 Tue Dec 1, 09:00 · Start the slides", "🔔 Thu Dec 3, 16:00 · Send the draft"]
+    assert [x["k"] for x in r["bare"]] == ["created", "planned"] and _text(r["bare"][1]["h"]) == "Not on a day yet" and not r["bare"][1]["cut"]
+    pop = r["pop"]
+    assert '<div class="num">Task-212 · open</div><div class="nm">Made-up slides for the reading group talk on drift correction</div>' in pop
+    assert re.findall(r'data-cal-row="(\w+)"', pop) == ["project", "due", "created", "whyNow", "planned", "linked", "reminder"]
+    assert re.findall(r'data-cal-rowmore="(\w+)"', pop) == ["whyNow", "linked", "reminder"] and pop.count(">More ▾</button>") == 3
+    assert '<div class="cut">Made-up reason' in pop and "<span>and 1 other link</span>" in pop and "<span>and 1 other reminder</span>" in pop
+    assert re.findall(r"data-cal-(done|plan|open)=", pop) == ["done", "plan", "open"] and ">Move plan…</button>" in pop and ">✓ Done</button>" in pop
+    assert ">Plan for…</button>" in r["popBare"] and "Move plan" not in r["popBare"] and "data-cal-rowmore" not in r["popBare"]
+    for h in (pop, r["popBare"], r["popOpened"]):
+        assert "Clear" not in h and "stands" not in h.lower() and "data-plan-pick" not in h
+    assert r["popOpened"].count(">Less ▴</button>") == 1 and r["popOpened"].count(">More ▾</button>") == 2
+
+
+def test_a_finished_task_an_event_and_a_count():
+    r = _run(POP + r"""
+const W = CAL_WORD;
+out.fin = rows(calPopRows(FIN, W, new Set()));
+out.finPop = calPopHtml({ kind: 'task', id: 198 }, RES, W, {});
+out.ev = calPopHtml({ kind: 'event', id: 's1', day: '2026-12-01' }, RES, W, {});
+out.evJs = calPopHtml({ kind: 'event', id: 'j1', day: '2026-12-01' }, RES, W, {});
+show();
+panel.click('data-cal-count', 'finished:2026-11-26');
+out.list = popHost.innerHTML; out.listPop = [cal.pop.kind, cal.pop.pinned, popHost.hidden];
+popHost.p.click('data-cal-id', '198');
+out.line = popHost.innerHTML; out.linePop = [cal.pop.kind, cal.pop.id, cal.pop.back && cal.pop.back.kind, cal.pop.pinned];
+popHost.p.click('data-cal-back'); out.back = cal.pop.kind;
+out.calls = calls.length; out.acts = [acts.length, stages.length, jumps.length, opens.length, opened.length];
+""", env=EN)
+    assert [x["k"] for x in r["fin"]] == ["project", "finished", "created"]
+    assert _text(r["fin"][1]["h"]) == "✓ Thu Nov 26 · took about an hour" and _text(r["fin"][2]["h"]) == "Sun Nov 22, by hand"
+    assert "Task-198 · done" in r["finPop"] and re.findall(r"data-cal-(done|plan|open)=", r["finPop"]) == ["open"]
+    ev = r["ev"]
+    assert '<div class="nm">Made-up seminar</div>' in ev and "Tue Dec 1 · 10:00–11:15" in ev
+    assert '<a class="calglink" href="https://calendar.example.invalid/s1" target="_blank" rel="noopener">Open in Google Calendar</a>' in ev
+    assert "<button" not in ev and "<button" not in r["evJs"]
+    assert "<a" not in r["evJs"] and "javascript" not in r["evJs"] and "Tue Dec 1 · 12:00" in r["evJs"]
+    assert '<div class="num">Thu Nov 26 · ✓ 5 finished</div>' in r["list"] and r["listPop"] == ["list", True, False]
+    assert re.findall(r'data-cal-id="(\d+)" data-cal-kind="finished"', r["list"]) == ["198", "301", "302", "303", "304"]
+    assert "Task-198 · done" in r["line"] and r["linePop"] == ["task", 198, "list", True]
+    assert r["back"] == "list" and r["calls"] == 0 and r["acts"] == [0, 0, 0, 0, 0]
+
+
+def test_done_move_and_open():
+    r = _run(POP + r"""
+show();
+chip(212, 'planned').onclick(); out.pin = [cal.pop.kind, cal.pop.id, cal.pop.pinned, popHost.hidden, popHost.style.left, popHost.style.top];
+popHost.p.click('data-cal-done'); out.done = [acts.slice(), cal.pop, popHost.hidden];
+staged.clear(); acts.length = 0; render();
+now += 5000; chip(212, 'planned').onclick();
+popHost.p.click('data-cal-plan'); out.plan = [ui.planOpen, popHost.innerHTML.includes('data-plan-pick="212"'), cal.pop.pinned, html.includes('data-plan-pick')];
+popHost.p.click('data-plan-day', '2026-12-03'); out.tooSoon = stages.length;
+now += 1000; popHost.p.click('data-plan-day', '2026-12-03');
+out.staged1 = stages.slice(); out.afterPlan = [ui.planOpen, cal.pop && cal.pop.kind, popHost.innerHTML.includes('data-plan-pick'), _t(popHost.innerHTML)];
+staged.clear(); stages.length = 0; render(); calPopClose();
+now += 5000; chip(212, 'planned').onclick(); popHost.p.click('data-cal-open'); out.open = [jumps.slice(), opens.slice(), cal.pop];
+phone = true; touch = true; render(); panel.click('data-cal-sel', '2026-12-01');
+chip(212, 'planned').onclick(); out.sheet = [popHost.cls.has('calsheet'), popHost.innerHTML.includes('data-cal-close')];
+popHost.p.click('data-cal-open'); out.phoneOpen = [jumps.length, opens.slice()];
+phone = false; touch = false; render(); jumps.length = 0;
+now += 5000; chip(212, 'planned').onclick(); now += 300; chip(212, 'planned').onclick();
+out.dbl = [jumps.slice(), cal.pop, acts.length, stages.length];
+const j0 = jumps.length; now += 5000; chip(212, 'planned').onclick(); now += 500; chip(212, 'planned').onclick();
+out.slow = [jumps.length - j0, cal.pop && cal.pop.pinned];
+calPopClose(); panel.click('data-cal-count', 'finished:2026-11-26'); popHost.p.click('data-cal-id', '198'); popHost.p.click('data-cal-open');
+out.finOpen = jumps.slice();
+show(Object.assign({}, RES, { from: '2026-12-01', to: '2026-12-01' }), 'day', '2026-12-01');
+panel.click('data-cal-done', '231'); out.cardDone = acts.slice();
+staged.clear(); render(); panel.click('data-cal-plan', '212'); out.cardPlan = [ui.planOpen, html.includes('data-plan-pick="212"')];
+now += 1000; panel.click('data-plan-day', '2026-12-04'); out.cardStaged = stages.slice(-1);
+panel.click('data-cal-open', '231'); out.cardOpen = jumps.slice(-1);
+out.opened = opened.length;
+""".replace("_t(", "((h) => h.replace(/<[^>]+>/g, ''))("), env=EN)
+    assert r["pin"][:4] == ["task", 212, True, False] and r["pin"][4] == "100px" and r["pin"][5] == "220px"
+    assert r["done"] == [[[212, "done"]], None, True]
+    assert r["plan"] == [212, True, True, False]
+    assert r["tooSoon"] == 0
+    assert r["staged1"] == [["212:plan", "plan", {"day": "2026-12-03"}]]
+    assert r["afterPlan"][:3] == [None, "task", False] and "Thu Dec 3 · effort M" in r["afterPlan"][3]
+    assert r["open"] == [[[212, False]], [], None]
+    assert r["sheet"] == [True, True] and r["phoneOpen"] == [1, [212]]
+    assert r["dbl"] == [[[212, False]], None, 0, 0]
+    assert r["slow"] == [0, True]
+    assert r["finOpen"][-1] == [198, False]
+    assert r["cardDone"] == [[231, "done"]]
+    assert r["cardPlan"] == [212, True] and r["cardStaged"] == [["212:plan", "plan", {"day": "2026-12-04"}]] and r["cardOpen"] == [[231, False]]
+    assert r["opened"] == 0
+
+
+def test_drop_stages_a_plan_and_refuses_a_past_day():
+    r = _run(POP + r"""
+show();
+const dt = () => ({ d: {}, setData(k, v) { this.d[k] = v; }, getData(k) { return this.d[k] || ''; }, effectAllowed: '' });
+const ev = t => ({ dataTransfer: t, prevented: false, preventDefault() { this.prevented = true; }, relatedTarget: null });
+const line = id => chip(id, 'unplanned');
+const cell = iso => panel.els.find(e => e.attrs['data-cal-day'] === iso && !('data-cal-id' in e.attrs) && e.cls.has('calcell'));
+const side = () => panel.els.find(e => 'data-cal-drop' in e.attrs);
+const drag = (src, dst) => { const t = dt(); src.fire('dragstart', ev(t)); const o = ev(t); dst.fire('dragover', o); const over = o.prevented && dst.cls.has('over'); dst.fire('drop', ev(t)); return [over, t.d['text/plain']]; };
+out.d1 = drag(line(1000), cell('2026-12-03')); out.s1 = staged.get('1000:plan').fields;
+out.d2 = drag(chip(212, 'planned'), cell('2026-12-05')); out.s2 = staged.get('212:plan').fields;
+out.d3 = drag(chip(212, 'planned'), side()); out.s3 = staged.get('212:plan').fields;
+const n = stages.length, t0 = toasts.length;
+out.d4 = drag(line(1001), cell('2026-11-27')); out.past = [stages.length - n, toasts.slice(t0), staged.has('1001:plan')];
+const o = ev(dt()); line(1002).fire('dragstart', ev(o.dataTransfer)); side().fire('dragover', o); out.sideTakesALine = o.prevented;
+cal.drag = null; const o2 = ev(dt()); cell('2026-12-03').fire('dragover', o2); out.noDrag = o2.prevented;
+staged.clear(); render(); const n2 = stages.length;
+drag(chip(212, 'planned'), cell('2026-12-01')); out.sameDay = [stages.length - n2, staged.has('212:plan')];
+drag(chip(212, 'planned'), cell('2026-12-05')); drag(chip(212, 'planned'), cell('2026-12-01')); out.backHome = staged.has('212:plan');
+cal.pills = { due: true, planned: true, events: true, created: true, finished: true }; staged.clear(); render();
+out.dragKinds = [...new Set(panel.els.filter(e => 'draggable' in e.attrs).map(e => e.attrs['data-cal-kind']))].sort();
+out.fixedKinds = [...new Set(panel.els.filter(e => 'data-cal-kind' in e.attrs && !('draggable' in e.attrs)).map(e => e.attrs['data-cal-kind']))].sort();
+phone = true; render(); out.phoneDrag = html.includes('draggable'); phone = false;
+touch = true; render(); out.touchDrag = html.includes('draggable'); touch = false;
+out.can = [calDraggable({ kind: 'planned', item: {} }, { zoom: 'year' }), calDraggable({ kind: 'planned', item: {} }, { zoom: 'month' }),
+  calDraggable({ kind: 'unplanned', item: {} }, { zoom: 'week' }), calDraggable({ kind: 'due', item: {} }, { zoom: 'month' }),
+  calDraggable({ kind: 'planned', item: { gone: true } }, { zoom: 'month' })];
+staged.set(1000, { op: 'done' }); staged.set(212, { op: 'done' }); render();
+out.gone = ['draggable' in line(1000).attrs, 'draggable' in chip(212, 'planned').attrs];
+out.acts = [acts.length, jumps.length, opens.length];
+""", env=EN)
+    assert r["d1"] == [True, "1000:panel"] and r["s1"] == {"day": "2026-12-03"}
+    assert r["d2"] == [True, "212:plan"] and r["s2"] == {"day": "2026-12-05"}
+    assert r["d3"] == [True, "212:plan"] and r["s3"] == {"day": None}
+    assert r["past"] == [0, [["A plan is for today or a later day."]], False]
+    assert r["sideTakesALine"] is False and r["noDrag"] is False
+    assert r["sameDay"] == [0, False] and r["backHome"] is False
+    assert r["dragKinds"] == ["planned", "unplanned"]
+    assert {"due", "created", "finished", "event"} <= set(r["fixedKinds"]) and "planned" not in r["fixedKinds"]
+    assert r["phoneDrag"] is False and r["touchDrag"] is False
+    assert r["can"] == [False, True, True, False, False]
+    assert r["gone"] == [False, False] and r["acts"] == [0, 0, 0]
+
+
+def test_the_staged_plan_is_drawn_at_once():
+    r = _run(POP + r"""
+show();
+out.ok1 = calDrop(1000, 'panel', '2026-12-03'); out.h1 = html;
+out.ok2 = calDrop(212, 'plan', 'panel'); out.h2 = html;
+out.u = calUnplanned(RES, staged); out.u.staged = [...out.u.staged];
+""", env=EN)
+    assert r["ok1"] is True and r["ok2"] is True
+    h1, h2 = r["h1"], r["h2"]
+    assert 'class="calln k-pl staged" data-cal-id="1000" data-cal-kind="planned" data-cal-day="2026-12-03"' in _cell(h1, "2026-12-03")
+    side1 = h1[h1.index('<aside'):]
+    assert 'data-cal-id="1000"' not in side1 and "Not on a day yet · 36" in side1
+    side2 = h2[h2.index('<aside'):]
+    assert re.findall(r'<div class="t([^"]*)" data-cal-id="(\d+)"', side2)[0] == (" staged", "212") and "Not on a day yet · 37" in side2
+    assert 'data-cal-id="212" data-cal-kind="planned"' not in h2
+    assert r["u"]["ids"][0] == 212 and r["u"]["staged"] == [212] and 1000 not in r["u"]["ids"] and r["u"]["n"] == 37
+
+
+def test_the_panel():
+    r = _run(POP + r"""
+show(); out.h = html;
+panel.click('data-cal-showmore'); out.all = html; out.more = cal.more;
+panel.click('data-cal-fold'); out.folded = html; out.saved = JSON.parse(store.get('factotum.calendar')).fold; out.clean = calClean(JSON.parse(store.get('factotum.calendar')));
+panel.click('data-cal-fold'); out.unfolded = [html.includes('calside folded'), cal.fold];
+show(Object.assign({}, RES, { from: '2026-11-30', to: '2026-12-06' }), 'week', '2026-12-01'); out.week = html.includes('<aside class="calside"');
+show(Object.assign({}, RES, { from: '2026-12-01', to: '2026-12-01' }), 'day', '2026-12-01'); out.day = html.includes('<aside class="calside"');
+cal.zoom = 'year'; cal.res = { from: '2026-01-01', to: '2026-12-31', today: '2026-11-28', detail: 'counts', rev: 0, events_on: true, counts: {} }; cal.key = calQuery('year', '2026-11-28', 0).key;
+render(); out.year = html.includes('calside') || html.includes('data-cal-drop');
+out.calls = calls.length;
+""", env=EN)
+    h = r["h"]
+    side = h[h.index('<aside'):]
+    assert '<aside class="calside" data-cal-drop="panel">' in h and "<b>Not on a day yet · 37</b>" in side
+    assert "Open tasks with no planned day, most pressing first. Drag one onto a day." in side
+    assert side.count('data-cal-kind="unplanned"') == 12 and 'data-cal-showmore>Show more</button>' in side
+    assert re.search(r'data-cal-id="1000" data-cal-kind="unplanned" draggable="true"><span class="calsn">Made-up waiting task number 0</span><small><span class="h">⚑ Dec 15</span> · M</small>', side)
+    assert '<span class="s">⚐ Dec 9</span> · XS</small>' in side and "<small>no date · S</small>" in side
+    assert r["all"].count('data-cal-kind="unplanned"') == 37 and "data-cal-showmore" not in r["all"] and r["more"] is True
+    assert '<aside class="calside folded" data-cal-drop="panel"><button type="button" class="calunfold" data-cal-fold aria-expanded="false">Not on a day yet · 37</button></aside>' in r["folded"]
+    assert r["saved"] is True and r["clean"]["fold"] is True and r["unfolded"] == [False, False]
+    assert r["week"] is True and r["day"] is True and r["year"] is False and r["calls"] == 0
+    assert "calmain" in h and h.index('<div class="calview">') < h.index("<aside")
+
+
+def test_the_phone_month_week_and_bottom_bar():
+    r = _run(POP + r"""
+out.marks = calMarks({ due: [{ id: 1, hard: true }, { id: 2, hard: false }], planned: [{ id: 3 }], events: [{ id: 'a' }, { id: 'b' }, { id: 'c' }] });
+out.gone = calMarks({ due: [{ id: 1, hard: true, gone: true }], planned: [{ id: 2, gone: true }] });
+phone = true; touch = true; show(); out.m0 = html;
+panel.click('data-cal-sel', '2026-12-01'); out.m1 = html; out.sel = cal.sel;
+show(Object.assign({}, RES, { from: '2026-11-30', to: '2026-12-06' }), 'week', '2026-12-01'); out.w = html;
+show(); out.bar = html;
+staged.set('5:plan', { op: 'plan', fields: { day: '2026-12-02' } }); render(); out.noBar = html.includes('calbottom'); staged.clear(); render();
+panel.click('data-cal-sheet'); out.sheet = [cal.pop.kind, popHost.cls.has('calsheet'), popHost.innerHTML];
+popHost.p.click('data-cal-id', '1003'); out.linePop = [cal.pop.kind, cal.pop.id, cal.pop.back && cal.pop.back.kind, popHost.innerHTML.includes('Plan for…')];
+popHost.p.click('data-cal-plan'); now += 1000; popHost.p.click('data-plan-day', '2026-12-03');
+out.planned = [staged.get('1003:plan').fields, cal.pop && cal.pop.kind, popHost.innerHTML.includes('data-cal-id="1003"')];
+out.calls = calls.length;
+""", env=EN)
+    assert re.findall(r'<i class="(m-\w+)">(.)</i>', r["marks"]) == [("m-dh", "●"), ("m-ds", "○"), ("m-pl", "●"), ("m-ev", "▪")]
+    assert "<small>+2</small>" in r["marks"] and "<i" not in r["gone"]
+    m0 = r["m0"]
+    assert m0.count("data-cal-sel=") == 35 and "data-cal-goday" not in m0.split('<section class="calsel">')[0] and "calside" not in m0
+    assert '<button type="button" class="calcell calpc" data-cal-sel="2026-12-01" aria-label="Tue Dec 1"><span class="caldn">Dec 1</span>' in m0
+    assert '<h3 class="calselh">Sat Nov 28</h3>' in m0
+    m1 = r["m1"]
+    assert r["sel"] == "2026-12-01" and 'class="calcell calpc sel" data-cal-sel="2026-12-01"' in m1
+    sel = m1[m1.index('<section class="calsel">'):]
+    assert '<h3 class="calselh">Tue Dec 1 · 1 planned · 1 due</h3>' in sel
+    assert re.findall(r'class="calln [^"]*two"[^>]*data-cal-kind="(\w+)"', sel) == ["event", "event", "due", "planned"]
+    assert '>＋1 made</button>' in sel
+    w = r["w"]
+    assert w.count("data-cal-sel=") == 7 and 'data-cal-hours="sel|2026-12-01|1"' in w and '<div class="calsg">all day</div>' in w
+    assert '<h3 class="calselh">Tue Dec 1 · 1 planned · 1 due</h3>' in w
+    bar = r["bar"]
+    assert '<div class="calbottom"><span><b>37</b> not on a day yet</span><button type="button" class="btn small" data-cal-sheet>Plan some ›</button></div>' in bar
+    assert r["noBar"] is False
+    assert r["sheet"][:2] == ["unplanned", True] and "Tap one to plan it." in r["sheet"][2] and "draggable" not in r["sheet"][2]
+    assert "data-cal-close" in r["sheet"][2]
+    assert r["linePop"] == ["task", 1003, "unplanned", True]
+    assert r["planned"] == [{"day": "2026-12-03"}, "unplanned", False]
+    assert r["calls"] == 0
+
+
+def test_esc_and_a_click_elsewhere_close_a_pinned_popup():
+    r = _run(POP + r"""
+fakeTimers(); show();
+const c = () => chip(212, 'planned');
+c().onclick(); out.pinned = cal.pop.pinned; out.esc = key('Escape'); out.afterEsc = [cal.pop, popHost.hidden];
+out.escNone = key('Escape');
+now += 5000; c().onclick(); calDocClick({ target: { isConnected: true, closest: () => ({}) } }); out.inside = !!cal.pop;
+calDocClick({ target: { isConnected: false, closest: () => null } }); out.removed = !!cal.pop;
+calDocClick({ target: { isConnected: true, closest: () => null } }); out.outside = cal.pop;
+c().fire('pointerenter', { pointerType: 'mouse' }); out.beforePause = cal.pop; runTimers(); out.hover = cal.pop && [cal.pop.pinned, popHost.hidden];
+c().fire('pointerleave', { pointerType: 'mouse' }); runTimers(); out.left = cal.pop;
+c().fire('pointerenter', { pointerType: 'mouse' }); runTimers(); c().fire('pointerleave', { pointerType: 'mouse' });
+popHost.fire('pointerenter', { pointerType: 'mouse' }); runTimers(); out.intoIt = !!cal.pop;
+popHost.fire('pointerleave', { pointerType: 'mouse' }); runTimers(); out.outOfIt = cal.pop;
+now += 5000; c().onclick(); c().fire('pointerleave', { pointerType: 'mouse' }); runTimers(); out.pinnedStays = !!cal.pop;
+calPopClose();
+c().fire('pointerenter', { pointerType: 'touch' }); runTimers(); out.touchHover = cal.pop;
+touch = true; c().fire('pointerenter', { pointerType: 'mouse' }); runTimers(); out.touchScreen = cal.pop; touch = false;
+c().fire('pointerenter', { pointerType: 'mouse' }); runTimers(); popHost.p.click('data-cal-rowmore', 'whyNow'); out.morePins = cal.pop.pinned;
+c().fire('pointerleave', { pointerType: 'mouse' }); runTimers(); out.moreStays = !!cal.pop;
+key('Escape');
+const t = { d: {}, setData(k, v) { this.d[k] = v; }, getData(k) { return this.d[k]; } };
+c().fire('pointerenter', { pointerType: 'mouse' }); c().fire('dragstart', { dataTransfer: t }); runTimers(); out.dragNoPop = cal.pop;
+cal.drag = null;
+""", env=EN)
+    assert r["pinned"] is True and r["esc"] is True and r["afterEsc"] == [None, True] and r["escNone"] is False
+    assert r["inside"] is True and r["removed"] is True and r["outside"] is None
+    assert r["beforePause"] is None and r["hover"] == [False, False] and r["left"] is None
+    assert r["intoIt"] is True and r["outOfIt"] is None and r["pinnedStays"] is True
+    assert r["touchHover"] is None and r["touchScreen"] is None
+    assert r["morePins"] is True and r["moreStays"] is True and r["dragNoPop"] is None
+
+
+def test_hostile_text_in_the_popup():
+    x = BAD + ' & "q" $&'
+    shown = "&lt;img src=x onerror=alert(1)&gt; &amp; &quot;q&quot; $&amp;"
+    r = _run(POP + r"""
+const X = DATA.x;
+const H = T(212, { name: X, project: X, why_now: X, origin: X, effort: X, due_day: '2026-12-01', due_time: '17:00', hard: true, planned: '2026-12-01',
+  links: [{ kind: 'step_of', other: 2, name: X, n: 2, of: 4 }, { kind: 'step_of', other: 6, name: null, n: null, of: null }, { kind: 'steps', open: 1, total: 3 },
+    { kind: 'waits_on', other: 3, name: X, open: false }, { kind: 'frees', other: 4, name: X }, { kind: 'merged_into', other: 5, name: X }, { kind: 'merged_from', other: 8, name: X }],
+  reminders: [{ id: 3, at: '2026-12-01T09:00', label: X }] });
+const res = Object.assign({}, RES, { tasks: Object.assign({}, RES.tasks, { 212: H }), unplanned: { ids: [212], n: 1 },
+  days: { '2026-12-01': day({ events: [{ id: 'e"1', title: X, all_day: true, start: null, end: null, link: 'https://x.invalid/"><img src=x onerror=alert(1)>' }],
+    planned: [{ id: 212, earlier: false, staged: false, gone: false }] }) } });
+out.task = calPopHtml({ kind: 'task', id: 212, more: new Set(['whyNow', 'linked', 'reminder']) }, res, CAL_WORD, { staged: new Map(), sheet: true });
+out.ev = calPopHtml({ kind: 'event', id: 'e"1', day: '2026-12-01' }, res, CAL_WORD, {});
+out.list = calPopHtml({ kind: 'list', listKind: 'planned', day: '2026-12-01' }, res, CAL_WORD, { staged: new Map() });
+out.side = calSideHtml(res, CAL_WORD, { staged: new Map(), drag: true, zoom: 'month' });
+out.sheet = calPopHtml({ kind: 'unplanned' }, res, CAL_WORD, { staged: new Map(), sheet: true });
+""", {"x": x}, env=EN)
+    for k in ("task", "ev", "list", "side", "sheet"):
+        assert "<img" not in r[k] and '"q"' not in r[k], k
+    t = r["task"]
+    assert f'<div class="nm">{shown}</div>' in t and f'<span>{shown}</span>' in t and f'<div class="full">{shown}</div>' in t
+    assert f"Step 2 of 4 of “{shown}”" in t and "A step of “Task-6”" in t and "2 of 3 steps done" in t
+    assert f"Waited on “{shown}”, now closed" in t and f"Frees “{shown}”" in t and f"Merged into “{shown}”" in t and f"Merged from “{shown}”" in t
+    assert f"🔔 Tue Dec 1, 09:00 · {shown}" in t and f"effort {shown}" in t and "Tue Nov 20" not in t
+    assert "Fri Nov 20</div>" in t and "Fri Nov 20, " not in t
+    ev = r["ev"]
+    assert f'<div class="nm">{shown}</div>' in ev and "Tue Dec 1 · All day" in ev
+    assert 'href="https://x.invalid/&quot;&gt;&lt;img src=x onerror=alert(1)&gt;"' in ev
+    assert shown in r["list"] and shown in r["side"] and shown in r["sheet"]
+
+
+def test_the_task5_code_says_no_forbidden_word_and_names_nothing_of_the_voice():
+    names = ("calPopLink", "calPopRows", "calButtonsHtml", "calPopHtml", "calPopSync", "calPopWire", "calSideLines", "calSideHtml", "calMarks",
+             "calPhoneHtml", "calSelHtml", "calBottomHtml", "calDrop", "calDocClick", "calTap", "calOpen", "calChipWire", "calDropWire")
+    for f in names:
+        body = _fn(f).lower()
+        assert not [w for w in FORBIDDEN if re.search(rf"\b{w}\b", body)], f
+        assert not CONTROLLER.search(_fn(f)), f
+    for f in ("calPopRows", "calPopHtml", "calSideLines", "calSideHtml", "calSelHtml", "calBottomHtml", "calMarks"):
+        assert "innerhtml" not in _fn(f).lower(), f
+    assert "taskOpened" not in "".join(_fn(f) for f in FUNCS[:-2]) and "/api/tasks" not in "".join(_fn(f) for f in FUNCS[:-2])

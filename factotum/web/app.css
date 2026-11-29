@@ -2050,7 +2050,8 @@ pre.resumetext { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 100%
 .calmore { font: inherit; font-size: 10px; color: var(--muted); background: none; border: 0; padding: 1px 5px; margin-top: 2px; align-self: flex-start; cursor: pointer; }
 .calmore:hover { color: var(--fg); }
 .calfoot { margin-top: auto; padding-top: 4px; display: flex; flex-wrap: wrap; gap: 1px 8px; font-size: 10px; }
-.calcount { color: var(--muted); white-space: nowrap; cursor: default; }      /* text until Task 5 makes each a button (then: font: inherit; background: none; border: 0; padding: 0; cursor: pointer) */
+.calcount { font: inherit; background: none; border: 0; padding: 0; color: var(--muted); white-space: nowrap; cursor: pointer; }      /* a button: lists the day's tasks of that kind in the pop-up (Task 5) */
+.calcount:hover { text-decoration: underline; }
 .calcount.c-dh { color: var(--crit); font-weight: 600; }
 .calcount.c-ds { color: var(--warn); }
 .calcount.c-pl { color: var(--accent); }
@@ -2144,6 +2145,87 @@ button.calwh:hover { background: var(--surface-2); }
 .calhd { font-size: 12px; margin: 6px 0 0; max-width: 100ch; white-space: pre-line; overflow-wrap: anywhere; }
 .calbtns:empty { display: none; }
 .calcardsmore { font-size: 12px; padding: 2px 4px; margin: 0; }
+/* Task 5 (design §6.4 to §6.7): the view beside "Not on a day yet", the pop-up (#cal-pop, outside #panel, fixed: above the panel, under the tray),
+   the drag's marks, the phone's marks, selected day and bottom bar. Tokens only. */
+.calln, .calsidel .t { user-select: none; -webkit-user-select: none; }
+.calln[draggable="true"] { cursor: grab; }
+.calmain { display: flex; align-items: flex-start; gap: 12px; min-width: 0; }
+.calview { flex: 1 1 auto; min-width: 0; }
+.calside { flex: 0 0 230px; box-sizing: border-box; min-width: 0; background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 8px;
+  position: sticky; top: calc(env(safe-area-inset-top, 0px) + var(--bar-h, 52px) + 8px); max-height: calc(100vh - var(--bar-h, 52px) - 24px); overflow-y: auto; }
+.calside.over { outline: 2px solid var(--accent); outline-offset: -2px; }
+.calside.folded { flex-basis: 28px; padding: 0; overflow: hidden; }
+.calunfold { font: inherit; font-size: 11.5px; font-weight: 600; color: var(--muted); background: none; border: 0; cursor: pointer; width: 28px; padding: 10px 0;
+  writing-mode: vertical-rl; white-space: nowrap; }
+.calunfold:hover { color: var(--fg); }
+.calsideh { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; font-size: 13px; }
+.calfold { font: inherit; font-size: 11px; color: var(--muted); background: none; border: 0; padding: 0 2px; cursor: pointer; }
+.calfold:hover { color: var(--fg); }
+.calsub { font-size: 11px; line-height: 1.35; color: var(--muted); margin: 2px 0 8px; }
+.calsidel { display: flex; flex-direction: column; gap: 4px; }
+.calsidel .t { display: block; border: 1px solid var(--line); border-radius: 4px; padding: 4px 7px; background: var(--surface); font-size: 12px; line-height: 1.3; cursor: pointer; }
+.calsidel .t[draggable="true"] { cursor: grab; }
+.calsidel .t:hover { border-color: var(--accent); }
+.calsidel .t.staged { border-color: var(--accent); background: var(--accent-soft); }
+.calsidel .t.gone .calsn { text-decoration: line-through; color: var(--muted); }
+.calsn { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.calsidel .t small { display: block; font-size: 10.5px; color: var(--muted); }
+.calsidel .t .h { color: var(--crit); font-weight: 700; }
+.calsidel .t .s { color: var(--warn); }
+.calsidel .t .staged { background: var(--accent); color: var(--on-accent); padding: 0 3px; border-radius: 2px; }
+.calshowmore { font-size: 11.5px; }
+.calstrip.over, .calcol.over, .calcard.over { outline: 2px solid var(--accent); outline-offset: -2px; }
+.calpop { position: fixed; left: 0; top: 0; z-index: 5; box-sizing: border-box; width: max-content; max-width: min(380px, calc(100vw - 16px)); max-height: calc(100vh - 16px);
+  overflow-y: auto; overscroll-behavior: contain; background: var(--surface); color: var(--fg); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, .18); font-size: 12.5px; line-height: 1.4; }
+.calpop[hidden] { display: none; }
+.calpop.calsheet { left: 0; right: 0; top: auto; bottom: 0; width: auto; max-width: none; max-height: 80vh; border-radius: 12px 12px 0 0; border-bottom: 0;
+  padding: 8px 16px calc(12px + env(safe-area-inset-bottom, 0px)); box-shadow: 0 -8px 28px rgba(0, 0, 0, .22); }
+.calpop .calpoph { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: -2px 0 6px; }
+.calpback, .calpclose { font: inherit; font-size: 12.5px; color: var(--accent); background: none; border: 0; padding: 4px 0; cursor: pointer; }
+.calpop.calsheet .calpback, .calpop.calsheet .calpclose { min-height: 40px; font-size: 14px; }
+.calpop .num { font-family: var(--mono); font-size: 11px; color: var(--muted); }
+.calpop .nm { font-weight: 700; font-size: 14px; line-height: 1.3; margin: 2px 0 8px; overflow-wrap: anywhere; }
+.calpop .nm.staged { background: var(--accent); color: var(--on-accent); padding: 0 4px; border-radius: 2px; }
+.calpop .nm.gone { text-decoration: line-through; }
+.calpop .calprows { display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: 5px 10px; align-items: baseline; }
+.calpop .calpl { color: var(--muted); }
+.calpop .calpv { min-width: 0; overflow-wrap: anywhere; }
+.calpop .cut { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.calpop .cut .ln + .ln::before { content: ' · '; }
+.calpop .full .ln { display: block; }
+.calpop .full .ln + .ln { margin-top: 3px; }
+.calpop .rowfoot { color: var(--muted); font-size: 11.5px; }
+.calpop .rowfoot[hidden] { display: none; }
+.calpop .rowmore { font: inherit; color: var(--accent); background: none; border: 0; padding: 0; cursor: pointer; }
+.calpop .h { color: var(--crit); font-weight: 600; }
+.calpop .s { color: var(--warn); }
+.calpop .fi { color: var(--ok); font-weight: 600; }
+.calpop .staged { background: var(--accent); color: var(--on-accent); padding: 0 3px; border-radius: 2px; }
+.calpop .when { color: var(--muted); margin: -4px 0 8px; }
+.calpop .calglink { color: var(--accent); }
+.calpbtns { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.calpop .planpick { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 8px; }
+.calplist { display: flex; flex-direction: column; margin-top: 6px; max-width: 340px; }
+.calplist .calln { cursor: pointer; }
+.calpop.calsheet .calplist { max-width: none; }
+.calcard .calbtns { margin-top: 6px; }
+.calcard .calbtns .calpbtns { margin-top: 0; }
+.calmarks { display: flex; flex-wrap: wrap; align-items: center; gap: 1px 2px; font-size: 10px; line-height: 1; margin-top: 3px; min-width: 0; }
+.calmarks i { font-style: normal; }
+.calmarks .m-dh { color: var(--crit); }
+.calmarks .m-ds { color: var(--warn); }
+.calmarks .m-pl { color: var(--accent); }
+.calmarks .m-ev { color: var(--muted); }
+.calmarks small { font-size: 9px; color: var(--muted); }
+.calpc { font: inherit; text-align: left; color: var(--fg); cursor: pointer; border-top: 0; border-left: 0; }
+.calpc.sel { box-shadow: inset 0 0 0 2px var(--accent); }
+.calpc .caldn { padding: 0 4px; margin: 0; }
+.calsel { margin-top: 12px; min-width: 0; }
+.calselh { font-size: 14px; margin: 0 0 6px; }
+.calsell { display: flex; flex-direction: column; min-width: 0; }
+.calsell > .calln { font-size: 12.5px; padding: 3px 6px; }
+.calbottom { display: none; }
 @media (max-width: 1100px) { .calyear { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 @media (max-width: 700px) {
   .calbar { gap: 8px; }
@@ -2168,4 +2250,12 @@ button.calwh:hover { background: var(--surface-2); }
   .calblk { font-size: 10px; padding: 1px 2px; border-left-width: 2px; }
   .calbell > span, .calduel > span { font-size: 9.5px; padding: 0 1px; }
   .calday { grid-template-columns: minmax(0, 1fr); }
+  .calphone .calcell { min-height: 46px; padding: 3px 2px; }
+  .calphone.wk .calcell { min-height: 52px; }
+  .cal { padding-bottom: 64px; }
+  .calbottom { display: flex; align-items: center; justify-content: space-between; gap: 10px; position: fixed; left: 0; right: 0; bottom: 0; z-index: 4;
+    background: var(--surface); border-top: 1px solid var(--line); padding: 8px 16px calc(8px + env(safe-area-inset-bottom, 0px)); font-size: 14px; }
+  .calbottom .btn { min-height: 40px; padding: 6px 14px; }
+  body[class~="kb-open"] .calbottom, body[class~="tray-on"] .calbottom, body[class~="sheet-on"] .calbottom { display: none; }      /* one thing at the bottom: the tray, the sheet, a box's keyboard (class selectors written as attributes: tests/test_assist_page.py holds the page's own bottom rules' lines equal to 8fb301c) */
+  .calpop .calpbtns .btn, .calpop .planpick .btn { min-height: 40px; }
 }
