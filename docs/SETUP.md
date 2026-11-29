@@ -3246,10 +3246,10 @@ offer the plan op; nothing else about it changes.
 **Before the deploy.** The usual two checks: no Claude run in flight (`ps -eo pid,args | grep '[c]laude -p'`, ONE look) and no local hand-off live (`curl -s http://127.0.0.1:8750/api/handoff/live` lists none)
 unless linger has been seen; and your own backup through the backup API (the source opened read-only) into `data/backups/`, checked to open at version 3.
 
-**The deploy.** The migration is additive, so there is no stop-first rule. The one guarded line of "The deploy, step by step" (the merge pinned to the reviewed commit `[LEAD: the reviewed commit's full SHA]`, its full SHA, never the branch
+**The deploy.** The migration is additive, so there is no stop-first rule. The one guarded line of "The deploy, step by step" (the merge pinned to the reviewed commit, its full SHA, never the branch
 name, and the restart on ONE guarded line, written out above for "This release: hand-off approval" and used as it stands for the release sections since) is used as it stands. `CHECKOUT` is the main checkout the service runs
-from and `DB=$CHECKOUT/data/factotum.db`; check that the main checkout is clean and at the deployed commit and that the reviewed commit follows it, then run the line. [LEAD: the day and time it was deployed, and that the line was
-pinned to this release's final commit.] The after-checks are the list under "After the deploy".
+from and `DB=$CHECKOUT/data/factotum.db`; check that the main checkout is clean and at the deployed commit and that the reviewed commit follows it, then run the line. **Not deployed yet (2026-11-28): the release waits for the owner's word.** The commit to pin is the head of `planned-day` whose only changes after the reviewed code commit `f5f00d5` are documents;
+its full SHA, and the day and time of the deploy, are written here at the release. The after-checks are the list under "After the deploy".
 
 **After the deploy** (all GETs and read-only queries; nothing writes):
 
@@ -3268,12 +3268,12 @@ pinned to this release's final commit.] The after-checks are the list under "Aft
 --porcelain` (it must print nothing), `git -C "$CHECKOUT" reset --hard <the deployed commit>`, then end the service's main PID on the guarded line. **Nothing is restored**: the table `task_plans` stays in place, unused, with
 whatever plans were made (a later release reads them again), and no state row or file was made. The build before answers every route as it did, shows no mark and no Planned group, lists no `plan` op in the connector's
 descriptions, and fades a task that has a plan as it fades any task; a plan made while this release ran is therefore not protected from fading after a back-out. Upload the skill and reconnect the connector again to get
-the older text back. A live session ends at the restart. [LEAD: the back-out as tried, below.]
+the older text back. A live session ends at the restart. The back-out as tried is below.
 
 **The checks of this release** (2026-11-28; what the lead saw).
 
 **The suite's whole runs.** The baseline on 866f23c: **6553 passed, 2 skipped**. On a9f51ff (Tasks 1 to 5, before the fix round of Task 5 and the documents): **6630 passed, 2 skipped** in 9 min 24 s with `-n 8`, no failure.
-[LEAD: the second whole run, on the final head, its count and time, and any test that failed only in parallel and was run again alone.] The protected files (`tests/golden/`, `tests/frozen/`, `tests/js/`,
+On f5f00d5 (the fix pass, the final code): **6643 passed, 2 skipped** in 9 min 18 s with `-n 8`, no failure and no test that failed only in parallel. The protected files (`tests/golden/`, `tests/frozen/`, `tests/js/`,
 `tests/review_parity.py`, `tests/review_said.py`, `factotum/aloud/turns.py`) are untouched and `TYPED_STMTS` 265 and `VOICE_STMTS` 155 did not move.
 
 The pins moved on purpose (the builders' reports): `tests/test_tags_op.py::test_neither_reader_calls_it_changed_since` (its list gained `planned`); the table-set pins of `tests/test_holding_cards.py`,
@@ -3282,25 +3282,37 @@ The pins moved on purpose (the builders' reports): `tests/test_tags_op.py::test_
 `tests/test_stage4_agent.py::test_the_planner_skill_names_the_new_tools_and_phrases` (`skill-version: 2026-11-28`); and the parity declarations PD1 (`tests/test_screen_parity.py`, `tests/test_screen_page.py`) and P1
 (`tests/test_as_applied_parity.py`). `tests/test_stats_schema.py::test_nothing_was_added_to_tasks` is unedited and green.
 
-**The rehearsal.** [LEAD: the rehearsal on a backup-API copy of the live database: what was run (served from the worktree with `--no-scheduler --no-claude` and `PATH=/usr/bin:/bin`, never `tick`), the migration's result on the copy, the
-routes' answers with no plans and with plans, and what it found.]
+**The rehearsal.** Two backup-API copies of one moment of the live database; the deployed build (unpacked from `git archive 866f23c`) on port 8752 against one, the new build from the worktree on port 8751 against the other, both
+`--no-scheduler --no-claude` with `PATH=/usr/bin:/bin`, the owner's config read and never edited, never `tick`. The migration on the copy: `task_plans` made, `user_version` still 3. **With no plans** the new build answers as the
+deployed one: the brief byte for byte (46 lines); `GET /api/tasks?status=open` equal but for the two PD1 groups, present and empty in both link views (55 open rows each); `GET /api/review` equal, no `planned` key anywhere;
+`GET /api/lists` equal but PD1. **With plans**, on the new build: `plan N mon` is a command (one `plan` change, Monday's day) and applies as one batch; a plan for today applies; a past day is skipped with "A plan is for today or a
+later day."; `add … @thu` makes ONE batch holding `created` and `planned`; four rows carry `planned`, Today's two groups hold one each (the passed plan put into the copy by hand, since the op refuses a past day); the task page
+carries `planned` and its History the change; the brief gains "Planned today" and "One planned earlier and still open."; Undo of the command's plan removes its row; Undo of the add drops the task (`closed_by` `undo`) and its plan row.
+Nothing ran on the copies (their newest `runs` rows are the copied ones). It found nothing to fix.
 
 **The looks** (the lead, on a copy, a9f51ff, served from the worktree on port 8751). Desktop width: Today draws "Planned today" and "Planned earlier" in order with the marks (`▸ today`, dashed `▸ planned Thu`, `▸ Dec 8`); an opened
 row's actions line has "Plan for…" and the picker (Today, Tomorrow, Mon to Fri, a date box with its minimum and maximum, Set, Cancel); a pressed day stages "Task-N planned for Mon Nov 30" in the tray and the row leaves Planned today at
 once; the due form shows Soft and Hard with the task's value pressed (a Review card's undated task: Soft); the editor shows Due with Hard deadline beside it and Planned with Clear plan under it; a Review card's extras row holds
 the due form and the picker; Apply wrote one `planned` change and left `edited_at` alone; History says "Planned for Mon Nov 30.", the Log "planned for Mon Nov 30"; Timeline carries the marks. 390 px, dark: no sideways scroll, the
 tray shows the change. No console or page error in any step. Found and left (OPEN_POINTS): at 1280 px the editor's Planned field wraps under Due and Hard deadline, and the picker's Cancel wraps to its own line on a Review card.
-[LEAD: the looks after the fix round, if repeated.]
+After the fix pass (f5f00d5), on the same copy: the due form of a hard task shows Hard pressed; Set with neither pressed stages "due Thu Dec 3", the date alone; with Soft pressed it stages
+"due Fri Dec 4 · soft date" and the typed date survives the press; Chat and Review draw, a Review card still has Plan for…; no console or page error.
 
-**The back-out as tried.** [LEAD: the older build (main before this release) on the rehearsal's copy: which routes answered, that `task_plans` stayed unread, and any first step.]
+**The back-out as tried.** The deployed build (866f23c) served the rehearsal's migrated copy, which held two live plans: `GET /api/tasks?status=open` 200 with 55 rows, no `planned` key and its own five Today groups; `GET /api/review`
+200; the planned task's page 200, with the `planned` change in its History; `task_plans` stayed unread. Its Undo of a plan batch restored nothing ("an undo entry Factotum does not recognise was left alone"), marked the batch undone
+and left the row; the new build then read that plan as not live. No first step is needed before a back-out.
 
-**The whole-stage review and its fix pass.** [LEAD: the whole-stage reviewer's findings by severity, the fix pass's commit and its items.] The per-task reviews (one round each) found: Task 1, that the nightly snapshot read open rows
+**The whole-stage review and its fix pass.** One Opus reviewer read the whole branch against the design and judged it ready for release after the fix pass. Must fix (2): a plan Chat proposed could not be staged on the page (`PLACE_OPS` lacked `plan`,
+`stageProposalAs` skipped it silently); and the quick due form always sent `hard`, so a page open since before a task was made hard elsewhere would silently write it soft. Should fix (3): `stageDue` without a choice dropped a staged
+Soft / Hard (the chip's cycle, a bulk Set with neither pressed); `tests/test_planned_brief.py` read the old brief from a commit of this branch (now 866f23c, skipped where it is missing); `chat.attached_rows` left the plan out of an
+attached task's context. Carried to OPEN_POINTS (3): an assistant card's page has no Soft / Hard; a passed plan keeps a task from fading for as long as it stands, also after a reopen; a refusal on the chat path names no task. The fix
+pass is ONE commit, `f5f00d5`, by a fresh builder, each fix with a test that fails without it; the lead read its diff. The per-task reviews (one round each) found: Task 1, that the nightly snapshot read open rows
 without the plan (a planned fading task was recorded as fading), fixed; Task 2, that the name S3 already meant something else in this repository (renamed PD1) and that the page's own parity test needed the declaration, fixed; Task 3, nothing
 that needed a fix; Task 4, that the `tools/list` pin as planned let any third difference in `stage_changes` / `apply_changes` pass, tightened to the whole entry; Task 5, that the editor dropped or overrode a Soft / Hard choice staged with
 the date and that `editRefresh` rebuilt Clear plan so a press could be lost, both fixed with two smaller items.
 
 **What cannot be rehearsed free, said plainly:** a plan made from the Claude app through the real connector, a plan on your own phone and in the installed app, and a morning brief with a real plan in it (the brief is read from a
-copy). Paid checks: none belong to this stage. [LEAD: anything else the rehearsal could not do.]
+copy). Paid checks: none belong to this stage. A plan proposed by a real chat turn and staged from its proposal (the page's branch is tested in node and the server's cleaner in pytest, but no real turn ran); and the page in the owner's own browser and installed app.
 
 **What you will see** (each line checked against the code of this release):
 
