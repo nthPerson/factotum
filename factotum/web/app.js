@@ -176,7 +176,7 @@
   // Stats stage 3: the resume context's fixed words (Stats tab, "Resume context"); the text itself is the server's, drawn as text.
   const RESUME_WORD = { open: 'Resume context', hide: 'Hide the resume context', head: 'Resume context for {span}', sub: 'Private: built from your own records for the period above. Check it before pasting it anywhere.', loading: 'Building the resume context…', failed: 'The resume context could not be read: {why}', retry: 'Try again', copy: 'Copy', copied: 'Copied.', copyFailed: 'Copying did not work here. Select the text and copy it.', download: 'Download', refused: 'The resume context cannot be built until this is put right in your config file:', conflicts: 'These names would have named a project you do not name in the resume: give the entry a public_name in your tag lists, or retire it.', highlights: 'Highlights for the resume are approved on the public page\'s preview.', previewLink: 'Open the preview' };
   // The Calendar tab (stage 2, design 2026-11-28 §6): every fixed word of the tab; names, titles and labels drawn beside them are others' text, through esc.
-  const CAL_WORD = { title: 'Calendar', today: 'Today', prev: 'Back', next: 'Forward', legend: '✓ named · # counted', legendYear: '✓ shaded · # left out', hardDay: 'hard due date', zooms: { day: 'Day', three: '3 days', week: 'Week', month: 'Month', year: 'Year' }, pills: { due: 'Due', planned: 'Planned', created: 'Created', finished: 'Finished', events: 'Events' }, counts: { dueHard: '⚑ {n} due', dueSoft: '⚐ {n} due', planned: '▸ {n} planned', created: '＋{n} made', finished: '✓ {n} finished', events: '{n} events', event: '1 event' }, more: '+{n} more', moreDue: '+{n} due', morePlanned: '+{n} planned', moreEvents: '+{n} events', moreEvent: '+1 event', kept: 'Events are kept from {from} to {to}.', loading: 'Reading the calendar…', failed: 'The calendar could not be read: {why}', retry: 'Try again', behind: '{n} behind', ahead: '{n} ahead', allDay: 'all day', head: '{day} · {n} planned', headNone: '{day}', notPlanned: 'not planned', dueOn: '⚐ due {day}', dueHardOn: '⚑ due {day}', plannedOn: '▸ planned {day}', kinds: { dueHard: 'Hard due date', dueSoft: 'Soft due date', planned: 'Planned', earlier: 'Planned earlier', plannedToday: 'Planned today', created: 'Created', finished: 'Finished', event: 'Event' }, origin: { recording: 'from a recording', canvas: 'from Canvas', mail: 'from a mail', hand: 'by hand', chat: 'from Chat', claude: 'by Claude', calendar: 'from the calendar', planner: 'by the planner' }, bell: '🔔', made: 'made {day}', finishedOn: '✓ finished {day}', took: 'took {took}', whyNow: 'Why now: {x}', links: { stepAt: 'step {n} of {of} of “{name}”', stepOf: 'a step of “{name}”', steps: '{open} of {total} steps open', waitsOn: 'waits on “{name}”', frees: 'frees “{name}”' }, reminderAt: '{bell} {day}, {time}', noCards: 'No task is named on this day.', rows: { project: 'Project', due: 'Due', created: 'Created', whyNow: 'Why now', planned: 'Planned', linked: 'Linked', reminder: 'Reminder', finished: 'Finished' }, soft: 'soft date', hard: 'hard date', effort: 'effort {e}', noPlan: 'Not on a day yet', earlierPlan: 'planned earlier', open: 'More ▾', less: 'Less ▴', otherLink: 'and 1 other link', otherLinks: 'and {n} other links', otherRem: 'and 1 other reminder', otherRems: 'and {n} other reminders', link: { stepOf: 'Step {n} of {of} of “{name}”', stepAny: 'A step of “{name}”', steps: '{done} of {total} steps done', waitsOn: 'Waits on “{name}”', waitedOn: 'Waited on “{name}”, now closed', frees: 'Frees “{name}”', mergedInto: 'Merged into “{name}”', mergedFrom: 'Merged from “{name}”' }, done: '✓ Done', openTask: 'Open', inGoogle: 'Open in Google Calendar', eventAllDay: 'All day', side: 'Not on a day yet · {n}', sideSub: 'Open tasks with no planned day, most pressing first. Drag one onto a day.', sideSubPhone: 'Tap one to plan it.', showMore: 'Show more', noDate: 'no date', fold: 'Hide', unfold: 'Not on a day yet', bottom: '{n} not on a day yet', planSome: 'Plan some ›', close: 'Close', back: '‹ Back', listHead: '{day} · {kind}', eventLabel: 'Calendar event', selPlanned: '{n} planned', selDue: '{n} due', untilAt: 'until {t}', eventSpan: '{d1}, {t1} – {d2}, {t2}', noHours: 'Nothing at a set hour.' };
+  const CAL_WORD = { title: 'Calendar', today: 'Today', prev: 'Back', next: 'Forward', legend: '✓ named · # counted', legendYear: '✓ shaded · # left out', hardDay: 'hard due date', zooms: { day: 'Day', three: '3 days', week: 'Week', month: 'Month', year: 'Year' }, pills: { due: 'Due', planned: 'Planned', created: 'Created', finished: 'Finished', events: 'Events' }, counts: { dueHard: '⚑ {n} due', dueSoft: '⚐ {n} due', planned: '▸ {n} planned', created: '＋{n} made', finished: '✓ {n} finished', events: '{n} events', event: '1 event' }, more: '+{n} more', moreDue: '+{n} due', morePlanned: '+{n} planned', moreEvents: '+{n} events', moreEvent: '+1 event', kept: 'Events are kept from {from} to {to}.', loading: 'Reading the calendar…', failed: 'The calendar could not be read: {why}', retry: 'Try again', behind: '{n} behind', ahead: '{n} ahead', allDay: 'all day', head: '{day} · {n} planned', headNone: '{day}', notPlanned: 'not planned', dueOn: '⚐ due {day}', dueHardOn: '⚑ due {day}', plannedOn: '▸ planned {day}', kinds: { dueHard: 'Hard due date', dueSoft: 'Soft due date', planned: 'Planned', earlier: 'Planned earlier', plannedToday: 'Planned today', created: 'Created', finished: 'Finished', event: 'Event' }, origin: { recording: 'from a recording', canvas: 'from Canvas', mail: 'from a mail', hand: 'by hand', chat: 'from Chat', claude: 'by Claude', calendar: 'from the calendar', planner: 'by the planner' }, bell: '🔔', made: 'made {day}', finishedOn: '✓ finished {day}', took: 'took {took}', whyNow: 'Why now: {x}', links: { stepAt: 'step {n} of {of} of “{name}”', stepOf: 'a step of “{name}”', steps: '{open} of {total} steps open', waitsOn: 'waits on “{name}”', frees: 'frees “{name}”' }, reminderAt: '{bell} {day}, {time}', noCards: 'No task is named on this day.', rows: { project: 'Project', due: 'Due', created: 'Created', whyNow: 'Why now', planned: 'Planned', linked: 'Linked', reminder: 'Reminder', finished: 'Finished' }, soft: 'soft date', hard: 'hard date', effort: 'effort {e}', noPlan: 'Not on a day yet', earlierPlan: 'planned earlier', open: 'More ▾', less: 'Less ▴', otherLink: 'and 1 other link', otherLinks: 'and {n} other links', otherRem: 'and 1 other reminder', otherRems: 'and {n} other reminders', link: { stepOf: 'Step {n} of {of} of “{name}”', stepAny: 'A step of “{name}”', steps: '{done} of {total} steps done', waitsOn: 'Waits on “{name}”', waitedOn: 'Waited on “{name}”, now closed', frees: 'Frees “{name}”', mergedInto: 'Merged into “{name}”', mergedFrom: 'Merged from “{name}”' }, done: '✓ Done', openTask: 'Open', inGoogle: 'Open in Google Calendar', eventAllDay: 'All day', side: 'Not on a day yet · {n}', sideSub: 'Open tasks with no planned day, most pressing first. Drag one onto a day.', sideSubPhone: 'Tap one to plan it.', showMore: 'Show more', noDate: 'no date', fold: 'Hide', unfold: 'Not on a day yet', bottom: '{n} not on a day yet', planSome: 'Plan some ›', close: 'Close', back: '‹ Back', listHead: '{day} · {kind}', eventLabel: 'Calendar event', selPlanned: '{n} planned', selDue: '{n} due', untilAt: 'until {t}', eventSpan: '{d1}, {t1} – {d2}, {t2}', noHours: 'Nothing at a set hour.', edit: 'Edit ▾', mDue: 'Due date…', mRem: 'Reminder…', mPin: 'Pin to Top', mUnpin: 'Unpin', mSnooze: 'Snooze to tomorrow', mDrop: 'Drop', addDue: 'Add a due date', addRem: 'Add a reminder', changeDue: 'Change the due date', remStaged: 'staged: {label}', dueRemoved: 'due date removed', stPin: 'Pin to Top · staged', stUnpin: 'Unpin · staged', stSnooze: 'Snoozed until {day} · staged', fDue: 'Due date', fSet: 'Set', fRemoveDue: 'Remove due date', fCancel: 'Cancel', fWhen: 'When', fRepeat: 'Repeat', fLabel: 'Label (optional)', fLabelName: 'Label', fAdd: 'Add' };
   // The Calendar tab's state: `zoom`, `pills` (on: named, off: counted; D7), `yearPills` (Year's own: on: shaded, off: left out), `fold` (Task 5's panel) and
   // `ws` (the week's first day, 0 Monday) are kept in this browser under `factotum.calendar`; `anchor` the day the span is built around (the tab opens at
   // today); `res` GET /api/calendar as last answered, `key` the span it answered, `seq` the newest ask (an older answer is dropped); `gen` moved by load()
@@ -9620,7 +9620,8 @@
   // An answer arrived: the tab drawn again while it is in front. With something typed elsewhere only the tab's own box is drawn again in place, so
   // no box anywhere loses its text and the answer is not held back by a draft. While a box INSIDE the tab has the focus (a Day card's picker date
   // box) the answer is held (`cal.owed`; it is already in `cal.res`) and drawn when that box loses the focus, after the press that moved it; a
-  // picker that closes draws it anyway (render).
+  // picker that closes draws it anyway (render). A Day card's open due or reminder form keeps what is typed in it across the redraw (calFormKeep,
+  // calFormPut) and is wired again.
   function calRedraw() {
     if (ui.tab !== 'calendar' || ui.page !== null) return;
     if (!typingNow()) { render(); return; }
@@ -9631,8 +9632,12 @@
       if (!cal.owed) { cal.owed = true; inTab.addEventListener('blur', () => { if (!cal.owed) return; cal.owed = false; afterPress('calendar', calRedraw); }, { once: true }); }
       return;
     }
+    const kept = calFormKeep(el);
     el.outerHTML = renderCalendar();
+    const drawnNow = document.querySelector('#panel .cal');
+    if (drawnNow) calFormPut(drawnNow, kept);
     wirePlan(document.getElementById('panel'));
+    wireDue(document.getElementById('panel')); wireReminders(document.getElementById('panel'));
     wireCalendar(document.getElementById('panel'));
   }
   // The answer's days with the page's own staged rows laid over at once (C15), never changing `res`: a staged plan (`<id>:plan`, op plan) moves
@@ -9987,7 +9992,7 @@
       + `<div class="calmeta">${dates.map(x => `<span>${esc(x)}</span>`).join('')}</div>`
       + (t.why_now ? `<p class="ctx">${esc(calFill(w.whyNow, { x: t.why_now }))}</p>` : '')
       + (links.length ? `<p class="ctx">${esc(links.join(' · '))}</p>` : '') + (rem ? `<p class="ctx">${esc(rem)}</p>` : '')
-      + (t.head ? `<p class="calhd">${esc(t.head)}</p>` : '') + `<div class="calbtns" data-cal-btns="${esc(t.id)}">${calButtonsHtml(calTaskNow(t, o.staged), w, o.pick === t.id)}</div></article>`;
+      + (t.head ? `<p class="calhd">${esc(t.head)}</p>` : '') + `<div class="calbtns" data-cal-btns="${esc(t.id)}">${calButtonsHtml(calTaskNow(t, o.staged), w, o.pick === t.id, { menu: o.menu === t.id, due: o.due === t.id, rem: o.rem === t.id, day: o.day })}</div></article>`;
   }
   // Day (D8, C14): the day's header as Week's, then the hour grid on the left (its strip holding the all-day events, the reminders outside the grid's
   // hours and the counts of the kinds whose pill is off) and on the right a card per task whose kind's pill is on, in the order due, planned,
@@ -10002,7 +10007,7 @@
       by.get(id).push(line);
     }
     const every = [...by.entries()], shown = o.dayMore === iso ? every : every.slice(0, 12), rest = every.length - shown.length;
-    const cards = shown.map(([id, ls]) => calCardHtml(ls, tasks[id] || { id: +id, name: 'Task-' + id }, w, { day: iso, today: o.today, staged: o.staged, pick: o.pick })).join('')
+    const cards = shown.map(([id, ls]) => calCardHtml(ls, tasks[id] || { id: +id, name: 'Task-' + id }, w, { day: iso, today: o.today, staged: o.staged, pick: o.pick, due: o.due, rem: o.rem, menu: o.menu })).join('')
       + (rest ? `<button type="button" class="calmore calcardsmore" data-cal-cards="${esc(iso)}">${esc(calFill(w.more, { n: rest }))}</button>` : '');
     return `<div class="calday"><div class="calwh${iso === o.today ? ' today' : ''}">${esc(calHeadWords(iso, d, w))}</div>`
       + `<div class="caldayh">${calWeekHtml(res, days, w, Object.assign({}, o, { dayView: true, wide: false }))}</div>`
@@ -10053,7 +10058,7 @@
     let body, bar = '';
     if (!res) body = failed ? err : `<div class="empty">${esc(w.loading)}</div>`;
     else {
-      const phone = PHONE(), opts = { phone, today: data.today, pills: cal.pills, ws: cal.ws, dayMore: cal.dayMore, zoom: cal.zoom, drag: !phone && !TOUCH(), staged, pick: calPickFor() };
+      const phone = PHONE(), opts = { phone, today: data.today, pills: cal.pills, ws: cal.ws, dayMore: cal.dayMore, zoom: cal.zoom, drag: !phone && !TOUCH(), staged, pick: calPickFor(), due: calPickFor('due'), rem: calPickFor('rem'), menu: cal.cardMenu };
       if (cal.zoom === 'year') body = err + calYearHtml(res, w, Object.assign({}, opts, { pills: cal.yearPills }));
       else {
         const days = calLay(res, staged, data.today);
@@ -10072,7 +10077,8 @@
   // while the same view (zoom, first day, length) is drawn again (an answer, an Apply, a pill), and opens at its first hour when the view changed: a
   // draw with no grid (Month, Year, reading) or another span forgets it, so a zoom or a span changed away and back opens at the first hour. Task 5:
   // a count lists its tasks in the pop-up; every chip and panel line takes hover, one click and the double-click (calChipWire); the panel's fold and
-  // Show more; the phone's day (data-cal-sel) and its bar (data-cal-sheet); a Day card's Done, Move plan… / Plan for… and Open; on a desktop the
+  // Show more; the phone's day (data-cal-sel) and its bar (data-cal-sheet); a Day card's Done, Edit and its menu (calMenuDo; its forms are wired by
+  // wire()'s wireDue and wireReminders, and by calRedraw), Move plan… / Plan for… and Open; on a desktop the
   // drag (calDropWire); then the pop-up (calPopSync). A look sends nothing but GET /api/calendar.
   function wireCalendar(panel) {
     const on = (sel, f) => panel.querySelectorAll(sel).forEach(b => b.onclick = () => f(b.dataset));
@@ -10090,7 +10096,9 @@
     on('[data-cal-showmore]', () => { cal.more = true; render(); });
     on('[data-cal-sheet]', () => calPopOpen({ kind: 'unplanned', id: '', day: '' }, true));
     on('[data-cal-done]', ds => act(+ds.calDone, 'done'));
-    on('[data-cal-plan]', ds => { ui.planOpen = +ds.calPlan; planOpenedAt = Date.now(); render(); });
+    on('[data-cal-plan]', ds => calFormOpen('plan', +ds.calPlan, false));
+    on('[data-cal-edit]', ds => { const id = +ds.calEdit; cal.cardMenu = cal.cardMenu === id ? null : id; render(); });
+    on('[data-cal-m]', ds => calMenuDo(+ds.id, ds.calM, false));
     on('[data-cal-open]', ds => calOpen(+ds.calOpen));
     panel.querySelectorAll('[data-cal-count]').forEach(b => b.onclick = () => {
       const [k, d] = String(b.dataset.calCount).split(':');
@@ -10140,11 +10148,28 @@
     return `[data-cal-id="${calQ(ds.calId)}"][data-cal-kind="${calQ(ds.calKind)}"]` + (ds.calDay ? `[data-cal-day="${calQ(ds.calDay)}"]` : '');
   }
   // A task as the page shows it now (pure): the answer's T with the page's own staged plan (`<id>:plan`, an ISO day or null) and a staged Done or Drop
-  // (the bare id: gone) laid over, never changing T.
+  // (the bare id: gone) laid over, never changing T. The Edit menu's rows too: a staged due date (`<id>:due`, a day or a day and a time, or null) as
+  // due_day, due_time and hard with 'due' (and 'hard' when sent) in staged_fields, as the answer marks the tray's own; a staged reminder (`<id>:r`)
+  // as rem_staged {at, label, repeat}; a staged Pin or Unpin (`<id>:top`) as top_staged; a staged snooze (a `set` of snoozed_until under the bare id)
+  // as snooze_staged. A value of another shape lays nothing.
   function calTaskNow(t, stagedMap) {
     const out = Object.assign({}, t), m = stagedMap || new Map(), e = m.get(t.id + ':plan'), d = m.get(t.id);
     if (e && e.op === 'plan' && e.fields && (e.fields.day === null || PLAN_DAY.test(String(e.fields.day)))) { out.planned = e.fields.day; out.plan_staged = true; }
     if (d && (d.op === 'done' || d.op === 'drop')) out.gone = true;
+    const due = m.get(t.id + ':due'), df = due && due.op === 'set' && due.fields && typeof due.fields === 'object' ? due.fields : null;
+    if (df && 'due' in df) {
+      const a = df.due == null ? null : /^(\d{4}-\d{2}-\d{2})(?:T(\d{2}:\d{2}))?$/.exec(String(df.due));
+      if (df.due == null || a) {
+        out.due_day = a ? a[1] : null; out.due_time = a && a[2] ? a[2] : null;
+        if (a && 'hard' in df) out.hard = !!df.hard;
+        out.staged_fields = [...new Set([...(t.staged_fields || []), 'due', ...(a && 'hard' in df ? ['hard'] : [])])];
+      }
+    }
+    const r = m.get(t.id + ':r'), rf = r && r.op === 'add_reminder' && r.fields && typeof r.fields === 'object' ? r.fields : null;
+    if (rf && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(String(rf.fire_at || ''))) out.rem_staged = { at: rf.fire_at, label: rf.label ? String(rf.label) : '', repeat: rf.repeat ? String(rf.repeat) : '' };
+    const top = m.get(t.id + ':top');
+    if (top && (top.op === 'pin_top' || top.op === 'unpin')) out.top_staged = top.op;
+    if (d && d.op === 'set' && d.fields && PLAN_DAY.test(String(d.fields.snoozed_until || ''))) out.snooze_staged = d.fields.snoozed_until;
     return out;
   }
   // A link in the pop-up's words (pure, plain text, drawn through esc by the caller): a step of, its steps done, waits on (waited on once the other is
@@ -10164,7 +10189,10 @@
   // task; a row with nothing is left out, except Planned, which says "Not on a day yet". Name, Project, Due, Created and Planned are never cut; Why
   // now, Linked and Reminder are cut to two lines (cut true) unless `more` holds their key; cut, Linked and Reminder show their first item and `tail`
   // ("and 1 other link"); opened, every link and every waiting reminder. A closed task: Project, Finished (with the time answer), Created. No "Where
-  // this stands". Every value through esc.
+  // this stands". Every value through esc. An open task's Due value and Reminder value are buttons (data-cal-due, data-cal-rem) that open the Edit
+  // menu's forms; with no due date the Due row says "Add a due date" ("due date removed" while a removal is staged), with no waiting or staged reminder
+  // the Reminder row "Add a reminder" (these two rows have no foot: a sixth entry, true); a staged reminder (rem_staged) is the Reminder row's first
+  // line, marked staged. A task with a staged Done or Drop (gone) keeps plain rows and gains no row.
   function calPopRows(t, w, more) {
     const m = more instanceof Set ? more : new Set(more || []), rows = [], sf = t.staged_fields || [];
     const origin = t.origin && Object.prototype.hasOwnProperty.call(w.origin, t.origin) ? w.origin[t.origin] : '';
@@ -10177,46 +10205,159 @@
       return rows;
     }
     if (proj) rows.push(['project', w.rows.project, proj, false, '']);
+    const live = !t.gone;
+    const btn = (attr, title, inner, add) => live ? `<button type="button" class="calvbtn${add ? ' add' : ''}" data-cal-${attr}="${esc(t.id)}" title="${esc(title)}">${inner}</button>` : inner;
     if (t.due_day) {
       const st = sf.includes('due') || sf.includes('hard') ? ' staged' : '';
-      rows.push(['due', w.rows.due, `<span class="${t.hard ? 'h' : 's'}${st}">${t.hard ? '⚑' : '⚐'} ${esc(dayWords(t.due_day) + (t.due_time ? ', ' + t.due_time : ''))}</span>, ${esc(t.hard ? w.hard : w.soft)}`, false, '']);
-    }
+      rows.push(['due', w.rows.due, btn('due', w.changeDue, `<span class="${t.hard ? 'h' : 's'}${st}">${t.hard ? '⚑' : '⚐'} ${esc(dayWords(t.due_day) + (t.due_time ? ', ' + t.due_time : ''))}</span>, ${esc(t.hard ? w.hard : w.soft)}`), false, '']);
+    } else if (live && sf.includes('due')) rows.push(['due', w.rows.due, btn('due', w.addDue, `<span class="staged">${esc(w.dueRemoved)}</span>`), false, '', true]);
+    else if (live) rows.push(['due', w.rows.due, btn('due', w.addDue, esc(w.addDue), true), false, '', true]);
     if (created) rows.push(['created', w.rows.created, created, false, '']);
     if (t.why_now) rows.push(['whyNow', w.rows.whyNow, esc(t.why_now), !m.has('whyNow'), '']);
     const p = t.planned && PLAN_DAY.test(String(t.planned)) ? String(t.planned) : '';
     const eff = t.effort ? ' · ' + esc(calFill(w.effort, { e: t.effort })) : '';
     rows.push(['planned', w.rows.planned, p ? `<span${t.plan_staged ? ' class="staged"' : ''}>${esc(dayWords(p))}</span>` + (p < data.today ? ' · ' + esc(w.earlierPlan) : '') + eff : esc(w.noPlan), false, '']);
-    const several = (key, items, one, many) => {
+    const line = (x, cls) => `<span class="ln${cls ? ' ' + cls : ''}">${esc(x)}</span>`;
+    const several = (key, items, one, many, wrap) => {
       if (!items.length) return;
-      const open = m.has(key), rest = items.length - 1;
-      rows.push([key, w.rows[key], (open ? items : items.slice(0, 1)).map(x => `<span class="ln">${esc(x)}</span>`).join(''), !open, open || !rest ? '' : rest === 1 ? one : calFill(many, { n: rest })]);
+      const open = m.has(key), rest = items.length - 1, inner = (open ? items : items.slice(0, 1)).join('');
+      rows.push([key, w.rows[key], wrap ? wrap(inner) : inner, !open, open || !rest ? '' : rest === 1 ? one : calFill(many, { n: rest })]);
     };
-    several('linked', (t.links || []).map(l => calPopLink(l, w)).filter(Boolean), w.otherLink, w.otherLinks);
+    several('linked', (t.links || []).map(l => calPopLink(l, w)).filter(Boolean).map(x => line(x)), w.otherLink, w.otherLinks);
+    const remSaid = (at, label) => calFill(w.reminderAt, { bell: w.bell, day: dayWords(at[1]), time: at[2] }) + (label ? ' · ' + label : '');
     const rems = (t.reminders || []).map(r => {
       const at = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})/.exec(String((r && r.at) || ''));
-      return at ? calFill(w.reminderAt, { bell: w.bell, day: dayWords(at[1]), time: at[2] }) + (r.label ? ' · ' + r.label : '') : '';
+      return at ? line(remSaid(at, r.label)) : '';
     }).filter(Boolean);
-    several('reminder', rems, w.otherRem, w.otherRems);
+    const rs = live && t.rem_staged ? /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})$/.exec(String(t.rem_staged.at || '')) : null;
+    if (rs) rems.unshift(line(calFill(w.remStaged, { label: remSaid(rs, t.rem_staged.label) }), 'staged'));
+    if (rems.length) several('reminder', rems, w.otherRem, w.otherRems, inner => btn('rem', w.addRem, inner));
+    else if (live) rows.push(['reminder', w.rows.reminder, btn('rem', w.addRem, esc(w.addRem), true), false, '', true]);
     return rows;
   }
-  // The pop-up's buttons (D12): an open task: Done (left out once a Done is staged), Move plan… or Plan for… when it has no plan, Open, and the day
-  // picker (stage 1's planPickHtml) under them when `pick`; a closed task: Open only. Never a way to clear a plan.
-  function calButtonsHtml(t, w, pick) {
-    const id = esc(t.id), open = `<button type="button" class="btn small" data-cal-open="${id}">${esc(w.openTask)}</button>`;
+  // The pop-up's buttons (D12; O1, O2): an open task: Done (left out once a Done or Drop is staged), Edit ▾ (left out then too; aria-expanded says
+  // whether its menu is open), Move plan… or Plan for… when it has no plan, Open; under them the Edit menu when `o.menu`, then the one form that is
+  // open: the day picker (stage 1's planPickHtml) when `pick`, the due form when `o.due`, the reminder form (on the day `o.day`) when `o.rem`; a
+  // closed task: Open only. Never a way to clear a plan. The pop-up and Day view's cards draw the same.
+  function calButtonsHtml(t, w, pick, opts) {
+    const o = opts || {}, id = esc(t.id), open = `<button type="button" class="btn small" data-cal-open="${id}">${esc(w.openTask)}</button>`;
     if (t.status !== 'open') return `<div class="calpbtns">${open}</div>`;
     const has = !!t.planned && PLAN_DAY.test(String(t.planned));
     const done = t.gone ? '' : `<button type="button" class="btn small primary" data-cal-done="${id}">${esc(w.done)}</button>`;
-    return `<div class="calpbtns">${done}<button type="button" class="btn small" data-cal-plan="${id}">${esc(has ? PLAN_WORD.move : PLAN_WORD.planFor)}</button>${open}</div>`
-      + (pick ? planPickHtml(t.id) : '');
+    const edit = t.gone ? '' : `<button type="button" class="btn small" data-cal-edit="${id}" aria-expanded="${o.menu ? 'true' : 'false'}">${esc(w.edit)}</button>`;
+    return `<div class="calpbtns">${done}${edit}<button type="button" class="btn small" data-cal-plan="${id}">${esc(has ? PLAN_WORD.move : PLAN_WORD.planFor)}</button>${open}</div>`
+      + (o.menu && !t.gone ? calMenuHtml(t, w) : '')
+      + (pick ? planPickHtml(t.id) : o.due ? calDueFormHtml(t) : o.rem ? calRemFormHtml(t, o.day) : '');
   }
-  // The task whose day picker a Day card draws: the open picker's, unless the pop-up in front shows that task (one picker on the screen).
-  function calPickFor() { return ui.planOpen != null && !(cal.pop && cal.pop.kind === 'task' && cal.pop.id === ui.planOpen) ? ui.planOpen : null; }
+  // The Edit menu (O2), under the buttons: Due date…, Reminder…, Pin to Top or Unpin (the task as the page holds it, view(byId(id))), Snooze to
+  // tomorrow, Drop last; each a button data-cal-m="due|rem|top|snooze|drop" data-id.
+  function calMenuHtml(t, w) {
+    const id = esc(t.id), v = view(byId(t.id) || { id: t.id }) || {};
+    const item = (m, s) => `<button type="button" class="calpmi" data-cal-m="${m}" data-id="${id}">${esc(s)}</button>`;
+    return `<div class="calpmenu">${item('due', w.mDue)}${item('rem', w.mRem)}${item('top', v.top_rank ? w.mUnpin : w.mPin)}${item('snooze', w.mSnooze)}${item('drop', w.mDrop)}</div>`;
+  }
+  // The due form in place (L2): the row's own controls, so wireDue wires them: a date box holding the due day as staged (calTaskNow lays the page's
+  // own over), Soft / Hard (a press in this form, ui.dueHard, else the task's own shown pressed: an undated task Soft; only a press is sent), Set,
+  // Remove due date (only with a due date), Cancel. The box carries data-due-box so what is typed in it is kept across a redraw (calFormKeep).
+  function calDueFormHtml(t) {
+    const w = CAL_WORD, id = esc(t.id), day = t.due_day && PLAN_DAY.test(String(t.due_day)) ? String(t.due_day) : '';
+    const on = ui.dueHard === 0 || ui.dueHard === 1 ? ui.dueHard : day && t.hard ? 1 : 0;
+    return `<span class="remform calform" data-due-form="${id}"><input type="date" data-due-box="${id}" value="${esc(day)}" aria-label="${esc(w.fDue)}">${softHardHtml(`data-due-hard="${id}"`, on)}`
+      + `<button type="button" class="btn small" data-due-set="${id}">${esc(w.fSet)}</button>${day ? `<button type="button" class="btn small" data-due-none="${id}">${esc(w.fRemoveDue)}</button>` : ''}`
+      + `<button type="button" class="btn small" data-due-cancel="${id}">${esc(w.fCancel)}</button></span>`;
+  }
+  // The reminder form in place (L3): reminderForm's open form (data-rem-form, data-f fire_at, repeat, label, Add, Cancel), so wireReminders and
+  // stageReminder take it as the row's; its time starts at 09:00 on `day` when that day is after today, else tomorrow 09:00 (defaultFireAt), and a
+  // reminder staged already (rem_staged) is shown in it to be changed (Add stages it again under the same key).
+  function calRemFormHtml(t, day) {
+    const w = CAL_WORD, id = esc(t.id), st = t.rem_staged || null, d = PLAN_DAY.test(String(day || '')) && String(day) > data.today ? String(day) : '';
+    const at = st ? st.at : d ? d + 'T09:00' : defaultFireAt(), rep = st ? st.repeat : '', label = st ? st.label : '';
+    return `<div class="remform calform" data-rem-form="${id}"><input type="datetime-local" data-f="fire_at" value="${esc(at)}" aria-label="${esc(w.fWhen)}">`
+      + `<select data-f="repeat" aria-label="${esc(w.fRepeat)}">${REPEATS.map(([v, l]) => `<option value="${v}"${v === rep ? ' selected' : ''}>${l}</option>`).join('')}</select>`
+      + `<input type="text" data-f="label" value="${esc(label)}" placeholder="${esc(w.fLabel)}" aria-label="${esc(w.fLabelName)}">`
+      + `<button type="button" class="btn small" data-rem-add="${id}">${esc(w.fAdd)}</button><button type="button" class="btn small" data-rem-cancel="${id}">${esc(w.fCancel)}</button></div>`;
+  }
+  // Opens one of the pop-up's or a Day card's forms (L1): 'plan' (the day picker), 'due' or 'rem' for task `id`; every other form closes, a menu
+  // closes, and in the pop-up (`inPop`) the pop-up is pinned. A due or reminder form opened on the tab is remembered (cal.formIn) so it is not left
+  // open, holding the page's redraws, once the tab is left (calPopSync). Drawn in the pop-up alone when no other form was open, else everywhere.
+  function calFormOpen(kind, id, inPop) {
+    const was = [ui.planOpen, ui.dueOpen, ui.remOpen].some(x => x !== null && x !== undefined);
+    ui.planOpen = kind === 'plan' ? id : null; ui.dueOpen = kind === 'due' ? id : null; ui.remOpen = kind === 'rem' ? id : null;
+    if (kind === 'plan') planOpenedAt = Date.now();
+    if (kind === 'due') ui.dueHard = null;
+    cal.formIn = kind === 'due' || kind === 'rem' ? { kind, id } : null;
+    cal.cardMenu = null;
+    const p = inPop ? cal.pop : null;
+    if (p) { p.pinned = true; p.menu = false; if (kind === 'plan') p.picking = JSON.stringify(staged.get(id + ':plan') || null); }
+    if (p && !was) calPopSync(); else render();
+  }
+  // Closes the forms open for task `id` (the picker, the due form, the reminder form), drawing nothing.
+  function calFormShut(id) {
+    if (ui.planOpen === id) ui.planOpen = null;
+    if (ui.dueOpen === id) { ui.dueOpen = null; ui.dueHard = null; }
+    if (ui.remOpen === id) ui.remOpen = null;
+  }
+  // An item of the Edit menu (O2, L4): Due date… and Reminder… open their form; Pin to Top / Unpin and Snooze to tomorrow stage through act and
+  // leave the pop-up open, pinned, showing what was staged; Drop lets the pop-up go as Done does (back to the list it came from). On a Day card
+  // (`inPop` false) the card's menu closes and act draws.
+  function calMenuDo(id, m, inPop) {
+    const p = inPop ? cal.pop : null;
+    if (p) { p.menu = false; p.pinned = true; } else cal.cardMenu = null;
+    if (m === 'due' || m === 'rem') { calFormOpen(m, id, inPop); return; }
+    if (!['top', 'snooze', 'drop'].includes(m)) { if (p) calPopSync(); else render(); return; }
+    if (m === 'drop' && p) { const back = p.back; calPopDrop(); cal.pop = back || null; act(id, 'drop'); calPopSync(); return; }
+    act(id, m);
+    if (p) calPopSync();
+  }
+  // What is typed in an open due or reminder form under `root` (the pop-up's host, or the tab before calRedraw draws it again): the date box, when,
+  // repeat and label, and which of them had the focus (with its caret), for calFormPut to put back into the markup drawn after.
+  function calFormKeep(root) {
+    const vals = {}, a = document.activeElement, F = ['fire_at', 'repeat', 'label'];
+    let focus = null;
+    const keep = (el, k) => {
+      if (typeof el.value === 'string') vals[k] = el.value;
+      if (a && a === el) { let s = null, e = null; try { s = el.selectionStart; e = el.selectionEnd; } catch (_) {} focus = { k, s, e }; }
+    };
+    if (ui.dueOpen !== null && ui.dueOpen !== undefined) root.querySelectorAll('[data-due-box]').forEach(el => { if (el.dataset.dueBox === String(ui.dueOpen)) keep(el, 'due'); });
+    if (ui.remOpen !== null && ui.remOpen !== undefined) root.querySelectorAll('[data-f]').forEach(el => {
+      const f = typeof el.closest === 'function' ? el.closest('[data-rem-form]') : null;
+      if (F.includes(el.dataset.f) && (!f || f.dataset.remForm === String(ui.remOpen))) keep(el, 'rem:' + el.dataset.f);
+    });
+    return { due: ui.dueOpen, rem: ui.remOpen, vals, focus };
+  }
+  // Puts what calFormKeep kept back into the same form drawn again under `root` (the same task's form still open), and the focus and caret.
+  function calFormPut(root, kept) {
+    if (!kept) return;
+    const F = ['fire_at', 'repeat', 'label'];
+    const put = (el, k) => {
+      if (Object.prototype.hasOwnProperty.call(kept.vals, k)) el.value = kept.vals[k];
+      if (kept.focus && kept.focus.k === k && typeof el.focus === 'function') { el.focus(); try { if (kept.focus.s != null) el.setSelectionRange(kept.focus.s, kept.focus.e); } catch (_) {} }
+    };
+    if (kept.due !== null && kept.due !== undefined && kept.due === ui.dueOpen) root.querySelectorAll('[data-due-box]').forEach(el => { if (el.dataset.dueBox === String(ui.dueOpen)) put(el, 'due'); });
+    if (kept.rem !== null && kept.rem !== undefined && kept.rem === ui.remOpen) root.querySelectorAll('[data-f]').forEach(el => {
+      const f = typeof el.closest === 'function' ? el.closest('[data-rem-form]') : null;
+      if (F.includes(el.dataset.f) && (!f || f.dataset.remForm === String(ui.remOpen))) put(el, 'rem:' + el.dataset.f);
+    });
+  }
+  // The task whose form a Day card draws (`kind` 'plan', the default, the day picker; 'due'; 'rem'): the open one's, unless the pop-up in front shows
+  // that task (one form on the screen).
+  function calPickFor(kind) {
+    const v = kind === 'due' ? ui.dueOpen : kind === 'rem' ? ui.remOpen : ui.planOpen;
+    return v != null && !(cal.pop && cal.pop.kind === 'task' && cal.pop.id === v) ? v : null;
+  }
+  // What the Edit menu staged that no row shows (L4), under the rows of an open task: a staged Pin to Top or Unpin and a staged snooze, each marked
+  // staged, in the page's own words; '' when there is none.
+  function calPopStagedHtml(t, w) {
+    if (t.status !== 'open') return '';
+    const said = [t.top_staged === 'pin_top' ? w.stPin : t.top_staged === 'unpin' ? w.stUnpin : '', t.snooze_staged ? calFill(w.stSnooze, { day: dayWords(t.snooze_staged) }) : ''].filter(Boolean);
+    return said.length ? `<p class="calpst">${said.map(x => `<span class="staged">${esc(x)}</span>`).join(' ')}</p>` : '';
+  }
   // An event of the answer by its day and id (its own day first, then any day), or null.
   function calEventOf(res, day, id) {
     const days = (res && res.days) || {}, find = d => ((days[d] || {}).events || []).find(e => String(e.id) === String(id));
     return find(day) || Object.keys(days).map(find).find(Boolean) || null;
   }
-  // What the pop-up holds (pure but for ui.planOpen; opts.staged the page's staged rows, opts.sheet a phone's or a touch screen's sheet): a task:
+  // What the pop-up holds (pure but for the open forms, ui.planOpen, ui.dueOpen and ui.remOpen, and the Edit menu's Pin word, read through view; opts.staged the page's staged rows, opts.sheet a phone's or a touch screen's sheet): a task:
   // "Task-N · <status>", the whole name, calPopRows (a cut row clamped with More, an opened one with Less) and calButtonsHtml; an event: its title, its
   // day and time (an event past midnight its true start and end, "Sun Nov 29, 18:00 – Tue Dec 1, 09:00", whichever day's line opened it), and "Open in Google Calendar" only for a link starting with https:// (a new tab, rel noopener), no buttons; a list (a count): the
   // day and the count's words, then each of that day's items of that kind as a line that opens its own pop-up in the same frame; `unplanned` (the
@@ -10229,13 +10370,13 @@
       const raw = tasks[String(p.id)];
       if (!raw) return '';
       const t = calTaskNow(raw, st), sf = t.staged_fields || [];
-      const rows = calPopRows(t, w, p.more).map(([k, label, html, cut, tail]) => {
-        const can = k === 'whyNow' || k === 'linked' || k === 'reminder';
+      const rows = calPopRows(t, w, p.more).map(([k, label, html, cut, tail, bare]) => {
+        const can = !bare && (k === 'whyNow' || k === 'linked' || k === 'reminder');
         const foot = can ? `<div class="rowfoot"><button type="button" class="rowmore" data-cal-rowmore="${k}" data-cal-rowall="${tail ? 1 : 0}">${esc(cut ? w.open : w.less)}</button>${tail ? ` · <span>${esc(tail)}</span>` : ''}</div>` : '';
         return `<span class="calpl">${esc(label)}</span><div class="calpv" data-cal-row="${k}"><div class="${cut ? 'cut' : 'full'}">${html}</div>${foot}</div>`;
       }).join('');
       return top + `<div class="num">${esc('Task-' + t.id)} · ${esc(t.status || '')}</div><div class="nm${sf.includes('name') ? ' staged' : ''}${t.gone ? ' gone' : ''}">${esc(t.name || 'Task-' + t.id)}</div>`
-        + `<div class="calprows">${rows}</div>${calButtonsHtml(t, w, ui.planOpen === t.id)}`;
+        + `<div class="calprows">${rows}</div>${calPopStagedHtml(t, w)}${calButtonsHtml(t, w, ui.planOpen === t.id, { menu: !!p.menu, due: ui.dueOpen === t.id, rem: ui.remOpen === t.id, day: p.day })}`;
     }
     if (p.kind === 'event') {
       const ev = calEventOf(res, p.day, p.id);
@@ -10261,13 +10402,18 @@
     return '';
   }
   // The pop-up's host (#cal-pop, div.calpop, role dialog), made once at the end of the body, outside #panel, so a redraw of the tab never rebuilds it
-  // under the pointer: its markup is set only when calPopHtml's answer changed (a date typed in the picker survives an answer), then its controls are
-  // wired. A picker that closed after its plan was staged brings back the list the task was opened from. Placed beside its chip (found again by its
+  // under the pointer: its markup is set only when calPopHtml's answer changed (a date typed in the picker survives an answer; what is typed in a due or
+  // reminder form is kept and put back when it is set again, calFormKeep / calFormPut), then its controls are wired. Off the tab a due or reminder
+  // form a Day card opened closes (cal.formIn), so it never holds the page's redraws out of sight. A picker that closed after its plan was staged brings back the list the task was opened from. Placed beside its chip (found again by its
   // selector after a redraw, else where it last stood), kept inside the window, flipped above or to the left near an edge; on a touch screen or a
   // phone a sheet at the bottom (class calsheet), above the tray when the tray is up. Hidden with no pop-up, off the tab or under a page. Called
   // from wireCalendar on every draw, and by the pop-up's own controls.
   function calPopSync() {
-    if (cal.pop && !(ui.tab === 'calendar' && ui.page === null && ui.card == null)) calPopDrop();
+    const here = ui.tab === 'calendar' && ui.page === null && ui.card == null;
+    if (cal.pop && !here) calPopDrop();
+    const fi = cal.formIn, fk = fi ? (fi.kind === 'due' ? 'dueOpen' : 'remOpen') : '';
+    if (fi && ui[fk] !== fi.id) cal.formIn = null;
+    else if (fi && !here) { calFormShut(fi.id); cal.formIn = null; }      // a Day card's form left open: the tab was left, so it closes
     let host = document.getElementById('cal-pop');
     if (!host) {
       if (!cal.pop || typeof document.createElement !== 'function' || !document.body) return;
@@ -10288,7 +10434,7 @@
     const sheet = TOUCH() || PHONE(), html = cal.pop && cal.res ? calPopHtml(cal.pop, cal.res, CAL_WORD, { sheet, staged }) : '';
     if (!html) { if (cal.pop) calPopDrop(); host.hidden = true; cal.popHtml = ''; return; }
     const fresh = html !== cal.popHtml;
-    if (fresh) { host.innerHTML = html; cal.popHtml = html; calPopWire(host); }
+    if (fresh) { const kept = calFormKeep(host); host.innerHTML = html; cal.popHtml = html; calFormPut(host, kept); calPopWire(host); }
     host.classList.toggle('calsheet', sheet);
     host.setAttribute('aria-label', calPopLabel(cal.pop, cal.res, CAL_WORD));
     host.hidden = false;
@@ -10304,10 +10450,11 @@
     if (p.kind === 'list') return calFill(w.listHead, { day: dayWords(p.day), kind: w.pills[p.listKind] || '' });
     return calFill(w.side, { n: res && res.unplanned ? calUnplanned(res, staged).n : 0 });
   }
-  // A cut row whose text fits in its two lines and that hides no other item needs no More: its foot is hidden (measured, so after the draw).
+  // A cut row whose text fits in its two lines and that hides no other item needs no More: its foot is hidden (measured, so after the draw; a
+  // clickable row's button holds the clamp, so it is the one measured).
   function calPopFits(host) {
     host.querySelectorAll('[data-cal-rowall="0"]').forEach(b => {
-      const v = typeof b.closest === 'function' ? b.closest('.calpv') : null, c = v && v.querySelector('.cut'), f = b.closest && b.closest('.rowfoot');
+      const v = typeof b.closest === 'function' ? b.closest('.calpv') : null, c0 = v && v.querySelector('.cut'), c = c0 && (c0.querySelector('.calvbtn') || c0), f = b.closest && b.closest('.rowfoot');
       if (c && f && c.scrollHeight <= c.clientHeight + 1) f.hidden = true;
     });
   }
@@ -10332,7 +10479,8 @@
   }
   // The pop-up's controls, wired each time its markup is set: More / Less (opens the row in place and pins), Done (act; the pop-up goes, or back to the
   // list it came from), Move plan… / Plan for… (opens stage 1's picker in place; its day buttons and date box stage through stagePlan by wirePlan),
-  // Open (calOpen), Close, Back, Show more, and a list's line (its own pop-up in the same frame).
+  // Open (calOpen), Close, Back, Show more, and a list's line (its own pop-up in the same frame); Edit ▾ (its menu, pinning) and the menu's items
+  // (calMenuDo), the Due and Reminder rows (their forms, calFormOpen), and the forms' own controls (wireDue, wireReminders, as on a row).
   function calPopWire(host) {
     const all = (sel, f) => host.querySelectorAll(sel).forEach(b => b.onclick = () => f(b.dataset));
     all('[data-cal-rowmore]', ds => {
@@ -10342,12 +10490,11 @@
       p.pinned = true; calPopSync();
     });
     all('[data-cal-done]', ds => { const id = +ds.calDone, back = cal.pop && cal.pop.back; calPopDrop(); cal.pop = back || null; act(id, 'done'); calPopSync(); });
-    all('[data-cal-plan]', ds => {
-      const id = +ds.calPlan;
-      ui.planOpen = id; planOpenedAt = Date.now();
-      if (cal.pop) { cal.pop.pinned = true; cal.pop.picking = JSON.stringify(staged.get(id + ':plan') || null); }
-      calPopSync();
-    });
+    all('[data-cal-plan]', ds => calFormOpen('plan', +ds.calPlan, true));
+    all('[data-cal-edit]', () => { const p = cal.pop; if (!p) return; p.menu = !p.menu; p.pinned = true; calPopSync(); });
+    all('[data-cal-m]', ds => calMenuDo(+ds.id, ds.calM, true));
+    all('[data-cal-due]', ds => calFormOpen('due', +ds.calDue, true));
+    all('[data-cal-rem]', ds => calFormOpen('rem', +ds.calRem, true));
     all('[data-cal-open]', ds => calOpen(+ds.calOpen));
     all('[data-cal-close]', () => calPopClose());
     all('[data-cal-back]', () => { const b = cal.pop && cal.pop.back; calPopDrop(); cal.pop = b || null; calPopSync(); });
@@ -10356,21 +10503,21 @@
       const k = b.dataset.calKind, p = cal.pop, ev = k === 'event';
       calPopOpen({ kind: ev ? 'event' : 'task', id: ev ? String(b.dataset.calId) : +b.dataset.calId, day: b.dataset.calDay || (p && p.day) || '', back: p, rect: p && p.rect, sel: p && p.sel }, true);
     });
-    wirePlan(host);
+    wirePlan(host); wireDue(host); wireReminders(host);
   }
   // Shows the pop-up `p` and sends nothing: pinned when asked, or kept pinned when it was already pinned for the same thing (its opened rows kept too).
   function calPopOpen(p, pinned) {
     clearTimeout(cal.hoverT); clearTimeout(cal.leaveT); cal.hoverT = 0; cal.leaveT = 0;
     const was = cal.pop, same = !!was && was.kind === p.kind && String(was.id) === String(p.id) && (was.day || '') === (p.day || '') && (was.listKind || '') === (p.listKind || '');
-    if (was && was.kind === 'task' && ui.planOpen === was.id && !(p.kind === 'task' && p.id === was.id)) ui.planOpen = null;
+    if (was && was.kind === 'task' && !(p.kind === 'task' && p.id === was.id)) calFormShut(was.id);
     cal.pop = Object.assign({ more: same && was.more instanceof Set ? was.more : new Set() }, p, { pinned: !!pinned || (same && !!was.pinned) });
     if (same && !p.back && was.back) cal.pop.back = was.back;
     calPopSync();
   }
-  // Lets the pop-up go without drawing (its picker with it); the caller draws.
+  // Lets the pop-up go without drawing (its picker and its due and reminder forms with it, so no form left set holds the page's redraws); the caller draws.
   function calPopDrop() {
     clearTimeout(cal.hoverT); clearTimeout(cal.leaveT); cal.hoverT = 0; cal.leaveT = 0;
-    if (cal.pop && cal.pop.kind === 'task' && ui.planOpen === cal.pop.id) ui.planOpen = null;
+    if (cal.pop && cal.pop.kind === 'task') calFormShut(cal.pop.id);
     cal.pop = null;
   }
   // Closes the pop-up.

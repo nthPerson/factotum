@@ -37,6 +37,7 @@ def _const(name):
 TRY = re.search(r"\n  try \{ Object\.assign\(cal, calClean\(.*", JS).group(0)
 CONSTS = ("CAL_WORD", "cal", "CAL_HOUR_PX", "dayWords", "TABS")
 # moved on purpose (calendar edit and Talk, 2026-11-28): calCut and calOverflowHtml are new helpers of calLines and the cell and strip
+# moved on purpose (calendar edit and Talk, 2026-11-28): calMenuHtml to calPopStagedHtml are new helpers of calButtonsHtml and calPopHtml (the Edit menu, its forms, the staged line)
 FUNCS = ("calClean", "calSave", "calDate", "calIso", "calAdd", "calFill", "calLongDay", "calSpan", "calMove", "calSpanWords", "calQuery",
          "calNeeds", "calLoad", "calRedraw", "calLay", "calCut", "calLines", "calOverflowHtml", "calCountsHtml", "calCountWords", "calLineHtml", "calBarHtml", "calCellHtml",
          "calMonthHtml", "calMin", "calTimed", "calInGrid", "calGridItems", "calHours", "calBlock", "calLanes", "calPoints", "calSecond", "calHeadWords", "calStripHtml", "calPointHtml",
@@ -44,7 +45,12 @@ FUNCS = ("calClean", "calSave", "calDate", "calIso", "calAdd", "calFill", "calLo
          "calKey", "calQ", "calRect", "calSelOf", "calTaskNow", "calPopLink", "calPopRows", "calButtonsHtml", "calPickFor", "calEventOf", "calPopHtml",
          "calPopSync", "calPopFits", "calPopPlace", "calPopWire", "calPopOpen", "calPopDrop", "calPopClose", "calHover", "calLeave", "calTap", "calOpen",
          "calChipWire", "calDropWire", "calDraggable", "calDrop", "calUnplanned", "calSideLines", "calSideHtml", "calMarks", "calPhoneHtml", "calSelHtml",
-         "calBottomHtml", "calDocClick", "calPopLabel", "calDragDone", "parseAddress", "load")
+         "calBottomHtml", "calDocClick", "calPopLabel", "calDragDone",
+         "calMenuHtml", "calDueFormHtml", "calRemFormHtml", "calFormOpen", "calFormShut", "calMenuDo", "calFormKeep", "calFormPut", "calPopStagedHtml",
+         "parseAddress", "load")
+# moved on purpose (calendar edit and Talk, 2026-11-28): the pop-up's due and reminder forms are the row's own, wired by wireDue and wireReminders
+ROW_CONSTS = ("REPEATS",)
+ROW_FUNCS = ("wireDue", "stageDue", "softHardHtml", "softHardShow", "wireReminders", "stageReminder", "defaultFireAt", "editKey", "fmtWhen")
 # Stage 1's plan on the page, which Task 5 consumes as built (cut whole: PLAN_WORD spans two lines).
 STAGE1 = ("PLAN_WORD", "PLAN_AHEAD", "PLAN_DAY", "PLAN_TAP_MS", "isoPlus")
 STAGE1_FUNCS = ("planRefusal", "stagePlan", "planPickHtml", "wirePlan", "unstage")
@@ -130,8 +136,8 @@ const cardsReload = () => {}, watchSummary = () => {}, refreshEnded = () => {}, 
 def _run(body, data=None, env=None):
     if NODE is None:
         pytest.skip("node is not installed")
-    code = ("\n".join(_const(c) for c in CONSTS) + "\n" + "\n".join(cut(JS, c) for c in STAGE1) + TRY + "\n"
-            + "\n".join(_fn(f) for f in FUNCS + STAGE1_FUNCS))
+    code = ("\n".join(_const(c) for c in CONSTS + ROW_CONSTS) + "\n" + "\n".join(cut(JS, c) for c in STAGE1) + TRY + "\n"
+            + "\n".join(_fn(f) for f in FUNCS + STAGE1_FUNCS + ROW_FUNCS))
     script = (f"const DATA = {json.dumps(data or {})};\n" + HARNESS + code + "\n(async () => {\nconst out = {};\n" + body
               + "\nrequire('fs').writeSync(1, JSON.stringify(out) + '\\n');\n})().then(() => process.exit(0), e => { console.error(e && e.stack || e); process.exit(1); });\n")
     got = subprocess.run([NODE, "-"], input=script, capture_output=True, text=True, timeout=30,
@@ -1133,7 +1139,8 @@ out.popOpened = calPopHtml({ kind: 'task', id: 212, more: new Set(['linked']) },
     assert re.findall(r'<span class="ln">([^<]*)</span>', opened["linked"]["h"]) == ["Step 2 of 4 of “Give the talk”", "Waits on “Made-up figures”"]
     assert [_text(x) for x in re.findall(r'<span class="ln">(.*?)</span>', opened["reminder"]["h"])] == [
         "🔔 Tue Dec 1, 09:00 · Start the slides", "🔔 Thu Dec 3, 16:00 · Send the draft"]
-    assert [x["k"] for x in r["bare"]] == ["created", "planned"] and _text(r["bare"][1]["h"]) == "Not on a day yet" and not r["bare"][1]["cut"]
+    # moved on purpose (calendar edit and Talk, 2026-11-28): an open undated task with no reminder gains "Add a due date" and "Add a reminder" rows (O3)
+    assert [x["k"] for x in r["bare"]] == ["due", "created", "planned", "reminder"] and _text(r["bare"][2]["h"]) == "Not on a day yet" and not r["bare"][2]["cut"]
     pop = r["pop"]
     assert '<div class="num">Task-212 · open</div><div class="nm">Made-up slides for the reading group talk on drift correction</div>' in pop
     assert re.findall(r'data-cal-row="(\w+)"', pop) == ["project", "due", "created", "whyNow", "planned", "linked", "reminder"]
