@@ -574,6 +574,7 @@ VIEW_ASKS = {
     "how many open tasks": ("all_open", "list"), "how many open tasks do i have": ("all_open", "list"),
     "whats due <window>": ("due", "list"), "whats on <window>": ("due", "list"), "whats on for <window>": ("due", "list"),
     "due in <window>": ("due", "list"),
+    "whats planned": ("planned", "list"), "whats planned <window>": ("planned", "list"), "whats planned for <window>": ("planned", "list"),
     "ive got <minutes>": ("fits", "pick"), "i have <minutes>": ("fits", "pick"),
     "<project> tasks": ("project", "list"), "for <project>": ("project", "pick"),
     "go through the <project> ones": ("project", "list"),
@@ -817,7 +818,8 @@ def _followup_ask(t: str, st) -> Ask | None:
 
 
 # In Review mode a bare "for <project>" is not a view (Ruling 15): at a Review item it most plausibly says where the item goes.
-_NOT_IN_REVIEW = frozenset({"for <project>"})
+# Nor is "what's planned" (the plan by voice, stage 3): at a Review item it goes on as before, to Claude, the item in front.
+_NOT_IN_REVIEW = frozenset({"for <project>", "whats planned", "whats planned <window>", "whats planned for <window>"})
 
 
 def _view_ask(t: str, st, today: date, now: datetime, *, review: bool = False) -> Ask | None:

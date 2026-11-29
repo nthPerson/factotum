@@ -2169,7 +2169,7 @@ ASSIST_ONLY = ("assistant_view", "assistant_focus", "add_task", "lookup_request"
 FOCUS_TOOLS = ("focus_more", "assistant_status", "walk_move", "focus_decide", "focus_undo", "focus_edit")
 
 _VIEW_DESC = ("Make a list for the owner from one of Factotum's views and say nothing more this turn: `view` is its name (most_important, ready, "
-              "overdue, due, project, fits, waiting, owed, top, slipped, later, freed, added, all_open, search, or quick, the quickest of the "
+              "overdue, due, project, fits, waiting, owed, top, slipped, later, freed, added, planned (what he planned to work on in a window, today when none is said), all_open, search, or quick, the quickest of the "
               "list he heard by size; Review's own queue is not one: the "
               "owner says back to review); `words` only as the owner said them: project, window (today, this week, next week, by Friday), person, "
               "q (search words), each at most 80 characters, or minutes, a whole number from 1 to 480. Never a task, an id or a number of one: "

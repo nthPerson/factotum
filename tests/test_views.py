@@ -112,7 +112,7 @@ def test_resolve_minutes_windows_and_names(conn, cfg, owners_day):
     assert views.resolve(conn, cfg, "search", {"q": " the  recorder "}).params == {"q": "the recorder"}
     # a view reads only what it needs or takes
     assert views.resolve(conn, cfg, "overdue", {"window": "whenever", "minutes": "lots"}) == views.Resolved("overdue", {}, {}, None, None)
-    assert set(views.NAMES) == set(views.VIEWS) and len(views.NAMES) == 17
+    assert set(views.NAMES) == set(views.VIEWS) and len(views.NAMES) == 18          # the plan by voice added `planned`
     assert set(views.PROBLEMS) == {"unknown_view", "no_window", "no_project", "which_project", "no_person", "which_person", "no_minutes", "no_words",
                                    "past_only", "no_list"}
 

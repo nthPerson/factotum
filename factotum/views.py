@@ -473,7 +473,7 @@ def screen_lists(conn: sqlite3.Connection, cfg: dict, *, today: date | None = No
 
 VIEW_CAP = 500
 NAMES = ("most_important", "ready", "overdue", "due", "project", "fits", "waiting", "owed", "top", "slipped", "later",
-         "freed", "added", "all_open", "search", "review", "quick")
+         "freed", "added", "planned", "all_open", "search", "review", "quick")
 PROBLEMS = ("unknown_view", "no_window", "no_project", "which_project", "no_person", "which_person", "no_minutes", "no_words",
             "past_only", "no_list")          # past_only: a window that only looks forward, asked of a view that looks back;
                                              # no_list: `quick` asked with no list to pick from (no `within_ids`)
@@ -497,6 +497,7 @@ VIEWS: dict[str, dict] = {
     "later": {"shape": "list", "needs": (), "takes": ()},
     "freed": {"shape": "list", "needs": (), "takes": ("window",)},
     "added": {"shape": "list", "needs": (), "takes": ("window",)},
+    "planned": {"shape": "list", "needs": (), "takes": ("window",)},     # the plan by voice: what is planned in a window
     "all_open": {"shape": "list", "needs": (), "takes": ("project",)},
     "search": {"shape": "list", "needs": ("q",), "takes": ()},
     "review": {"shape": "review", "needs": (), "takes": ()},
@@ -699,7 +700,7 @@ def resolve(conn: sqlite3.Connection, cfg: dict, name: str, words: dict, *, toda
     missing is its problem; an optional one given but not understood is its problem too (never dropped silently). A
     project or a person is taken on an exact match (normalised: lower case, `-` `/` `.` as spaces) of a configured name,
     a `heard_as` alias or a person's name, else as the one candidate whose words every heard word is close to (said
-    `loose`); two or more are `which_…` with the first two. `added` with no window is today's. Reads only."""
+    `loose`); two or more are `which_…` with the first two. `added` and `planned` with no window are today's. Reads only."""
     from . import dates, definitions as Df
     if name not in VIEWS:
         return Resolved(name, {}, {}, None, "unknown_view")
@@ -715,7 +716,7 @@ def resolve(conn: sqlite3.Connection, cfg: dict, name: str, words: dict, *, toda
     for k in spec["needs"] + spec["takes"]:
         need = k in spec["needs"]
         if not given(k):
-            if k == "window" and name == "added":
+            if k == "window" and name in ("added", "planned"):
                 w = dates.resolve_window("today", today or Df.today(cfg))
                 params["window"] = _window_params(w)
                 said["window"] = w.key
@@ -893,6 +894,18 @@ def _select(name: str, rows: list[dict], params: dict, today: date, cfg: dict) -
         start, end, _ = _window(params) or (today, today, True)
         cands = [t for t in rows if (d := Df.due_day(t.get("created_at"), cfg)) is not None and start <= d <= end]
         return [("main", sorted(cands, key=O["added"]))], left
+    if name == "planned":                      # the rows' plans as applied (a staged one counts); a passed plan is in no forward window
+        start, end, _ = _window(params) or (today, today, True)
+        cands = []
+        for t in rows:
+            day = t.get(plans.FIELD)
+            try:
+                d = date.fromisoformat(day) if isinstance(day, str) and _PLAN_DAY.fullmatch(day) else None
+            except ValueError:
+                d = None
+            if d is not None and start <= d <= end:
+                cands.append(t)
+        return [("main", not_later(sorted(cands, key=lambda t: (t[plans.FIELD], O["important"](t)))))], left
     if name == "quick":                        # the rows given (a list Python holds) by size, smallest first, then importance;
         em = Df.effort_minutes(cfg)            # a size with no minutes after every timed one, the config's order between equals
         listed = list(em)
@@ -1166,7 +1179,7 @@ def _rows_now(conn: sqlite3.Connection, cfg: dict, ids) -> dict[int, dict]:
     want = sorted({i for i in ids if type(i) is int})
     if not want:
         return {}
-    base = [dict(r, reminders=[]) for r in conn.execute(f"SELECT * FROM tasks WHERE id IN ({','.join('?' * len(want))})", want)]
+    base = plans.attach(conn, [dict(r, reminders=[]) for r in conn.execute(f"SELECT * FROM tasks WHERE id IN ({','.join('?' * len(want))})", want)])
     return {t["id"]: t for t in as_applied(conn, relations.annotate(conn, base, cfg), speech=True)}
 
 

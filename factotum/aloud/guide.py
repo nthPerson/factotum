@@ -85,6 +85,8 @@ WORDS: dict[str, str] = {
     "d_owed": "Lists who is waiting on you.",
     "d_all_open": "Counts your open tasks.",
     "d_due": "Lists what is due in that span of days.",
+    "d_planned": "Lists what you planned for that span of days.",
+    "d_planned_today": "Lists what you planned for today.",
     "d_fits": "Picks a task that fits that much time.",
     "d_project_list": "Lists the tasks of that project.",
     "d_project_pick": "Picks the most important task of that project.",
@@ -305,6 +307,7 @@ def build_entries() -> tuple[Entry, ...]:
              ("whats overdue", "d_overdue_list"), ("anything overdue", "d_overdue_list"), ("top overdue", "d_overdue_pick"),
              ("whats pinned", "d_top"), ("who am i waiting on", "d_waiting"), ("whos waiting on me", "d_owed"),
              ("how many open tasks", "d_all_open"), ("whats due <window>", "d_due"), ("whats on <window>", "d_due"),
+             ("whats planned", "d_planned_today"), ("whats planned <window>", "d_planned"),
              ("ive got <minutes>", "d_fits"), ("<project> tasks", "d_project_list"), ("for <project>", "d_project_pick"),
              ("go through the <project> ones", "d_project_list"))
     for pattern, d in views:
@@ -407,6 +410,7 @@ NOT_LISTED: dict[str, str] = {
     "VIEW_ASKS:read me the top overdue item": "a longer way to say top overdue",
     "VIEW_ASKS:how many open tasks do i have": "a longer way to say how many open tasks",
     "VIEW_ASKS:whats on for <window>": "the same as what's on, with for",
+    "VIEW_ASKS:whats planned for <window>": "the same as what's planned, with for",
     "VIEW_ASKS:due in <window>": "a shorter way to say what's due",
     "VIEW_ASKS:i have <minutes>": "the same as I've got",
     "REFERENCES:the <nth>": "the same as the second one, without one",

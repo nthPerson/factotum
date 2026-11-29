@@ -20,7 +20,7 @@ import re
 import unicodedata
 from datetime import date, datetime
 
-from . import dates, definitions
+from . import dates, definitions, plans
 from .prompts import one_line
 from .ripple import EMAIL_RE, _web_spans
 
@@ -117,6 +117,7 @@ TEMPLATES = {
     "v_line": "{name}{fact}.",
     "v_f_overdue": ", was due {day}, firm", "v_f_due": ", due {day}", "v_f_due_firm": ", due {day}, firm",
     "v_f_slipped": ", its soft date was {day}", "v_f_none": ", no date",
+    "v_f_planned": ", planned for {day}", "v_f_planned_past": ", it was planned for {day}",
     "v_f_size": ", sized {size}", "v_f_waits": ", waiting on {person}", "v_f_owed": ", {person} expects it", "v_f_later": ", set aside until {day}",
     "v_w_top": "It's {nth} on your Top list.", "v_w_manual": "You marked it high priority.", "v_w_needed": "It's needed by {day}, for {name}.", "v_w_needed_past": "It was needed by {day}, for {name}.",
     "v_w_frees_1": "One task waits on it, {name}.", "v_w_frees_n": "{n} tasks wait on it.", "v_w_owed": "{person} expects it.",
@@ -137,6 +138,7 @@ TEMPLATES = {
     "v_h_top": "{n} on your Top list.", "v_h_later": "{n} set for later.",
     "v_h_slipped": "{n} soft dates have passed.", "v_h_slipped_1": "One soft date has passed.",
     "v_h_freed": "{n} free now.", "v_h_added": "{n} added {window}.",
+    "v_h_planned": "{n} planned {window}.", "v_h_planned_1": "One planned {window}.",
     "v_h_open": "{n} open tasks.", "v_h_open_1": "One open task.",
     "v_h_search": "I searched for {words}. {n} found.", "v_h_search_1": "I searched for {words}. One found.",
     "v_h_search_bare": "{n} match your search.", "v_h_search_bare_1": "One matches your search.",
@@ -149,6 +151,7 @@ TEMPLATES = {
     "v_none_owed": "Nobody is waiting on you.", "v_none_owed_who": "Nothing open that {person} expects.",
     "v_none_top": "Nothing is pinned.", "v_none_slipped": "No soft dates have passed.", "v_none_later": "Nothing is set for later.",
     "v_none_freed": "Nothing was freed in the last seven days.", "v_none_freed_in": "Nothing was freed {window}.", "v_none_added": "Nothing was added {window}.", "v_none_all_open": "No open tasks.",
+    "v_none_planned": "Nothing is planned {window}.",
     "v_none_search": "I searched for {words}. Nothing open matches.", "v_none_search_bare": "Nothing open matches your search.",
     "v_none_quick": "None of these has a size yet.", "v_h_quick": "{n} with a size, the quickest first.",
     "v_no_list_quick": "There is no list to pick from yet. Ask for one first.",
@@ -808,7 +811,7 @@ def _task_sentences(ve: dict, today: date, names: dict, tz=None) -> list[str]:
     primary = it.get("primary") or (reasons[0] if reasons else None)
     name = short(t.get("name"), names=names, own=own) or T["this_task"]
     due = _task_due(t, today, tz)
-    nd = name + due
+    nd = name + due + plan_fact(t, today)          # the plan by voice: only a task that has one says it (a fading one has none, C6)
     sugg = list(it.get("link_suggestions") or [])
     props = _proposals(it)
     follows = [e for e in props if e["change"].get("op") == "follow_thread"]
@@ -1466,6 +1469,29 @@ def _fact(t: dict, reason: dict, today: date) -> str:
     return T["v_f_none"]
 
 
+_PLAN_DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+
+
+def plan_fact(t: dict, today: date) -> str:
+    """", planned for Thursday" after the date fact of a row carrying a plan (`plans.FIELD`: an open task's live plan, or a
+    staged one laid over it), or ", it was planned for Tuesday" for a day that has passed (a plan is never said to be late);
+    "" for a row with none, or a value that is not a day written YYYY-MM-DD. A day ahead is said as a due's day is
+    (`dates.say_day`: "today", "tomorrow", "Friday", "the thirtieth", "December fourth"); one back is "yesterday", its
+    weekday two to six days back, else its month and day."""
+    day = (t or {}).get(plans.FIELD)
+    if not isinstance(day, str) or not _PLAN_DAY.fullmatch(day):
+        return ""
+    try:
+        d = date.fromisoformat(day)
+    except ValueError:
+        return ""
+    n = (d - today).days
+    if n >= 0:
+        return T["v_f_planned"].format(day=dates.say_day(d, today, time=False))
+    said = dates.DAY_NAMES[d.weekday()] if -6 <= n <= -2 else dates.say_day(d, today, time=False)
+    return T["v_f_planned_past"].format(day=said)
+
+
 def _extra(t: dict, today: date, extra: str | None) -> tuple[str, bool]:
     """(the view's extra fact, whether a person's name was said)."""
     if extra == "size":
@@ -1522,7 +1548,7 @@ def why_words(row: dict, reason: dict, today: date, names: dict) -> str:
 def _line(t: dict, reason: dict, today: date, names: dict, extra: str | None, why: bool = True) -> tuple[str, set]:
     t = t or {}
     ex, said_person = _extra(t, today, extra)
-    out = _cap(T["v_line"].format(name=_task_name(t, names), fact=_fact(t, reason, today) + ex))
+    out = _cap(T["v_line"].format(name=_task_name(t, names), fact=_fact(t, reason, today) + plan_fact(t, today) + ex))
     marks = {"names"} | ({"people"} if said_person else set())
     why_of = (reason or {}).get("why")
     if why and not ((extra == "owed" and why_of == "owed") or (extra == "size" and why_of in ("quick", "start"))):     # never twice
@@ -1651,6 +1677,8 @@ def _none(view: str, result: dict, today: date) -> tuple[str, set]:
         return T[f"v_none_{view}_who"].format(person=who), {"people"}
     if view == "added":
         return T["v_none_added"].format(window=_window_of(result, today) or T["v_win_today"]), set()
+    if view == "planned":
+        return T["v_none_planned"].format(window=_window_of(result, today) or T["v_win_today"]), set()
     if view == "freed" and _window_of(result, today):
         return T["v_none_freed_in"].format(window=_window_of(result, today)), set()
     if view == "search":
@@ -1687,6 +1715,9 @@ def _head(view: str, n: int, result: dict, today: date) -> tuple[str, set]:
         return (T["v_h_slipped_1"] if one else T["v_h_slipped"].format(n=_ncap(n))), set()
     if view == "added":
         return T["v_h_added"].format(n=_ncap(n), window=_window_of(result, today) or T["v_win_today"]), set()
+    if view == "planned":
+        w = _window_of(result, today) or T["v_win_today"]
+        return (T["v_h_planned_1"].format(window=w) if one else T["v_h_planned"].format(n=_ncap(n), window=w)), set()
     if view == "search":
         q = _search_words(result)
         if q:
