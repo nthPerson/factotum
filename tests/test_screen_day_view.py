@@ -349,6 +349,12 @@ def test_the_model_may_ask_the_view_with_a_screen_word(aw_of, adb, cfg):
     r = w.asst.reply(w.s.sid, out.claude["seq"])
     done(r)
     assert json.loads(seen[-1][0])["status"] == "listed"
+    # the gate of changes on named tasks rests on this (a security note after the release, 2026-11-29): the view's ANSWER to the model
+    # holds no event at all, only the tasks' refs and names; the events are said by the server after the turn, and that saying marks
+    # the next turn's message (`data`), which closes the gate for the rest of the talk
+    listed = json.loads(seen[-1][0])
+    assert "events" not in listed and set(listed) <= {"status", "count", "left_out", "refs", "understood", "say", "data", "from_others"}
+    assert all(set(x) == {"ref", "name"} for x in listed["refs"]) and not any(t in seen[-1][0] for t in ("Department retreat", "Standup", "Advisor meeting", "Committee call"))
     page = page_now(w.s, w.s.cur()["walk_id"])
     assert texts(r) == [page["say"]] and page["say"].startswith(EVENTS + " Four due or planned on Monday.")
     assert r.others
