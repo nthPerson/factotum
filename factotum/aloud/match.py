@@ -429,7 +429,8 @@ def _match(t: str, *, options: list[dict] | None, state: str, question: bool, to
 # --- the assistant's fast path (stage 2, design §5.5; Planner's calls 2, 11, 12, 13) ------------------------------------
 # Everything below is new and is read only by `match_in`: `match` above and every table it reads are unchanged, so a Review
 # session answers exactly as before. A stage-2 row is a whole normalised utterance: fixed words, or fixed words and ONE closed
-# slot, or a fixed lead and the whole rest as the owner's own dictation (a note). A slot takes only a value from a closed set:
+# slot (two only in the plan's compounds, "plan the <nth> one for <day>": `_fit2`), or a fixed lead and the whole rest as the
+# owner's own dictation (a note). A slot takes only a value from a closed set:
 # `<nth>` first to tenth and last; `<num>` one to ten; `<day>` what `dates.resolve_spoken` reads; `<window>` what
 # `dates.resolve_window` reads; `<minutes>` 1 to 480 minutes, or half an hour; `<remind>` a `<day>`, "at" and a `<time>`
 # (`clock`) ahead of now; `<project>` only a key of the state's `projects` (an exact configured name or a `heard_as` alias,
@@ -557,6 +558,12 @@ CHANGES = {
     "drop the <nth> one": "drop", "drop the <nth>": "drop", "pin the <nth> one": "pin", "pin the <nth>": "pin",
     "unpin the <nth> one": "unpin", "unpin the <nth>": "unpin", "keep the <nth> one": "keep", "keep the <nth>": "keep",
     "mark the <nth> one done": "done", "mark the <nth> done": "done",
+    # the plan by voice (stage 3, 2026-11-28): the day he means to work on it, never a due date. "plan" carries `day`, and
+    # `nth` in a compound (the only rows with two slots, `_fit`); "clear_plan" carries nothing. Never loose (a change with a
+    # day; clear_plan is not in _LOOSE_CHANGES), never in Review mode (`_change_ask` is not tried there).
+    "plan it for <day>": "plan", "plan that for <day>": "plan",
+    "plan the <nth> one for <day>": "plan", "plan the <nth> for <day>": "plan",
+    "clear the plan": "clear_plan", "clear its plan": "clear_plan",
 }
 _LOOSE_CHANGES = ("done", "drop", "keep", "firm", "not_firm", "pin", "unpin")    # with no slot: as today's options, loose
 _REST_CAP = 300
@@ -762,15 +769,40 @@ def _slot(name: str, s: str, st, today: date, now: datetime) -> dict | None:
 
 
 _PATTERN = re.compile(r"^(?P<pre>[a-z0-9 ]*?)<(?P<slot>[a-z]+)>(?P<post>[a-z0-9 ]*)$")
+_PATTERN2 = re.compile(r"^(?P<pre>[a-z0-9 ]*?)<(?P<a>[a-z]+)>(?P<mid>[a-z0-9 ]+?)<(?P<b>[a-z]+)>(?P<post>[a-z0-9 ]*)$")
+
+
+def _fit2(m, t: str, st, today: date, now: datetime) -> dict | None:
+    """A two-slot pattern (`_PATTERN2`, the plan compounds only): `t` starts with its fixed front and ends with its fixed end,
+    and the body between is split at each occurrence of the fixed middle, left to right, until both halves are non-empty,
+    have no outer space and fill their slots; else None."""
+    pre, mid, post = m.group("pre"), m.group("mid"), m.group("post")
+    if len(t) <= len(pre) + len(mid) + len(post) or not t.startswith(pre) or not t.endswith(post):
+        return None
+    body = t[len(pre): len(t) - len(post)]
+    i = body.find(mid)
+    while i != -1:
+        x, y = body[:i], body[i + len(mid):]
+        if x and y and x == x.strip() and y == y.strip():
+            a = _slot(m.group("a"), x, st, today, now)
+            b = _slot(m.group("b"), y, st, today, now) if a is not None else None
+            if a is not None and b is not None:
+                return {**a, **b}
+        i = body.find(mid, i + 1)
+    return None
 
 
 def _fit(pattern: str, t: str, st, today: date, now: datetime) -> dict | None:
-    """The slot fields when the WHOLE of `t` is `pattern` ({} for fixed words), else None."""
+    """The slot fields when the WHOLE of `t` is `pattern` ({} for fixed words), else None. A pattern holds no slot, one, or
+    (the plan compounds only, `_fit2`) two; three or more raise ValueError."""
     if "<" not in pattern:
         return {} if t == pattern else None
     m = _PATTERN.match(pattern)
     if m is None:
-        raise ValueError(f"a pattern holds one slot: {pattern!r}")
+        m2 = _PATTERN2.match(pattern)
+        if m2 is None:
+            raise ValueError(f"a pattern holds one slot or two: {pattern!r}")
+        return _fit2(m2, t, st, today, now)
     pre, post = m.group("pre"), m.group("post")
     if len(t) <= len(pre) + len(post) or not t.startswith(pre) or not t.endswith(post):
         return None

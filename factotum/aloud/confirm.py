@@ -12,9 +12,10 @@ from .focus import HOWS
 
 CLOSES = ("done", "drop", "dismiss", "merge")
 # Every other change a voice may stage on the focus: the fast path's (`match.CHANGES`), the session walks' options
-# (`session_walks.OFFERS`) and the editor's keys through `focus_edit` ("edit", "waiting_on").
+# (`session_walks.OFFERS`) and the editor's keys through `focus_edit` ("edit", "waiting_on"); since the plan by voice (stage 3,
+# 2026-11-28) the fast path's plan ("plan it for Friday") and its clear ("clear the plan"), asked as any change that is no close.
 OTHERS = ("keep", "later", "move", "meant", "firm", "not_firm", "pin", "unpin", "remind", "project", "note", "reopen",
-          "longterm", "not_longterm", "undecide", "edit", "waiting_on")
+          "longterm", "not_longterm", "undecide", "edit", "waiting_on", "plan", "clear_plan")
 CHANGES = CLOSES + OTHERS
 ASKED_HOWS = ("named", "model", "choice")        # a focus that came by a name, by the model or by a choice: a close is asked
 ASKS = ("unheard", "close")

@@ -567,8 +567,9 @@ def test_a_loose_match(projects):
 
 CLOSES_63 = ("done", "drop", "dismiss", "merge")                     # §6.3: "A close (done, drop, dismiss, merge)"
 BY_NAME_MODEL_CHOICE = ("named", "model", "choice")                  # "always when the focus came by name, by the model or by a choice"
+# the plan by voice, stage 3 (2026-11-28): two changes added on purpose; every other entry is as at 63, and the two asserts below still hold both ways
 CHANGES_63 = CLOSES_63 + ("keep", "later", "move", "meant", "firm", "not_firm", "pin", "unpin", "remind", "project", "note",
-                          "reopen", "longterm", "not_longterm", "undecide", "edit", "waiting_on")
+                          "reopen", "longterm", "not_longterm", "undecide", "edit", "waiting_on", "plan", "clear_plan")
 
 
 def _expected(change, how, heard, loose, compound):

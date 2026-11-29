@@ -46,7 +46,7 @@ import sys
 import time
 from datetime import date
 
-from .. import batches, by_hand, cards, config as C, dates, definitions, mcp_server, outside, review_decide, review_mcp, review_pass, spoken, stats_voice, tray, views, walk
+from .. import batches, by_hand, cards, config as C, dates, definitions, mcp_server, outside, plans, review_decide, review_mcp, review_pass, spoken, stats_voice, tray, views, walk
 from .. import kinds  # noqa: F401  (registers every walk kind: review, list, one)
 from ..db import begin_write, connect, get_task, now_iso
 from ..speech import Heard
@@ -145,6 +145,9 @@ SAID = {
     "s_done": "done", "s_drop": "dropped", "s_later": "later, until {day}", "s_move": "due {day}", "s_firm": "a firm date",
     "s_not_firm": "no firm date", "s_pin": "pinned to Top", "s_unpin": "taken off Top", "s_remind": "a reminder {when}",
     "s_project": "filed under {project}", "s_note": "a note added",
+    # the plan by voice (stage 3, 2026-11-28): the day he means to work on it, said as Task 2's read-back says it
+    # (`review_mcp.day_said`; s_plan and s_clear_plan are review_mcp.EDIT_WORDS' "plan" and "no_plan", word for word)
+    "q_plan": "plan it for {day}", "q_clear_plan": "clear its plan", "s_plan": "planned for {day}", "s_clear_plan": "its plan cleared",
 }
 
 # What can be said, by the state he is in, for the ladder's second step: each is taken NOW in that state (a test runs each
@@ -1340,6 +1343,14 @@ def _payload(T: _T, m) -> tuple[dict | None, str | None]:
             if d is None:
                 return None, SAID["view_problem"]
             p["day"] = d.isoformat()
+        elif what == "plan":                                 # the plan by voice: checked on the owner's day, refused in the op's words
+            d = dates.resolve_spoken(m.day, T.today)
+            if d is None:
+                return None, SAID["view_problem"]
+            why = plans.problem(d.isoformat(), T.today)
+            if why is not None:
+                return None, why
+            p["day"] = d.isoformat()
         elif what == "remind":
             p["at"] = review_mcp._remind_at(m.at, T.cfg)
         elif what == "project":
@@ -1392,6 +1403,11 @@ def _change(T: _T, m, loose: bool) -> None:
     if T.token is None:
         raise session.Dropped("moved")                       # the line was said with nothing in focus: a focus came since
     tid = T.cur["task_id"]
+    if m.what == "meant":                                    # "I meant <day>" right after a plan on this task corrects the plan
+        la = _last_act(T.reader, T.sid)
+        if la is not None and la.get("plan") is True and la.get("task_id") == tid:
+            m = dataclasses.replace(m, what="plan")
+            out.set("matched", "plan")
     if m.what == "keep":
         with T.write() as w:                                 # read under the guard: a focus that moved is `moved`, never another task's
             closing = _staged_close(w, tid)
@@ -1559,6 +1575,26 @@ def _stage(T: _T, w, key: str, p: dict, tok: str) -> None:
             k = review_decide.stage_key(c, f"note-a{tray.rev(w) + 1}")
             tray.write(w, [{"put": k, "entry": dict(c, label=review_decide.change_words(c))}], "said")
             keys, words = [k], SAID["s_note"]
+        elif what in ("plan", "clear_plan"):
+            # the plan by voice (stage 3): the `plan` op under <id>:plan, BESIDE any decision (it decides nothing), refused for
+            # the tasks Task 2's tool refuses (staged done or dropped under the bare id, or merged away by a staged merge)
+            staged = T_.get(str(tid)) or {}
+            going = any(e.get("op") == "merge" and e.get("task_id") == tid for e in T_.values())
+            if staged.get("op") in ("done", "drop") or going:
+                out.reply = [review_mcp.SAID["cant_field"].format(field=review_mcp.FIELD_SAID["plan"])]
+                return
+            k = f"{tid}{plans.SUFFIX}"
+            day = p["day"] if what == "plan" else None
+            if plans.live_day(w, tid) == day:                 # as the task is: a staged plan is taken out (the editor's rule)
+                if k in T_:
+                    tray.write(w, [{"del": k}], "said")
+                    walk.note_own(w, wid, key, (), removed=[k])
+                    out.wrote = True
+                out.reply = [SAID["same_already"]]
+                return
+            tray.write(w, [{"put": k, "entry": review_mcp.plan_entry(tid, day)}], "said")
+            keys = [k]
+            words = SAID["s_plan"].format(day=review_mcp.day_said(day, today)) if day else SAID["s_clear_plan"]
         else:
             out.reply = [SAID["cannot_yet"]]
             return
@@ -1579,6 +1615,8 @@ def _stage(T: _T, w, key: str, p: dict, tok: str) -> None:
         after = _where_words(T, w, at)
     out.last_act = {"seq": T.seq, "rev": tray.rev(w), "keys": keys, "task_id": tid, "name": name, "what": words,
                     "walk_id": wid, "key": key}
+    if what in ("plan", "clear_plan"):
+        out.last_act["plan"] = True                          # only a plan's act: "I meant <day>" after it corrects the plan
     w.execute("UPDATE aloud_sessions SET last_act_json = ? WHERE id = ?", (json.dumps(out.last_act), T.sid))
     out.reply = [SAID["staged"].format(name=name, what=words)] + after
     out.others = True

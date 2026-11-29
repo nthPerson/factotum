@@ -135,6 +135,10 @@ WORDS: dict[str, str] = {
     "d_c_nth_unpin": "Takes that one of the list off Top. It asks first.",
     "d_c_nth_keep": "Takes back a close staged on that one. It asks first.",
     "d_c_nth_done": "Marks that one of the list done. It asks first.",
+    "d_c_plan": "Stages the day you mean to work on it. It is never a due date.",
+    "d_c_clear_plan": "Takes its planned day away.",
+    "d_c_nth_plan": "Plans that one of the list for that day. It asks first.",
+    "d_m_plan": "Claude stages the day you mean to work on it, also while Review aloud reads.",
     "d_add": "Adds the task you said, at once.",
     "d_add_remind": "Adds the task with a reminder at the time you said.",
     "d_accept": "Accepts the card just read.",
@@ -248,14 +252,18 @@ def _tpl(key: str) -> str:
 
 
 def _fill(pattern: str, **slot) -> str:
-    """A VIEW_ASKS / CHANGES / REFERENCES pattern with its one slot filled by an example, as shown."""
-    m = re.search(r"<([a-z]+)>", pattern)
-    if m is None:
+    """A VIEW_ASKS / CHANGES / REFERENCES pattern with every slot filled by an example (two only in the plan's compounds), the
+    fixed words as shown."""
+    parts = re.split(r"<([a-z]+)>", pattern)
+    if len(parts) == 1:
         return show(pattern)
-    name = m.group(1)
-    value = slot.get(name, _SLOT.get(name, ""))
-    pre, post = pattern[:m.start()], pattern[m.end():]
-    return (show(pre.strip()) + " " if pre.strip() else "") + value + (" " + show(post.strip()) if post.strip() else "")
+    out = []
+    for i, part in enumerate(parts):
+        if i % 2:
+            out.append(slot.get(part, _SLOT.get(part, "")))
+        elif part.strip():
+            out.append(show(part.strip()))
+    return " ".join(out)
 
 
 def _keys_of(table: dict, value) -> list[str]:
@@ -349,7 +357,8 @@ def build_entries() -> tuple[Entry, ...]:
                ("not firm", "d_c_not_firm"), ("pin it", "d_c_pin"), ("unpin it", "d_c_unpin"), ("remind me <remind>", "d_c_remind"),
                ("put it under <project>", "d_c_project"), ("note that <rest>", "d_c_note"), ("drop the <nth> one", "d_c_nth_drop"),
                ("pin the <nth> one", "d_c_nth_pin"), ("unpin the <nth> one", "d_c_nth_unpin"), ("keep the <nth> one", "d_c_nth_keep"),
-               ("mark the <nth> one done", "d_c_nth_done"))
+               ("mark the <nth> one done", "d_c_nth_done"), ("plan it for <day>", "d_c_plan"), ("clear the plan", "d_c_clear_plan"),
+               ("plan the <nth> one for <day>", "d_c_nth_plan"))
     for pattern, d in changes:
         if pattern in M.CHANGES:
             st = "list heard" if "<nth>" in pattern else "focus heard"
@@ -397,6 +406,7 @@ ENTRIES: tuple[Entry, ...] = build_entries()
 MODEL_ENTRIES: tuple[ModelEntry, ...] = (
     ModelEntry("ask", "move the dentist one to next Tuesday and pin it", "d_m_sentence", "sentences"),
     ModelEntry("ask", "what did her mail say about the deadline", "d_m_question", "sentences"),
+    ModelEntry("ask", "I'll work on this one on Thursday", "d_m_plan", "sentences"),
     ModelEntry("stats", "how did November compare with October", "m_st_compare", "sentences"),
     ModelEntry("stats", "which project slipped most", "m_st_slipped", "sentences"),
     ModelEntry("lookups", "look up when the conference registration closes", "d_m_web", "web"),
@@ -433,6 +443,9 @@ NOT_LISTED: dict[str, str] = {
     "CHANGES:unpin the <nth>": "the same as unpin the second one, without one",
     "CHANGES:keep the <nth>": "the same as keep the second one, without one",
     "CHANGES:mark the <nth> done": "the same as mark the second one done, without one",
+    "CHANGES:plan that for <day>": "the same as plan it for a day",
+    "CHANGES:plan the <nth> for <day>": "the same as plan the second one, without one",
+    "CHANGES:clear its plan": "the same as clear the plan",
     "STATS_ASKS:how many did i finish <span>": "the same as how many did I finish, for a span",
     "STATS_ASKS:what did i work on <span>": "the same as what did I work on, for a span",
     "STATS_ASKS:hows my follow through": "the same as how is my follow through",
