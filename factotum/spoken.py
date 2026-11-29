@@ -167,7 +167,7 @@ TEMPLATES = {
     "v_l0_person_1": "One waits on {person}.", "v_l0_task": "{n} wait on another task.", "v_l0_task_1": "One waits on another task.",
     "v_l0_many": "{n} are set aside or waiting.",
     # a day said with its verb in the two views that look back (a bare day after a name is heard as its due day)
-    "v_d_added": "{name}, added {day}", "v_d_freed": "{name}, free since {day}",
+    "v_d_added": "{name}, added {day}", "v_d_freed": "{name}, free since {day}", "v_d_planned": "{name}, {day}",
     "v_past_only_added": "I can say what was added today, yesterday, or in the last few days.",
     "v_past_only_freed": "I can say what was freed today, yesterday, or in the last few days.",
     # minutes, windows, sizes
@@ -1475,10 +1475,14 @@ _PLAN_DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 def plan_fact(t: dict, today: date) -> str:
     """", planned for Thursday" after the date fact of a row carrying a plan (`plans.FIELD`: an open task's live plan, or a
     staged one laid over it), or ", it was planned for Tuesday" for a day that has passed (a plan is never said to be late);
-    "" for a row with none, or a value that is not a day written YYYY-MM-DD. A day ahead is said as a due's day is
-    (`dates.say_day`: "today", "tomorrow", "Friday", "the thirtieth", "December fourth"); one back is "yesterday", its
+    "" for a row with none, a value that is not a day written YYYY-MM-DD, or a row whose `status` is there and is not open
+    (a done or a drop staged over a planned task: only an open task is read as planned). A day ahead is said as a due's day
+    is (`dates.say_day`: "today", "tomorrow", "Friday", "the thirtieth", "December fourth"); one back is "yesterday", its
     weekday two to six days back, else its month and day."""
-    day = (t or {}).get(plans.FIELD)
+    t = t or {}
+    if "status" in t and t["status"] != "open":
+        return ""
+    day = t.get(plans.FIELD)
     if not isinstance(day, str) or not _PLAN_DAY.fullmatch(day):
         return ""
     try:
@@ -1737,7 +1741,7 @@ def _single_day(result: dict) -> bool:
 def _item(key: str, result: dict, rows: dict, today: date, names: dict, days: bool, tz) -> tuple[str, bool]:
     """One name of a list, with its day in a days view: "Send the consent form, Thursday"; in the two views that look
     back, the day with its verb, "Call Sam, added yesterday", "Call Sam, free since yesterday" (a bare day after a name
-    is heard as its due day)."""
+    is heard as its due day); in `planned` over a window of several days, the plan's day, "Book the hall, on Friday"."""
     from . import definitions
     i = int(key[2:])
     t = (rows or {}).get(i) or {"id": i, "name": (names or {}).get(i)}
@@ -1748,6 +1752,13 @@ def _item(key: str, result: dict, rows: dict, today: date, names: dict, days: bo
     if view in ("due", "slipped"):
         v = ((result.get("reasons") or {}).get(key) or {}).get("fact_day")
         day = dates.say_day(v, today) if v else ""
+    elif view == "planned":                    # a window of several days: each name with its plan's day ("on Tuesday", "tomorrow")
+        v = t.get(plans.FIELD) if t.get("status", "open") == "open" else None
+        d = _iso_day(v) if isinstance(v, str) and _PLAN_DAY.fullmatch(v) else None
+        day = dates.say_day(d, today, time=False) if d else ""
+        if day and (d - today).days >= 2:      # "today" and "tomorrow" as they are, a later day "on Friday" (window_words' one day)
+            day = T["v_win_on"].format(day=day)
+        return (T["v_d_planned"].format(name=name, day=day), True) if day else (name, False)
     else:
         stamp = t.get("created_at") if view == "added" else (t.get("rel") or {}).get("freed_at")
         d = definitions.due_day(stamp, tz) if stamp else None            # the owner's day of a stamp (`tz`)
@@ -1787,7 +1798,7 @@ def view_words(result: dict, rows: dict, today: date, names: dict, *, start: int
     rows, names = rows or {}, names or {}
     keys = [k for k in r.get("keys") or [] if isinstance(k, str) and k.startswith("t:")]
     total = r.get("total") if type(r.get("total")) is int else len(keys)
-    days = view in DAYS_VIEWS and not (view in ("due", "added") and _single_day(r))
+    days = (view in DAYS_VIEWS and not (view in ("due", "added") and _single_day(r))) or (view == "planned" and bool(_window_of(r, today)) and not _single_day(r))
     project, who, loose = _said(r)
     took = (T["v_took"].format(name=project or who), {"people"} if who and not project else set()) if loose else None
 

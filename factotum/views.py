@@ -898,7 +898,7 @@ def _select(name: str, rows: list[dict], params: dict, today: date, cfg: dict) -
         start, end, _ = _window(params) or (today, today, True)
         cands = []
         for t in rows:
-            day = t.get(plans.FIELD)
+            day = t.get(plans.FIELD) if t.get("status") == "open" else None     # only an open task (as applied) is planned
             try:
                 d = date.fromisoformat(day) if isinstance(day, str) and _PLAN_DAY.fullmatch(day) else None
             except ValueError:

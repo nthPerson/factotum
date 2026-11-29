@@ -24,7 +24,7 @@ BASE = "866f23c"                         # spoken.py there is the one this branc
 D = date(2026, 11, 18)                   # a Wednesday
 NOW = datetime(2026, 11, 18, 8, 30)
 T = spoken.TEMPLATES
-NEW_TEMPLATES = ("v_f_planned", "v_f_planned_past", "v_h_planned", "v_h_planned_1", "v_none_planned")
+NEW_TEMPLATES = ("v_f_planned", "v_f_planned_past", "v_h_planned", "v_h_planned_1", "v_none_planned", "v_d_planned")
 NEW_GUIDE = ("d_planned", "d_planned_today")
 ASKS = ("what's planned", "what's planned this week", "what's planned for tomorrow")
 
@@ -142,6 +142,25 @@ def test_reviews_card_names_a_plan_only_when_the_task_has_one():
         assert got["say"].replace(", planned for Saturday", "", 1) == base["say"], e["key"]          # the one change: the plan's words
         assert {k: v for k, v in got.items() if k != "say"} == {k: v for k, v in base.items() if k != "say"}
         assert len(got["say"].split()) <= spoken.MAX_SAY
+
+
+def test_the_longest_cards_with_a_plan_are_said_as_pinned_here():
+    """Fix round: the longest card fixtures with a plan, said whole, so a later change shows. At the cap the plan's three
+    words push the card's last sentence out (the dirty card's link sentence), as `_fit` cuts any card."""
+    sat = _iso(2, TS.D)
+    links = dict(TS.LINKS, item=dict(TS.LINKS["item"], task=dict(TS.LINKS["item"]["task"], planned=sat)))
+    assert spoken.entry(links, TS.D, TS.NAMES)["say"] == (
+        "New from yesterday's project meeting: Send Tahoe simulator scenery screenshots, due today, firm, planned for Saturday. "
+        "Two links suggested. The first: Apply selected scenery to the simulator waits on it. The second: it is a step of Complete "
+        "Tahoe ODA IRB initial submission.")
+    e = TS._dirty_entries()[0]
+    names = TS.NAMES
+    assert len(spoken.entry(e, TS.D, names)["say"].split()) == 44
+    dirty = dict(e, item=dict(e["item"], task=dict(e["item"]["task"], planned=sat)))
+    got = spoken.entry(dirty, TS.D, names)["say"]
+    assert got == ("New mail on Fix the build Call Dana re this task, due Tuesday at 2 PM, firm, planned for Saturday. "
+                   "Call Dana re at or by wrote about “Call Dana re at or by November twenty-fourth”."), got
+    assert len(got.split()) <= spoken.MAX_SAY and not TS.FORBID.search(got)
 
 
 def _review_world(c):
@@ -295,7 +314,8 @@ def test_whats_planned_by_voice_in_assist_mode_only(cfg, tmp_path, days):
     s = Sess(db, cfg)
     out = s.say("what's planned this week")
     assert out.reply[0].startswith("Three planned in the next seven days."), out.reply
-    assert s.say("What's planned?").reply[0].startswith("Two planned today."), out.reply
+    today_out = s.say("What's planned?")
+    assert today_out.reply[0].startswith("Two planned today."), today_out.reply
     assert s.say("what's planned for tomorrow").reply[0] == "Nothing is planned tomorrow."
     a = ST.MatchState(mode="assist", assist_ok=True, question=None, review=None, focus=None, list=None, stepping=False, card=None, projects={})
     for p in ASKS:
@@ -312,6 +332,93 @@ def test_whats_planned_by_voice_in_assist_mode_only(cfg, tmp_path, days):
     for p in ("whats planned", "whats planned <window>", "whats planned for <window>"):
         assert M.VIEW_ASKS[p] == ("planned", "list") and p in M._NOT_IN_REVIEW
 
+
+# --- fix round: a staged close is not planned; a list of several days says each day -----------------------------------------
+
+def _put(conn, key, entry) -> None:
+    tray.write(conn, [{"put": key, "entry": entry}], "page")
+    conn.commit()
+
+
+def test_a_task_staged_closed_is_not_said_or_listed_as_planned(cfg, tmp_path, days):
+    db = tmp_path / "s.db"
+    c = connect(db)
+    init_db(c)
+    _assist_world(c)
+    plan(c, 1, _iso(1))                                                              # a live plan, then a staged done
+    _put(c, "1", {"task_id": 1, "op": "done", "fields": {}, "label": "done"})
+    stage_plan(c, 2, _iso(2))                                                        # a staged plan, then a staged drop
+    _put(c, "2", {"task_id": 2, "op": "drop", "fields": {}, "label": "drop"})
+    plan(c, 4, _iso(3))                                                              # a plan row on a closed task, then a staged reopen
+    batches.apply(c, [{"op": "done", "task_id": 4, "fields": {}}], "ui", D)
+    c.commit()
+    _put(c, "4", {"task_id": 4, "op": "reopen", "fields": {}, "label": "reopen"})
+    plan(c, 3, _iso(1))
+    rows = views._rows_now(c, cfg, [1, 2, 3, 4])
+    assert (rows[1]["status"], rows[2]["status"], rows[4]["status"]) == ("done", "dropped", "done")      # overlay lays no reopen
+    for tid in (1, 2):
+        s = views.say_task(c, cfg, tid, today=D)["say"]
+        assert s and "planned" not in s, (tid, s)
+        assert spoken.plan_fact(rows[tid], D) == ""
+    assert views.say_task(c, cfg, 1, today=D)["say"].startswith("Draft the poster, due Friday.")
+    # a staged reopen: `views.overlay` lays no reopen over a row, so the task is still closed as applied, and its plan row is
+    # read only for a task open in the database (plans.attach): nothing is said of the plan until the reopen is applied (C8)
+    assert "planned" not in views.say_task(c, cfg, 4, today=D)["say"] and plans.FIELD not in rows[4]
+    res = views.run(c, cfg, "planned", views.resolve(c, cfg, "planned", {"window": "this week"}, today=D).params, today=D, keep_rows=True)
+    assert res["keys"] == ["t:3"], res["keys"]
+    assert spoken.plan_fact({"id": 9, "name": "x", "status": "done", "planned": _iso(1)}, D) == ""
+    assert spoken.plan_fact({"id": 9, "name": "x", "status": "open", "planned": _iso(1)}, D) == ", planned for tomorrow"
+    tray.write(c, [{"del": "4"}], "page")
+    batches.apply(c, [{"op": "reopen", "task_id": 4, "fields": {}}], "ui", D)
+    c.commit()
+    assert views.say_task(c, cfg, 4, today=D)["say"].startswith("Water the plants, no date, planned for Saturday.")
+    c.close()
+
+
+def test_a_list_over_several_days_says_each_plans_day(conn, cfg):
+    names = ("Draft the poster", "Book the hall", "Order the banner", "Call the venue", "Return the keys")
+    ids = [mk(conn, 21 + i, name=n) for i, n in enumerate(names)]
+    for tid, n in zip(ids, (0, 0, 3, 1, 9)):
+        plan(conn, tid, _iso(n))
+
+    def said(words, start=0, ids_=None):
+        r = views.resolve(conn, cfg, "planned", words, today=D)
+        res = views.run(conn, cfg, "planned", r.params, today=D, keep_rows=True, within_ids=ids_)
+        return res, spoken.view_words(res, res["rows"], D, res["names"], shape="list", start=start)["say"]
+
+    three = ids[:3]
+    _, say = said({"window": "this week"}, ids_=three)
+    assert say == "Three planned in the next seven days. Draft the poster, today. Book the hall, today. And Order the banner, on Saturday.", say
+    _, say = said({}, ids_=three)
+    assert say == "Two planned today. Draft the poster, and Book the hall.", say
+    _, say = said({"window": "tomorrow"})
+    assert say == "One planned tomorrow. Call the venue.", say
+    res, say = said({"window": "the next ten days"})
+    assert [int(k[2:]) for k in res["keys"]] == [ids[0], ids[1], ids[3], ids[2], ids[4]]           # by plan day, then as before
+    assert say.startswith("Five planned ") and say.endswith(
+        "Draft the poster, today. Book the hall, today. And Call the venue, tomorrow. And two more."), say
+    more = spoken.view_words(res, res["rows"], D, res["names"], shape="list", start=3)["say"]
+    assert more == "Order the banner, on Saturday. And Return the keys, on the twenty-seventh.", more
+    for x in (say, more):
+        assert not spoken.FORBIDDEN.search(x) and RM.speakable(x) == x
+
+
+def test_stepping_through_a_planned_list_names_one_task_at_a_time(cfg, tmp_path, days):
+    db = tmp_path / "w.db"
+    c = connect(db)
+    init_db(c)
+    _assist_world(c)
+    for tid, n in ((1, 0), (2, 0), (4, 3)):
+        plan(c, tid, _iso(n))
+    c.close()
+    s = Sess(db, cfg)
+    keys = s.say("what's planned this week").list["keys_said"]
+    out = s.say("step through them")
+    c = connect(db)
+    first = views.say_task(c, cfg, int(keys[0][2:]), today=D)["say"]
+    c.close()
+    assert out.reply == ["Three to go through.", first], out.reply
+    assert "planned for today" in first and first.count("planned") == 1
 
 # --- the words -------------------------------------------------------------------------------------------------------------
 
