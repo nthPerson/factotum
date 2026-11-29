@@ -112,7 +112,8 @@ def test_resolve_minutes_windows_and_names(conn, cfg, owners_day):
     assert views.resolve(conn, cfg, "search", {"q": " the  recorder "}).params == {"q": "the recorder"}
     # a view reads only what it needs or takes
     assert views.resolve(conn, cfg, "overdue", {"window": "whenever", "minutes": "lots"}) == views.Resolved("overdue", {}, {}, None, None)
-    assert set(views.NAMES) == set(views.VIEWS) and len(views.NAMES) == 18          # the plan by voice added `planned`
+    # moved on purpose (calendar edit and Talk, 2026-11-28): the view `day` (18 became 19)
+    assert set(views.NAMES) == set(views.VIEWS) and len(views.NAMES) == 19          # the plan by voice added `planned`
     # moved on purpose (calendar edit and Talk, 2026-11-28): a window in the calendar's screen words has three problems of its own
     assert set(views.PROBLEMS) == {"unknown_view", "no_window", "no_project", "which_project", "no_person", "which_person", "no_minutes", "no_words",
                                    "past_only", "no_list", "no_screen", "no_screen_day", "day_passed"}
@@ -400,7 +401,9 @@ def test_still_reports_closed_merged_and_changed(conn, cfg):
 
 def _params_for(conn, cfg, name) -> dict:
     return {"due": {"window": views.resolve(conn, cfg, "due", {"window": "this week"}, today=D).params["window"]},
-            "project": {"project": P(cfg)["plain"]}, "fits": {"minutes": 10}, "search": {"q": "soft"}}.get(name, {})
+            "project": {"project": P(cfg)["plain"]}, "fits": {"minutes": 10}, "search": {"q": "soft"},
+            # moved on purpose (calendar edit and Talk, 2026-11-28): the view `day` needs one day
+            "day": {"window": views.resolve(conn, cfg, "day", {"window": "friday"}, today=D).params.get("window")}}.get(name, {})
 
 
 def _within_for(conn, name) -> dict:

@@ -139,6 +139,10 @@ TEMPLATES = {
     "v_h_slipped": "{n} soft dates have passed.", "v_h_slipped_1": "One soft date has passed.",
     "v_h_freed": "{n} free now.", "v_h_added": "{n} added {window}.",
     "v_h_planned": "{n} planned {window}.", "v_h_planned_1": "One planned {window}.",
+    # the view `day` (calendar edit and Talk, 2026-11-28): its events first, each title quoted (others' words), then its head
+    "v_h_day": "{n} due or planned {window}.", "v_h_day_1": "One due or planned {window}.",
+    "v_ev_1": "One event, {evs}.", "v_ev": "{n} events, {evs}.", "v_ev_more": "{n} events, {evs}, and {m} more.",
+    "v_ev_at": "{title} at {time}", "v_ev_all_day": "{title}, all day",
     "v_h_open": "{n} open tasks.", "v_h_open_1": "One open task.",
     "v_h_search": "I searched for {words}. {n} found.", "v_h_search_1": "I searched for {words}. One found.",
     "v_h_search_bare": "{n} match your search.", "v_h_search_bare_1": "One matches your search.",
@@ -151,7 +155,7 @@ TEMPLATES = {
     "v_none_owed": "Nobody is waiting on you.", "v_none_owed_who": "Nothing open that {person} expects.",
     "v_none_top": "Nothing is pinned.", "v_none_slipped": "No soft dates have passed.", "v_none_later": "Nothing is set for later.",
     "v_none_freed": "Nothing was freed in the last seven days.", "v_none_freed_in": "Nothing was freed {window}.", "v_none_added": "Nothing was added {window}.", "v_none_all_open": "No open tasks.",
-    "v_none_planned": "Nothing is planned {window}.",
+    "v_none_planned": "Nothing is planned {window}.", "v_none_day": "Nothing is due or planned {window}.",
     "v_none_search": "I searched for {words}. Nothing open matches.", "v_none_search_bare": "Nothing open matches your search.",
     "v_none_quick": "None of these has a size yet.", "v_h_quick": "{n} with a size, the quickest first.",
     "v_no_list_quick": "There is no list to pick from yet. Ask for one first.",
@@ -1669,6 +1673,48 @@ def _search_words(result: dict) -> str:
     return _pauses(w).rstrip(" .,!?")
 
 
+EVENTS_SAID = 5                 # the view `day` names at most this many of the day's events, then "and N more"
+
+
+def _event_title(title, today: date) -> str:
+    """An event's title (the calendar's text: others' words) as it is said inside “…”: one line, cut at QUOTE_WORDS, its own
+    quote marks out, no mark a listener cannot hear and no comma of its own (the events are a comma list); "" when nothing
+    is left or it holds a forbidden word (the event is then neither named nor counted)."""
+    q = _quoted(flat(title, words=QUOTE_WORDS, today=today))
+    q = " ".join(_NAME_COMMA.sub(" ", _pauses(q)).split()).strip(" .!?")
+    return "" if FORBIDDEN.search(q) else q
+
+
+def _events(result: dict, today: date) -> tuple[str, set] | None:
+    """The view `day`'s events sentence ("One event, “Standup” at 9 AM.", "Three events, “Retreat”, all day, “A” at 9 AM, and
+    “B” at 2:30 PM.", "Six events, … five named, and one more."), marked "words" (the titles are others'); None when the view
+    carries no event that can be said. A time as a reminder's is said (`dates.say_time`)."""
+    items = []
+    for e in (result or {}).get("events") or []:
+        if not isinstance(e, dict):
+            continue
+        name = _event_title(e.get("title"), today)
+        if not name:
+            continue
+        title = f"“{name}”"
+        hm = e.get("time")
+        m = re.fullmatch(r"([01][0-9]|2[0-3]):([0-5][0-9])", hm) if isinstance(hm, str) else None
+        if e.get("all_day"):
+            items.append(T["v_ev_all_day"].format(title=title))
+        elif m:
+            items.append(T["v_ev_at"].format(title=title, time=dates.say_time(int(m.group(1)), int(m.group(2)))))
+        else:
+            items.append(title)
+    n = len(items)
+    if n == 0:
+        return None
+    if n == 1:
+        return T["v_ev_1"].format(evs=items[0]), {"words"}
+    if n <= EVENTS_SAID:
+        return T["v_ev"].format(n=_ncap(n), evs=", ".join(items[:-1]) + ", and " + items[-1]), {"words"}
+    return T["v_ev_more"].format(n=_ncap(n), evs=", ".join(items[:EVENTS_SAID]), m=view_count(n - EVENTS_SAID)), {"words"}
+
+
 def _none(view: str, result: dict, today: date) -> tuple[str, set]:
     project, who, _ = _said(result)
     if view in ("most_important", "ready", "all_open", "project") and project:
@@ -1683,6 +1729,8 @@ def _none(view: str, result: dict, today: date) -> tuple[str, set]:
         return T["v_none_added"].format(window=_window_of(result, today) or T["v_win_today"]), set()
     if view == "planned":
         return T["v_none_planned"].format(window=_window_of(result, today) or T["v_win_today"]), set()
+    if view == "day":
+        return T["v_none_day"].format(window=_window_of(result, today)), set()
     if view == "freed" and _window_of(result, today):
         return T["v_none_freed_in"].format(window=_window_of(result, today)), set()
     if view == "search":
@@ -1722,6 +1770,9 @@ def _head(view: str, n: int, result: dict, today: date) -> tuple[str, set]:
     if view == "planned":
         w = _window_of(result, today) or T["v_win_today"]
         return (T["v_h_planned_1"].format(window=w) if one else T["v_h_planned"].format(n=_ncap(n), window=w)), set()
+    if view == "day":
+        w = _window_of(result, today)
+        return (T["v_h_day_1"].format(window=w) if one else T["v_h_day"].format(n=_ncap(n), window=w)), set()
     if view == "search":
         q = _search_words(result)
         if q:
@@ -1844,9 +1895,13 @@ def view_words(result: dict, rows: dict, today: date, names: dict, *, start: int
             return pieces, ks, start + len(ks)
         return capped(more, [min(LIST_NAMES, len(rest))])
 
+    # the view `day`: its events sentence first, on the first page (never after "more")
+    evs = _events(r, today) if view == "day" else None
+    lead = [evs] if evs else []
+
     # nothing found
     if total <= 0 or not keys:
-        pieces = ([took] if took else []) + [_none(view, r, today)]
+        pieces = ([took] if took else []) + lead + [_none(view, r, today)]
         return capped(lambda counts, aside: (pieces + left(aside, nothing=True), [], 0), [])
 
     # a pick: the first task's line, how many after it, what was left out
@@ -1858,6 +1913,7 @@ def view_words(result: dict, rows: dict, today: date, names: dict, *, start: int
         head = []
         if took:
             head = [(T["v_h_project_loose"].format(project=project, n=_ncap(total)), set()) if project else took]
+        head += lead
         w = _window_of(r, today) if view == "due" else ""
         over_keys = next((p.get("keys") or [] for p in r.get("parts") or [] if p.get("part") == "overdue"), []) if w else []
         if w and first in over_keys:            # an overdue task first: the overdue count, its line, then the window's count
@@ -1887,7 +1943,7 @@ def view_words(result: dict, rows: dict, today: date, names: dict, *, start: int
     def build(counts, aside):
         co, cm = counts
         said = over[:co] + main[:cm]
-        pieces = [took] if took else []
+        pieces = ([took] if took else []) + lead
         if over:                                # "Two overdue. A, and B." then "Then N due …. C, Thursday."
             items = [_item(k, r, rows, today, names, False, tz)[0] for k in over[:co]]
             pieces.append((T["v_h_overdue_1"] if n_over == 1 else T["v_h_overdue"].format(n=_ncap(n_over)), set()))

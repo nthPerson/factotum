@@ -142,6 +142,13 @@ def test_a_turn_without_a_screen_is_as_before(projects):
     for st in _review_states(projects) + [held, assist(projects, focus=None, lst=None)]:
         for t in lines + ["what's due this week", "move it to friday", "plan it for friday", "what about next week", "later monday"]:
             assert _plain(old.match_in(t, st, today=D, now=now)) == _plain(M.match_in(t, st, today=D, now=now)), (t, st.mode)
+    # V1's review (lead's ruling c): a turn with no screen takes no screen word, in Assist mode too, so every screen-word phrase
+    # is matched exactly as at the base (off the Calendar tab "plan it for that day" goes on to Claude as it did)
+    phrases = _slot_rows() + ["whats due on this day", "whats planned on that day", "what about on the day on screen"]
+    for st in [held, assist(projects), assist(projects, focus=None, lst=None)]:
+        assert st.screen is None
+        for t in phrases:
+            assert _plain(old.match_in(t, st, today=D, now=now)) == _plain(M.match_in(t, st, today=D, now=now)), t
 
 
 def test_review_mode_never_reads_a_screen_word(projects, s, db, cfg, monkeypatch):
@@ -157,12 +164,15 @@ def test_review_mode_never_reads_a_screen_word(projects, s, db, cfg, monkeypatch
                     got = M.match_in(t, x, today=D, now=now)
                     assert got is None or _plain(got) == _plain(old.match_in(t, x, today=D, now=now)), (t, on, screen)
                     assert got is None or getattr(got, "day", None) not in SCREEN_WORDS and getattr(got, "window", None) not in SCREEN_WORDS
-    # Assist mode takes each, whether or not a screen was sent (the turn says why it cannot answer)
+    # Assist mode takes each only when the turn carries a screen (moved on purpose, calendar edit and Talk, 2026-11-28: the
+    # lead's ruling after V1's review; V1 took them whether or not a screen was sent); with none, as at the base
     held = assist(projects, lst=dict(LIST3, view="due", takes_window=True))
-    for screen in (None, WEEK):
-        for t in phrases:
-            got = M.match_in(t, dataclasses.replace(held, screen=screen), today=D, now=now)
-            assert got is not None and (got.day in SCREEN_WORDS or got.window in SCREEN_WORDS), (t, screen)
+    for t in phrases:
+        got = M.match_in(t, dataclasses.replace(held, screen=WEEK), today=D, now=now)
+        assert got is not None and (got.day in SCREEN_WORDS or got.window in SCREEN_WORDS), t
+        got = M.match_in(t, dataclasses.replace(held, screen=dict(WEEK, day=None)), today=D, now=now)
+        assert got is not None, t                                                   # no day selected: still taken, then refused
+        assert _plain(M.match_in(t, held, today=D, now=now)) == _plain(old.match_in(t, held, today=D, now=now)), t
     # a Review-mode turn never hands the screen to Review's turn
     seen = []
     real = T.take
@@ -204,13 +214,18 @@ def test_move_it_to_this_day_stages_the_due_date(s, db, cfg):
 def test_no_selected_day_is_said_and_nothing_is_staged(s, db, cfg):
     _list_on(s, db, TID)
     before = s.cur()
-    for screen in (None, dict(WEEK, day=None)):
-        for t in ("plan it for this day", "move it to that day", "later the day on screen", "i meant this day",
-                  "plan the second one for this day"):
-            out = s.say(t, **({"screen": screen} if screen is not None else {}))
-            assert out.reply == ["No day is selected on the calendar."], (t, screen)
-            assert s.entries() == [] and s.question() is None, t
-            assert s.cur()["token"] == before["token"], t                          # the focus did not move
+    # moved on purpose (calendar edit and Talk, 2026-11-28): with no screen at all the words are no fixed phrase (the lead's
+    # ruling after V1's review), so only a screen with no day selected is refused in these words
+    phrases = ("plan it for this day", "move it to that day", "later the day on screen", "i meant this day", "plan the second one for this day")
+    for t in phrases:
+        out = s.say(t, screen=dict(WEEK, day=None))
+        assert out.reply == ["No day is selected on the calendar."], t
+        assert s.entries() == [] and s.question() is None, t
+        assert s.cur()["token"] == before["token"], t                              # the focus did not move
+    for t in phrases:                                                                # no screen: as at the base, nothing staged
+        out = s.say(t)
+        assert out.reply != ["No day is selected on the calendar."] and out.turn["how"] == "not_understood", t
+        assert s.entries() == [] and s.question() is None, t
 
 
 def test_a_passed_or_far_selected_day_is_refused_in_the_plans_own_words(s, db, cfg):
@@ -254,14 +269,22 @@ def test_whats_due_and_planned_this_day_and_on_screen(s, db, cfg):
     s.say("what's due this week")
     out = s.say("what about these days", screen=WEEK)                               # the list's view, over the days on screen
     assert out.reply == [expected(db, cfg, "due", {"window": span}, "list")["say"]]
-    out = s.say("what's on this day", screen=WEEK)                                  # Task V2's view `day`; here `due`, as before
-    assert out.reply == [expected(db, cfg, "due", {"window": on_fri}, "list")["say"]]
+    # moved on purpose (calendar edit and Talk, 2026-11-28): Task V2 answers "what's on this day" with its view `day`
+    out = s.say("what's on this day", screen=WEEK)
+    assert out.reply == [expected(db, cfg, "day", {"window": on_fri}, "list")["say"]]
+    # the lead's ruling d: in a `<window>` slot a screen-day word may carry a leading "on"
+    for t, view in (("what's due on this day", "due"), ("what about on the day on screen", "due"), ("what's planned on that day", "planned")):
+        out = s.say(t, screen=WEEK)
+        assert out.reply == [expected(db, cfg, view, {"window": on_fri}, "list")["say"]], t
     # the reading itself, pure: views.resolve with and without a screen
     c = connect(db)
     try:
         assert views.resolve(c, cfg, "due", {"window": "this day"}, today=D, screen=WEEK).params == {"window": on_fri}
         assert views.resolve(c, cfg, "due", {"window": "these days"}, today=D, screen=WEEK).params == {"window": span}
         assert views.resolve(c, cfg, "due", {"window": "this day"}, today=D).problem == "no_screen_day"
+        assert views.resolve(c, cfg, "due", {"window": "on this day"}, today=D, screen=WEEK).params == {"window": on_fri}
+        assert views.resolve(c, cfg, "due", {"window": "on on screen"}, today=D, screen=WEEK).problem == "no_window"
+        assert views.resolve(c, cfg, "due", {"window": "on these days"}, today=D, screen=WEEK).problem == "no_window"
         assert views.resolve(c, cfg, "due", {"window": "on screen"}, today=D).problem == "no_screen"
         assert views.resolve(c, cfg, "added", {"window": "on screen"}, today=D, screen=WEEK).problem == "no_window"   # a view that looks back
         assert views.resolve(c, cfg, "due", {"window": "this week"}, today=D, screen=WEEK) == views.resolve(c, cfg, "due", {"window": "this week"}, today=D)
@@ -274,9 +297,13 @@ def test_asks_without_a_screen_or_on_a_passed_day(s, db, cfg):
     def lst():
         return s.row()["list_walk_id"]
     first = lst()
-    for t, screen, said in (("what's due on screen", None, NEW_SAID["no_screen"]), ("what's planned these days", None, NEW_SAID["no_screen"]),
-                            ("what's due this day", None, NEW_SAID["no_screen_day"]),
-                            ("what's planned this day", dict(WEEK, day=None), NEW_SAID["no_screen_day"]),
+    # moved on purpose (calendar edit and Talk, 2026-11-28): with no screen at all the words are no fixed phrase (the lead's
+    # ruling after V1's review); `no_screen` is now said only to the model's view (tests/test_screen_day_view.py)
+    for t in ("what's due on screen", "what's planned these days", "what's due this day", "what's on this day", "what about these days"):
+        out = s.say(t)
+        assert out.turn["how"] == "not_understood" and out.reply not in ([NEW_SAID["no_screen"]], [NEW_SAID["no_screen_day"]]), t
+        assert out.list is None and lst() == first and s.entries() == [], t
+    for t, screen, said in (("what's planned this day", dict(WEEK, day=None), NEW_SAID["no_screen_day"]),
                             ("what's on that day", dict(WEEK, day=None), NEW_SAID["no_screen_day"]),
                             ("what's due this day", dict(WEEK, day="2026-11-17"), NEW_SAID["day_passed"]),
                             ("what's planned for the day on screen", dict(WEEK, day="2026-11-18"), NEW_SAID["day_passed"]),
@@ -359,6 +386,11 @@ def test_the_guide_lists_the_screen_phrases(cfg):
         assert got is not None and (got.kind, got.what) == what, (say, got)
         for st in ("review item assist", "review item"):                            # never in Review mode
             assert M.match_in(say, G.state_for(st, cfg), today=D, now=now) is None, (say, st)
+        # moved on purpose (calendar edit and Talk, 2026-11-28): the entries run in a state carrying a screen; with none the
+        # words are no fixed phrase (the lead's ruling after V1's review)
+        assert e.state in ("calendar start", "calendar focus heard") and G.state_for(e.state, cfg).screen is not None, e
+        plain = "focus heard" if e.state == "calendar focus heard" else "assist start"
+        assert M.match_in(say, G.state_for(plain, cfg), today=D, now=now) is None, say
     assert {k: G.WORDS[k] for k in NEW_GUIDE} == NEW_GUIDE
     assert [e.say for e in G.ENTRIES if e.does_key in NEW_GUIDE] == ["what's due this day", "what's planned on screen", "plan it for this day"]
 
@@ -374,3 +406,49 @@ def test_the_new_words_pass_the_checks():
         assert not any(w in x.lower() for w in ("overdue", "slipped", "late", "missed")), x
     for w in SCREEN_WORDS:
         assert M.normalise(w) == w, w                                               # a slot reads normalised words
+
+
+# --- V1's review: a voice turn on an unheard focus, and a Review-only say with a screen ------------------------------------
+
+def test_a_voice_plan_for_this_day_on_an_unheard_focus_asks_and_holds_the_day(s, db, cfg):
+    s.say("what's overdue", by="voice")
+    cur = s.cur()
+    assert cur["heard"] is False
+    tid = cur["task_id"]
+    out = s.say("plan it for this day", by="voice", screen=WEEK)
+    line = views.say_task(connect(db), cfg, tid, today=D)["say"]
+    assert out.reply == [line, "Plan it for Friday, November twentieth? Yes or no."] and s.entries() == []
+    q = s.question()
+    assert q["args"]["assist"]["what"] == "plan" and q["args"]["assist"]["day"] == FRI      # the screen's day, as an ISO day
+    other = {"from": "2026-11-23", "to": "2026-11-29", "day": TUE}
+    out = s.say("yes", by="voice", showing=q["seq"], screen=other)                        # another screen now: the day asked holds
+    assert out.reply == [f"Staged for {NAMES[tid]}: planned for Friday, November twentieth."]
+    assert _rows(s) == {f"{tid}:plan": RM.plan_entry(tid, FRI)}
+    s.say("undo")
+    s.say("what's overdue", by="voice")
+    out = s.say("plan it for that day", by="voice", screen=WEEK)
+    q = s.question()
+    assert q["args"]["assist"]["day"] == FRI
+    out = s.say("yes", by="voice", showing=q["seq"])                                     # no screen on the answer: the same
+    assert out.reply == [f"Staged for {NAMES[s.cur()['task_id']]}: planned for Friday, November twentieth."]
+
+
+def test_a_review_only_say_is_the_same_with_and_without_a_screen(client):
+    sid = _start(client).json()["session"]["id"]
+    seq = 0
+
+    def say(words, **kw):
+        nonlocal seq
+        seq += 1
+        front = T.front_seen(connect(client.db), client.app.state.cfg, D)
+        r = _say(client, sid, seq, front, text=words, **kw)
+        assert r.status_code == 200, (words, r.text)
+        out = r.json()
+        turn = {k: v for k, v in (out.get("turn") or {}).items() if k not in ("seq", "id", "ms", "at")}
+        return dict(out, turn=turn)
+    for words in ("what's due this day", "plan it for this day", "what's on this day", "what's due on screen", "what's on friday",
+                  "what's due on this day", "repeat"):
+        a = say(words)
+        b = say(words, screen=WEEK)
+        assert set(a) == set(b) == {"turn", "reply", "question", "reread", "pause", "stop", "applied", "tray", "pass", "claude"}, words
+        assert a == b, words

@@ -2169,7 +2169,8 @@ ASSIST_ONLY = ("assistant_view", "assistant_focus", "add_task", "lookup_request"
 FOCUS_TOOLS = ("focus_more", "assistant_status", "walk_move", "focus_decide", "focus_undo", "focus_edit")
 
 _VIEW_DESC = ("Make a list for the owner from one of Factotum's views and say nothing more this turn: `view` is its name (most_important, ready, "
-              "overdue, due, project, fits, waiting, owed, top, slipped, later, freed, added, planned (what he planned to work on in a window, today when none is said), all_open, search, or quick, the quickest of the "
+              "overdue, due, project, fits, waiting, owed, top, slipped, later, freed, added, planned (what he planned to work on in a window, today when none is said), "
+              "day (one day: its calendar events, then what is due or planned that day), all_open, search, or quick, the quickest of the "
               "list he heard by size; Review's own queue is not one: the "
               "owner says back to review); `words` only as the owner said them: project, window (today, this week, next week, by Friday), person, "
               "q (search words), each at most 80 characters, or minutes, a whole number from 1 to 480. Never a task, an id or a number of one: "
@@ -2224,7 +2225,9 @@ def assistant_view(ctx: Context, args: dict) -> dict:
     if t is not None and s["claude_viewed"] == t["seq"]:
         raise ToolError(ASSISTANT_SAID["one_view"])
     today = _rv._today(ctx)
-    r = views.resolve(ctx.conn, ctx.cfg, name, clean, today=today)
+    from .aloud import assist as aloud_assist                   # the screen the turn was said from (calendar edit and Talk): a
+    screen = aloud_assist.screen_of(ctx.conn, ctx.session_id, t["seq"]) if t is not None else None   # window may be "this day"
+    r = views.resolve(ctx.conn, ctx.cfg, name, clean, today=today, screen=screen)
     if r.problem:
         out = {"status": "refused", "problem": r.problem, "understood": r.said}
         if r.candidates:

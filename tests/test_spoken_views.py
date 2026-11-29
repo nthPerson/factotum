@@ -490,7 +490,8 @@ def test_every_view_word_passes_the_spoken_checks(conn, cfg, world):  # noqa: F8
     conn.execute("UPDATE tasks SET counterpart = ? WHERE id IN (SELECT id FROM tasks WHERE status = 'open' ORDER BY id LIMIT 6)",
                  (f"{DIRTY} <dana@evil.example.com>",))
     conn.commit()
-    words = {"due": {"window": "this week"}, "project": {"project": _projects(cfg)["plain"]}, "fits": {"minutes": 60}, "search": {"q": "fix"}}
+    words = {"due": {"window": "this week"}, "project": {"project": _projects(cfg)["plain"]}, "fits": {"minutes": 60}, "search": {"q": "fix"},
+             "day": {"window": "friday"}}           # moved on purpose (calendar edit and Talk, 2026-11-28): the view `day` needs one day
     said = 0
     for name in views.NAMES:
         if name == "review":

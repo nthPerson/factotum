@@ -331,11 +331,15 @@ SCREEN_MAX_DAYS = 400                      # the longest span a screen may hold,
 _ISO_DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 
 
-def screen_word(text) -> str | None:
-    """"day" for a SCREEN_DAY word, "span" for a SCREEN_SPAN word (case and outer or doubled spaces aside), else None."""
+def screen_word(text, *, window: bool = False) -> str | None:
+    """"day" for a SCREEN_DAY word, "span" for a SCREEN_SPAN word (case and outer or doubled spaces aside), else None. With
+    `window` (a window's words: "what's due on this day"), a SCREEN_DAY word may carry a leading "on " (the lead's ruling after
+    V1's review); a SCREEN_SPAN word never does ("on on screen" is none)."""
     if not isinstance(text, str):
         return None
     t = " ".join(text.lower().split())
+    if window and t.startswith("on ") and t[3:] in SCREEN_DAY:
+        return "day"
     return "day" if t in SCREEN_DAY else "span" if t in SCREEN_SPAN else None
 
 
@@ -368,12 +372,12 @@ def screen_day(screen) -> date | None:
 
 
 def screen_window(text, screen, today: date) -> "Window | str | None":
-    """A screen word read against the screen: None when `text` is no screen word; else a Window, or the problem (one of
-    SCREEN_PROBLEMS). A SCREEN_DAY word is the selected day as "on <day>" reads it (`no_screen_day` with none selected,
-    `day_passed` before today); a SCREEN_SPAN word the days shown from today on (L8: a span that began before today is read
+    """A screen word read against the screen: None when `text` is no screen word (a window's: "on this day" is one); else a
+    Window, or the problem (one of SCREEN_PROBLEMS). A SCREEN_DAY word is the selected day as "on <day>" reads it
+    (`no_screen_day` with none selected, `day_passed` before today); a SCREEN_SPAN word the days shown from today on (L8: a span that began before today is read
     from today), `SCREEN_KEY`, starting today when it began today or before (`no_screen` with no screen, `day_passed` when
     its last day is before today). Pure; never raises."""
-    kind = screen_word(text)
+    kind = screen_word(text, window=True)
     if kind is None:
         return None
     got = screen_span(screen)

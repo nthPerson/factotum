@@ -660,6 +660,10 @@ def _assist_message(conn, cfg: dict, today: date, s: dict, *, session_id: int, s
            "walk": _walk_out(conn, cfg, today, s, seq), "question": ask, "card": _card_out(conn, session_id),
            "stats": stats_voice.understood(last) if last is not None else None, "just_said": just, "since": since,
            "taps": taps, "today": _today_out(cfg, today)}
+    from . import assist
+    scr = assist.screen_of(conn, session_id, seq)               # calendar edit and Talk (2026-11-28): the Calendar tab's days and
+    if scr is not None:                                         # the day selected, only when the turn was said from it, so a turn
+        msg["screen"] = scr                                     # without one is the message it was
     if foc is not None or lst is not None or foc_others or (just and just["others"]) or ask or (msg["card"] or {}).get("kind") == "finding":
         msg["data"] = review_mcp.DATA                           # a finding's claims are a web page's words (stage 4)
     return msg
@@ -2017,7 +2021,8 @@ class Assistant:
                 words = {k: (v.strip() if isinstance(v, str) else v) for k, v in words.items()}
                 if name not in views.VIEWS:
                     return
-                rv = views.resolve(conn, cfg, name, words, today=t.today)
+                from . import assist
+                rv = views.resolve(conn, cfg, name, words, today=t.today, screen=assist.screen_of(conn, t.sid, t.seq))
                 if rv.problem:
                     return
                 res = views.run(conn, cfg, name, rv.params, today=t.today, keep_rows=True)

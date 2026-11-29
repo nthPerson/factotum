@@ -1198,10 +1198,19 @@ def _walk(T: _T, m, loose: bool) -> None:
 
 # --- views ------------------------------------------------------------------------------------------------------------
 
+_WHATS_ON = re.compile(r"whats on (?:for )?\S")       # the rows "whats on <window>" and "whats on for <window>", as matched
+
+
 def _view_ask(T: _T, m, loose: bool) -> None:
-    T.out.set("matched", m.view)
+    """A view asked by a fixed row. "what's on this day" (the row "whats on <window>" or "whats on for <window>" with a screen-day
+    word: calendar edit and Talk, 2026-11-28) answers the view `day`, the day's events then its tasks; any other window on those
+    rows answers `due`, as before."""
+    view = m.view
+    if view == "due" and isinstance(m.words, str) and _WHATS_ON.match(m.words) and dates.screen_word(m.window, window=True) == "day":
+        view = "day"
+    T.out.set("matched", view)
     words = {k: v for k, v in (("window", m.window), ("project", m.project), ("minutes", m.minutes)) if v is not None}
-    _view(T, m.view, words, m.shape)
+    _view(T, view, words, m.shape)
 
 
 def _view(T: _T, name, words: dict, shape) -> None:

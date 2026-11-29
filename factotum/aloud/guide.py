@@ -89,6 +89,7 @@ WORDS: dict[str, str] = {
     # calendar edit and Talk (2026-11-28): a slot said in the calendar's screen words, on the Calendar tab
     "d_screen_day": "Lists that for the day you selected on the calendar.",
     "d_screen_span": "Lists that for the days the calendar shows.",
+    "d_day": "Reads the day you selected on the calendar. Its events first, then what is due or planned.",
     "d_planned_today": "Lists what you planned for today.",
     "d_fits": "Picks a task that fits that much time.",
     "d_project_list": "Lists the tasks of that project.",
@@ -329,11 +330,14 @@ def build_entries() -> tuple[Entry, ...]:
         slot = {"window": _SLOT["window_b"]} if pattern == "whats on <window>" else {"project": "{project}"}
         E(Entry("lists", _fill(pattern, **slot), d, "assist start", ("view", "view"), ("VIEW_ASKS", pattern)))
     # calendar edit and Talk (2026-11-28): a window said in the calendar's screen words (dates.SCREEN_DAY / SCREEN_SPAN, their
-    # first word each), on rows listed above: one more entry each, the row's own pattern with the slot so filled
+    # first word each), on rows listed above: one more entry each, the row's own pattern with the slot so filled, run in a state
+    # that carries a screen (the words are fixed phrases only on a turn from the Calendar tab); "what's on this day" is the view
+    # `day` (Task V2)
     for pattern, d, word in (("whats due <window>", "d_screen_day", dates.SCREEN_DAY[0]),
-                             ("whats planned <window>", "d_screen_span", dates.SCREEN_SPAN[0])):
+                             ("whats planned <window>", "d_screen_span", dates.SCREEN_SPAN[0]),
+                             ("whats on <window>", "d_day", dates.SCREEN_DAY[0])):
         if pattern in M.VIEW_ASKS:
-            E(Entry("lists", _fill(pattern, window=word), d, "assist start", ("view", "view"), ("VIEW_ASKS", pattern)))
+            E(Entry("lists", _fill(pattern, window=word), d, "calendar start", ("view", "view"), ("VIEW_ASKS", pattern)))
     refs = (("the <nth> one", "d_nth", "list heard"), ("number <num>", "d_nth", "list heard"), ("that one", "d_that", "focus heard"),
             ("which one was that", "d_which", "focus heard"), ("whats its number", "d_number", "focus heard"),
             ("whats next", "d_ref_next", "list heard"), ("and after that", "d_ref_next", "list heard"),
@@ -374,7 +378,7 @@ def build_entries() -> tuple[Entry, ...]:
             st = "list heard" if "<nth>" in pattern else "focus heard"
             E(Entry("changes", _fill(pattern, project="{project}"), d, st, ("change", M.CHANGES[pattern]), ("CHANGES", pattern)))
     if "plan it for <day>" in M.CHANGES:                    # the plan for the day selected on the calendar (2026-11-28)
-        E(Entry("changes", _fill("plan it for <day>", day=dates.SCREEN_DAY[0]), "d_c_plan_screen", "focus heard",
+        E(Entry("changes", _fill("plan it for <day>", day=dates.SCREEN_DAY[0]), "d_c_plan_screen", "calendar focus heard",
                 ("change", M.CHANGES["plan it for <day>"]), ("CHANGES", "plan it for <day>")))
     # --- adding (CAPTURES: the lead from the table, the rest written here once)
     for lead in M.CAPTURES:
@@ -467,8 +471,10 @@ NOT_LISTED: dict[str, str] = {
 }
 
 
-def _states(cfg: dict) -> dict:
+def _states(cfg: dict, today: date | None = None) -> dict:
     projects = S.projects_of(cfg)
+    day = (today or definitions.today(cfg)).isoformat()
+    screen = {"from": day, "to": day, "day": day}                              # a turn from the Calendar tab, its day selected
     heard = {"kind": "task", "open": True, "heard": True}
     lst = {"n": 3, "read": 3, "page_left": True, "view": "due", "takes_window": True}
     opts = lambda *ids: [{"id": i, "words": _tpl("o_card_dismiss" if i == "dismiss" else f"o_{i}")} for i in ids]
@@ -496,6 +502,8 @@ def _states(cfg: dict) -> dict:
         "review question": rv("item", opts("done", "keep", "later", "drop"), question="decide"),
         "assist start": base,
         "focus heard": replace(base, focus=heard),
+        "calendar start": replace(base, screen=screen),                        # calendar edit and Talk: a turn carrying the screen
+        "calendar focus heard": replace(base, focus=heard, screen=screen),
         "list heard": replace(base, focus=heard, list=lst),
         "stepping": replace(base, focus=heard, list=lst, stepping=True),
         "card just said": replace(base, card={"id": 1, "kind": "task", "heard": True}),
@@ -513,7 +521,7 @@ def _kind_options(cfg: dict) -> list[dict]:
 def state_for(name: str, cfg: dict, today: date | None = None) -> S.MatchState:
     """The matcher state an entry is run in (`MatchState`: Review's options for a Review state). Built here and read only by
     the test that runs every entry through the real matcher."""
-    return _states(cfg)[name]
+    return _states(cfg, today)[name]
 
 
 def example_project(cfg: dict) -> str | None:
