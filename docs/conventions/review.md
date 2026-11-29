@@ -321,6 +321,6 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
   `mcp_server.aloud_names`, `assistant_edit`'s `edit_review`, `review_mcp.edit_many`; details in `voice.md` and `assistant.md`): the screen reaches only `assist.take`, so `turns.take` and the Review sentence path never see it, and a
   Review-only session answers a say the same with and without a `screen`; a session started for Review only is never offered the tool, and a turn that OPENED in Review mode and later became Assist mode (by calling `assistant_view`)
   is refused it too. `review_mcp.edit` (`focus_edit`) answers key for key and word for word as at `c9cae66` in both modes: its op-building moved into `_edit_ops` and its answers are proven against that commit (7 Review cases). A
-  database without the new column answers every Review route and tool key for key as before (`screen_of` never raises on a file without it). Tests: `tests/test_screen_voice.py::test_review_mode_never_reads_a_screen_word`,
+  database without the new columns answers every Review route and tool key for key as before (`screen_of` never raises on a file without it). Tests: `tests/test_screen_voice.py::test_review_mode_never_reads_a_screen_word`,
   `::test_a_review_only_say_is_the_same_with_and_without_a_screen`, `tests/test_assistant_edit.py::test_it_is_refused_in_review_mode_and_with_the_switch_off`, `::test_review_modes_focus_edit_answers_as_at_the_base`,
   `::test_a_review_only_session_lists_and_answers_as_before`; the golden walk and the said recording pass unedited.

@@ -3514,8 +3514,8 @@ with Edit opening Due date…, Reminder…, Pin to Top / Unpin, Snooze to tomorr
 overflow ("+N due", "+N planned", "+N events", "+N more"); a click on a day selects it; Talk and its stack are drawn on the Calendar tab and each Assist turn sent from it carries the calendar's screen; by voice "plan it for this day",
 "what's due on screen", "what's on this day" and "move everything I planned for Friday to Saturday" now work in Assist mode. **What ships:** code, the page (`app.js`, `app.css`, `index.html`), four prompt lines for the screen and four
 for the multi-task tool, and the voice guide's entries. **Nothing is paid beyond what a voice sentence already costs** (no Claude run kind, no budget, the existing `aloud-turn` line), **there is no Settings key**, **there is NO data change
-and ONE additive column**: `aloud_turns.screen_json` (TEXT, in `db.MIGRATIONS`, created at the start by `init_db`; no version bump, `PRAGMA user_version` stays 3). **The previous build serves the migrated file**: it never names the
-column, so the back-out needs no restore. `__main__._not_migrated` now also names `aloud_turns.screen_json` for an older file. A backup is taken first all the same (the habit, and the only change to the file is the column).
+and THREE additive columns**, all of `aloud_turns`: `screen_json`, `claude_mode` and `named_json` (TEXT, in `db.MIGRATIONS`, created at the start by `init_db`; no version bump, `PRAGMA user_version` stays 3). **The previous build serves the migrated file**: it never names
+the columns, so the back-out needs no restore. `__main__._not_migrated` now also names a missing one of them for an older file. A backup is taken first all the same (the habit, and the only change to the file is the columns).
 **No connector's or skill's tool list changed: nothing to upload** (`assistant_edit` is Assist mode's only and in neither list, as the stats tool is; `tests/test_assist_schema.py` pins both lists byte for byte). The page reloads and a live voice
 session ends at the restart.
 
@@ -3536,7 +3536,7 @@ edits this paragraph at the release with the commit, the time, the backup's name
 **After the deploy** (all GETs and read-only queries; nothing writes):
 
 - `systemctl show -p MainPID -p NRestarts -p ActiveState factotum`: a new PID, `NRestarts` one higher, `active`, the same PID 20 s later; `journalctl -u factotum -n 30 --no-pager`: "Application startup complete" and no `Traceback`.
-- `PRAGMA user_version` is still `3` and the column is there: `.venv/bin/python -c "import sqlite3;c=sqlite3.connect('file:$DB?mode=ro',uri=True);print(c.execute('pragma user_version').fetchone()[0]);print([r[1] for r in c.execute('pragma table_info(aloud_turns)')][-1])"` prints `3` and `screen_json`.
+- `PRAGMA user_version` is still `3` and the columns are there: `.venv/bin/python -c "import sqlite3;c=sqlite3.connect('file:$DB?mode=ro',uri=True);print(c.execute('pragma user_version').fetchone()[0]);print([r[1] for r in c.execute('pragma table_info(aloud_turns)') if r[1] in ('screen_json','claude_mode','named_json')])"` prints `3` and the three names.
   `curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8750<route>` prints `200` for `/api/tasks`, `/api/lists`, `/api/review`, `/api/tray`, `/calendar`, `/api/calendar?from=<a Monday>&to=<the Sunday>` and `/api/voice/guide`.
 - The Calendar tab is second: the tabs along the top of the page read Today, Calendar, Review, Chat, Search, Timeline, Projects, Stats, Log, Settings in that order, and the header shows no date (`curl -s http://127.0.0.1:8750/ | grep -c today-label` prints `0`).
 - `/api/aloud/say` refuses a malformed screen: on a COPY (`serve --port 8751 --no-scheduler --no-claude`, never the live service) a `POST /api/aloud/say` with `Content-Type: application/json` and a body of `{"session_id": 1, "seq": 1, "front": "",
@@ -3549,14 +3549,14 @@ edits this paragraph at the release with the commit, the time, the backup's name
 
 **Back out** if something is wrong after the start. ONE step FIRST: no Claude run in flight (`ps -eo pid,args | grep '[c]laude -p'`, one look). THEN the previous commit and a restart: `git -C "$CHECKOUT" status --porcelain` (it must
 print nothing), `git -C "$CHECKOUT" reset --hard c9cae66` (the commit the service ran before this release, or the commit it was at if a later one was deployed first), then end the service's main PID on the guarded line. **The backup is not
-needed**: the build before reads the migrated file unharmed (the column is NULL for every turn and is never read), and the tray rows this release stages are `<id>:plan`, `<id>:due`, `<id>:r` and the like, which every earlier build reads.
+needed**: the build before reads the migrated file unharmed (the three columns are never read by it), and the tray rows this release stages are `<id>:plan`, `<id>:due`, `<id>:r` and the like, which every earlier build reads.
 Only if the file itself were damaged: stop the service first, restore the backup taken before the deploy, then start it. The page goes back to the tab order, Month's single "+N more" and a pop-up with Done, Move plan… and Open; the voice
 goes back to not knowing a screen, "what's on this day" and `assistant_edit`. A live session ends at the restart.
 
 **The checks of this release** (2026-11-29; what the lead saw; the lead fills this block at the release).
 
 **The suite's whole runs.** The baseline, `c9cae66`: **6809 passed, 2 skipped**. On `b160700` (both tracks merged, first whole run, `-n 8`): **6942 passed, 4 failed, 2 skipped** in 11 min 15 s; the four were pins the work moved on purpose
-(the calendar CSS's `:has` count, `aloud_turns.screen_json` in two `tests/test_holding_cards.py` tests, and a key of `mcp_server.py` tripping a Review pin that V3's fix round renamed), fixed. On the final head: <the lead fills the final count>.
+(the calendar's layout-rule count, the additive columns of `aloud_turns` in the old-file comparison, twice, in `tests/test_holding_cards.py`, and a flag name of the new tool that tripped a Review pin: the tool's flag was renamed, that pin did not move), fixed; V3's fix round then added two more columns, which `tests/test_aloud_session.py` and `tests/test_holding_cards.py` follow. On the final head: <the lead fills the final count>.
 The protected files (`tests/golden/`, `tests/frozen/`, `tests/js/`, `tests/review_parity.py`, `tests/review_said.py`, `factotum/aloud/turns.py`, `tests/test_aloud_page.py`) are untouched; the said recording and the golden walk pass unedited;
 `tests/test_aloud_page_parity.py` gained three `EQUIVALENT` entries and nothing else.
 
@@ -3579,7 +3579,7 @@ and the first time he talks on the Calendar tab at real tasks.
    cannot be said is counted ("One event.") and never named.
 2. **"Plan it for this day"** and **"move it to this day"**: as "plan it for Friday" does, on the day selected; with none selected "No day is selected on the calendar."; a passed day "That day has passed." or the plan's own sentence.
 3. **A sentence to Claude that changes tasks by name**: Factotum says after Claude's words "Staged for <name>: <changes>." for one task, or "Staged for three tasks." then each task's line and "Say apply to save them, or undo to take
-   them back."; "undo" takes the whole call back ("Taken back the changes to three tasks."). A turn that read someone's mail, a message or a web page first says "I read someone else's words in this turn, so nothing was staged. Say the change again."
+   them back."; "undo" takes the whole call back ("Taken back the changes to three tasks."). A turn that read someone's mail, a message, a recording, the calendar, one of your sources or a web page first says "I read someone else's words in this turn, so nothing was staged. Say the change again."; a turn that also added a task says "A task was added in this turn, so nothing was staged. Say the change again."; and a change that replaces one you staged on the page adds "This replaces a change you made on the page." once.
 4. **Nothing else changes**: Review aloud answers word for word as before, and a turn sent from any other tab is the request it was.
 
 ## 19. Notifications from the app
