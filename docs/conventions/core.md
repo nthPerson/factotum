@@ -416,3 +416,16 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
   enum (`plan` added) put back, each new entry must equal the old one as a whole and sit at the same place among the names both lists hold, so a third difference cannot pass. The skill's version moved to
   2026-11-28 (SETUP says the zips are uploaded again). Tests: `tests/test_assist_schema.py::test_the_connectors_and_the_skills_tools_list_is_bb3ab54s_byte_for_byte`,
   `tests/test_planned_connectors.py::test_the_validator_takes_a_plan_and_refuses_what_the_op_would`, `::test_one_apply_changes_call_creates_a_task_and_plans_it_by_its_ref`.
+- **`GET /api/calendar` is a read route on `_read_conn()`** (2026-11-28, the Calendar tab, stage 2; `api.py`, `calendar_view.read`, `span`, `WORDS`): one read transaction (BEGIN, rollback in a `finally`, only when the
+  connection has none open), never `commit_lock`, never Google, no press entry (a GET), and a bad span or `detail` is a 400 with `calendar_view.WORDS`' sentence (never a 401, 403 or redirect). The statement count is
+  independent of the span (about 50 for `days`, 29 for `counts`: do not add a per-day or per-task query). Every task's detail carries `staged_fields` (which of `STAGED_FIELDS` the tray lays over, read from the same rows
+  `views.overlay` lays from), so the page marks a staged name, project, size, date or flag without a second rule. A task's name, a why-now, a link's name, a reminder's label and an event's title ride only as data in
+  fields, never inside a sentence of the module's. Tests: `tests/test_calendar_route.py::test_a_read_writes_nothing`, `::test_the_span_and_the_detail_are_checked`, `::test_the_layout_reads_only`,
+  `::test_a_staged_edit_of_a_chips_field_is_marked`, `::test_counts_agree_with_the_days`, `::test_the_words_pass_the_forbidden_list`.
+- **The calendar's finished and created come from `stats.facts`** (2026-11-28; `calendar_view.read`): one `stats.read` per answer, the same reading the Stats panels make, so a day's finished figure agrees with the Stats
+  flow panel's by construction; a dropped, faded or lapsed task is not drawn as finished (its `finished_day` is null), a closed task's due date is not drawn (C16), and a create taken back by Undo is left out of Created.
+  Tests: `tests/test_calendar_route.py::test_finished_agrees_with_stats` (every day of the Stats world compared with Stats' own one-day answer), `::test_due_is_drawn_for_open_tasks_only`,
+  `::test_days_around_midnight_and_the_zone_offset`.
+- **`__main__._not_migrated` names the first TWENTY-EIGHT missing items** (2026-11-28; `calendar_events` is the new one: one additive table and one index, no column, `user_version` stays 3, no backup): the exact
+  table-set pins of `tests/test_holding_cards.py`, `tests/test_assist_schema.py` and `tests/test_handoff_schema.py` gained the table on purpose. Tests: `tests/test_calendar_events.py::test_a_fresh_database_has_the_table_and_index`,
+  `tests/test_holding_cards.py::test_the_cards_table_is_additive`.

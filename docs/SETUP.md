@@ -3327,6 +3327,113 @@ copy). Paid checks: none belong to this stage. A plan proposed by a real chat tu
    The words stay "Hard deadline" and "Soft date" in the editor; a date set on an undated task starts Soft.
 6. **Defaults you can change in a line:** none; the plan has no setting. A plan is for today or a later day, at most 366 days ahead, and a past day is refused with "A plan is for today or a later day."
 
+**This release: the Calendar tab (stage 2 of three; built 2026-11-28, branch `calendar-tab`, stacked on `planned-day`; design `docs/superpowers/specs/2026-11-28-calendar-and-planned-day-design.md` §6 and §10, plan
+`docs/superpowers/plans/2026-11-28-calendar-tab-stage-2.md`).** A tenth tab, "Calendar", after Timeline (and the address `/calendar`): what is due, planned, made and finished, and your Google Calendar events, on a day, in
+five zooms (Day, 3 days, Week, Month, Year), with a pop-up on every chip, a panel "Not on a day yet" to drag from onto a day, and a phone layout. **This release comes AFTER "This release: the planned day (stage 1)"**: the
+branch holds stage 1's commits beneath its own, and stage 2 reads stage 1's plans, so release stage 1 first (or merge both in order) and check stage 1's list before this one. **What ships:** one additive table
+(`calendar_events`) and one index; the sweep storing the events it fetched; a new daily job, `calendar_keep` (one wide read of Google Calendar, 90 days back and 370 ahead, free); the window `fetch_events` sends is now the
+owner's wall clock (which also corrects the window the brief, the planner, the recording sync and `calendar-check` ask for); `GET /api/calendar` (read only); the tab. **Nothing is paid** (no Claude run kind, no budget),
+**there is no Settings key**, **no backup is needed** (the habit only), and **no connector, tool description or skill changes** (no zip to upload for the planner skill, no reconnect). **The migration is additive**:
+`calendar_events` and `idx_calendar_events_start` are created at the start (`db.SCHEMA`), no column is added to any table, `PRAGMA user_version` stays 3, `__main__._not_migrated` now names twenty-eight, and the build
+before runs beside the table without reading it. The page reloads (`app.js`, `app.css`, `index.html`) and a live voice session ends at the restart. [LEAD: the ops skill's new row for the job `calendar_keep` (the brief names
+`skills/factotum-ops/SKILL.md`, "The Calendar tab" table after the task stats one, and the version line moved to the day it is committed) was not written by this documents task, whose rule forbade files under `skills/`; add it,
+and if it is added, say here that the ops skill's zip is uploaded again (§14: "After a deploy that changes `skills/`").]
+
+**FOR THE OWNER: your file.** Two optional file-only keys under `sources.calendar` in `config/factotum.yaml`, each with a default in the code that is what the example file shows, so **nothing needs adding**:
+`keep_days_back: 90` and `keep_days_ahead: 370` (how far back and ahead the Calendar tab's events are kept). **The calendar input must be on** (`sources.calendar.enabled`) for events to appear
+and for the daily job to run; with it off the tab still works and has no Events pill. The first sweep after the restart stores the next two weeks of events; the wide fetch, which has never run, runs at the first
+scheduler tick after the restart (a daily job is due once the day has begun and has not run that day), and then once each day (an hour's retry if it fails). Until it has run, events outside the sweep's window are not drawn and no "Events are kept from…" sentence is said.
+
+**Before the deploy.** The usual two checks: no Claude run in flight (`ps -eo pid,args | grep '[c]laude -p'`, ONE look) and no local hand-off live (`curl -s http://127.0.0.1:8750/api/handoff/live` lists none)
+unless linger has been seen; and your own backup through the backup API (the source opened read-only) into `data/backups/`, checked to open at version 3.
+
+**The deploy.** The migration is additive, so there is no stop-first rule. The one guarded line of "The deploy, step by step" (the merge pinned to the reviewed commit, its full SHA, never the branch
+name, and the restart on ONE guarded line, written out above for "This release: hand-off approval" and used as it stands for the release sections since) is used as it stands. `CHECKOUT` is the main checkout the service runs
+from and `DB=$CHECKOUT/data/factotum.db`; check that the main checkout is clean and at the deployed commit (stage 1's release, once it has happened) and that the reviewed commit follows it, then run the line. **Not deployed yet
+(2026-11-28): the release waits for the owner's word, and for stage 1's.** The commit to pin is the head of `calendar-tab` whose only changes after the reviewed code are documents; its full SHA, and the day and time of the
+deploy, are written here at the release. [LEAD: the reviewed code commit (`f9badf2` is the head of the five tasks; the whole-stage review's fix pass moves it), the pinned SHA, and the day and time of the deploy.] The
+after-checks are the list under "After the deploy".
+
+**After the deploy** (all GETs and read-only queries; nothing writes except the one step marked):
+
+- `systemctl show -p MainPID -p NRestarts -p ActiveState factotum`: a new PID, `NRestarts` one higher, `active`, the same PID 20 s later; `journalctl -u factotum -n 30 --no-pager`: "Application startup complete" and
+  no `Traceback`.
+- `PRAGMA user_version` is `3`, and the table exists: `.venv/bin/python -c "import sqlite3;c=sqlite3.connect('file:$DB?mode=ro',uri=True);print(c.execute('pragma user_version').fetchone()[0], c.execute('select count(*) from calendar_events').fetchone()[0])"`
+  prints `3` and a count (`3 0` straight after the start; with the calendar on, a few minutes later the first sweep has stored the next two weeks, so the count is above 0, and after the wide fetch it is higher still). `curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8750<route>` prints `200` for `/calendar`, `/api/tasks`, `/api/lists`, `/api/review` and `/api/tray`, and for
+  `/api/calendar?from=2026-11-16&to=2026-12-20&detail=days` (use the owner's real dates; a day written another way, or a span over 400 days, answers 400 with its sentence).
+- Events: with the calendar input on, the first sweep (within `sweep_minutes`, 30) logs as before and the table fills; **the daily wide fetch** shows in Log as the job `calendar_keep` with a line like "kept N events from
+  <day> to <day>; R removed, P pruned" (counts and days only, never a title) at the first scheduler tick after the restart (then once a day; an hour's retry on failure), and `state.calendar.kept` then holds the kept window (the tab says "Events are kept from…" once
+  under the bar when a span leaves it). Nothing in that line names an event.
+- The tab: open `/calendar`. It is the tenth tab after Timeline; Month opens with the week before today's, today's and three after, and the Top list is not drawn beside it. With no plans yet the panel "Not on a day yet"
+  lists every open task. Hover a chip: the pop-up shows its number, name and dates and sends nothing (in the browser's network view, only `GET /api/calendar` is seen).
+- One write, by your own hand: drag a task from the panel onto a day, or press a day under "Plan for…" in a pop-up, and Apply in the tray; the chip then sits on that day, History says "Planned for <day>.", and Undo takes
+  it away. (This writes one batch; it is the one step of this list that is not a read.)
+- With the calendar input off, `GET /api/calendar` answers `events_on: false` and no event, and the tab draws without the Events pill.
+
+**Back out** if something is wrong after the start. ONE step FIRST: no Claude run in flight (`ps -eo pid,args | grep '[c]laude -p'`, one look). THEN the previous commit and a restart: `git -C "$CHECKOUT" status
+--porcelain` (it must print nothing), `git -C "$CHECKOUT" reset --hard <the deployed commit>`, then end the service's main PID on the guarded line. **Nothing is restored**: the table `calendar_events` and
+`state.calendar.kept` stay in place, unused, with whatever events were kept (a later release reads them again); no other state row or file was made. The build before answers every route as it did; `/calendar` is a
+404 again, the sweep keeps its events in memory and calls nothing wider, and there is no `calendar_keep` job. The file's two keys are ignored by the older build. A live session ends at the restart. The back-out as tried is below.
+
+**The checks of this release** (2026-11-28; what the lead saw).
+
+**The suite's whole runs.** The baseline, stage 1's final code (`f5f00d5`): **6643 passed, 2 skipped**. On `f9badf2` (Tasks 1 to 5, the final code of the five tasks): **6711 passed, 2 skipped** in 10 min 2 s with `-n 8`.
+[LEAD: the whole-stage review's fix pass (if any), and the second whole run on the final code: its count, its time and whether any test failed only in parallel.] The protected files (`tests/golden/`, `tests/frozen/`,
+`tests/js/`, `tests/review_parity.py`, `tests/review_said.py`, `factotum/aloud/turns.py`, `tests/test_aloud_page.py`, `tests/test_aloud_page_parity.py`) are untouched, and no glue statement of the page changed: the three
+document listeners (`keydown`, `click`, `dragend` and `drop`) and the `load()` generation were each checked against the two aloud page tests, unedited, before the next was built.
+
+The pins moved on purpose (the builders' reports): the exact table-set pins of `tests/test_holding_cards.py` (two tests), `tests/test_assist_schema.py::test_a_database_made_by_bb3ab54_gains_the_columns_and_keeps_its_rows` and
+`tests/test_handoff_schema.py` (two tests), each gaining `calendar_events`; `__main__._not_migrated` (28); the tab-list pins `tests/test_settings_nav.py` `ORDER`, `tests/test_stats_page.py` (the order and its `CONSTS`) and the
+harness `TABS` of `tests/test_public_page.py` (`calendar` after `timeline`); and `tests/test_assist_page.py::test_nothing_of_the_voice_sits_at_the_bottom_of_a_phone`, which gained ONE named, dated allowance for lines whose every
+selector ends in `.calbottom` (the page's convention is that a new bottom bar joins the bottom rules; the comparison with 8fb301c still fails on any other added line, checked). `tests/test_core.py::test_calendar_fetch_parses_google_events`
+and `tests/test_stats_schema.py::test_nothing_was_added_to_tasks` are unedited and green.
+
+**The one live check of Google's answer** (the lead, from the main checkout, one GET for the next 14 days, printing keys, types and counts only): 200, 12 items, no page token; timed starts are 25-character strings ending in the
+owner's offset, each with an end; all-day starts are 10-character strings and a one-day event's `end.date` is the day after; every status `confirmed`; no event carries attendees; every link is `https`. The fake's shape holds.
+
+**The route's cost**, on a fresh backup-API copy of the owner's data (about 500 tasks, 54 open; 300 made-up events put into the copy), served from the worktree: a Month (35 days, `days`) 30 ms and 63.8 KB (172 events, 19 due,
+40 finished, 41 created, 4 reminders listed); a Year (`counts`) 20 ms and 7.9 KB; one day 21 ms and 40.2 KB; a span over 400 days answered 400 "A calendar read spans at most 400 days."; the reads wrote nothing. About 50 SQL
+statements for `days` and 29 for `counts`, whatever the span.
+
+**The rehearsal.** Two backup-API copies of one moment of the live database; the deployed build (unpacked from `git archive 866f23c`) on port 8752 against one, the new build from the worktree on port 8751 against the other, both
+`--no-scheduler --no-claude` with `PATH=/usr/bin:/bin`, the owner's config read and never edited, never `tick`. **With no plans** the new build answers as the deployed one: the brief byte for byte (46 lines); `GET /api/tasks?status=open`
+(54 rows each), `GET /api/review` and `GET /api/lists` equal but for stage 1's two PD1 groups; `/calendar` is a 404 on the deployed build and a 200 on the new one; `GET /api/calendar` for a Month 200 in 28 ms and for a Year 200 in 20 ms,
+`events_on` true, `kept` null (no wide fetch on a copy), 19 due, 40 finished, 41 created and 4 reminders; no table changed by the reads; four bad asks (a missing day, a span over 400 days, `from` after `to`, a bad `detail`) each 400 with
+its sentence. Nothing ran on the copies.
+
+**The back-out as tried.** The deployed build served the migrated copy: `GET /api/tasks`, `/api/review` and `/api/lists` answered 200; `calendar_events` and `task_plans` stayed in place and unread; `user_version` stayed 3.
+
+**The looks** (the lead, on copies served from the worktree on port 8751 with `--no-scheduler --no-claude`, made-up events and plans put into the copies; screenshots kept outside git). After each of Tasks 3, 4 and 5, at 1440 px light
+and 390 px dark: the tab is tenth; the bar, the zoom control and the pills as in the approved mockup; Month with events as time and title, hard and soft due marks, planned chips with the size, a dashed passed plan, counts
+at the foot; all pills on names everything, all off gives counts only; Year twelve months, grey behind and teal ahead, red dots, today outlined; Week, 3 days and Day with the strip, the grid and the cards; the pop-up on a hover, pinned
+by a click, Move plan… opening the picker inside it; a day pressed stages "Task-N planned for Fri Dec 4" and the chip moves at once; a line dragged from the panel onto a day stages a plan and the panel's count drops; a count lists a day's
+items in the pop-up's frame; on the phone the marks, the day's list, Week's strip with the hour grid, the bottom bar yielding to the tray and its sheet. The requests seen were the calendar route and, for the stagings, `tray/ops`.
+No console or page error in any step. The looks changed the design in the places SPEC §9 "The Calendar tab" names (no Top rail on the tab, no due time in Month, Year's own pills, the hours rule for timed dues and reminders, "+N more" to
+the Day view). [LEAD: the looks after the fix pass and after the whole-stage review, with the owner's real data, light and dark.]
+
+**The whole-stage review and its fix pass.** [LEAD: one Opus reviewer's findings on `d88db63..f9badf2`, the one fix pass, its commit, and what was carried to OPEN_POINTS.] The per-task reviews (one round each) found: Task 1,
+nothing that needed a fix (three small items listed); Task 2, that a firm or soft change staged through the editor was drawn as not staged (fixed: `staged_fields` on every task's detail), a circular Stats agreement test and
+no test of the Year's counts against the days (both fixed); Task 3, nothing Critical or Important (the lead's look added three rulings, and the review's items were fixed: an interim cap, "+N more", the stale mark's race, a
+Year day's label); Task 4, nothing Critical (fixed: a timed due or a reminder outside the hours, a cap of twelve cards in Day, the grid's scroll, a null start); Task 5, that the pop-up's placement ignored the tray and that an
+answer arriving while a Day card's date box had the focus destroyed the box (both fixed with five smaller items, and the bottom pin as the lead ruled).
+
+**What cannot be rehearsed free, said plainly:** the sweep's store and the daily wide fetch against real Google (a `tick` on a copy is never run; the suite's fake transport and the one live shape check cover them, and the
+first real wide fetch is the first time it runs), your own phone and the installed app, and the feel of hover and of dragging with a real mouse (the looks drove them by script). Paid checks: none belong to this stage.
+
+**What you will see** (each line checked against the code of this release):
+
+1. **A Calendar tab** after Timeline, opening on Month at today with Due, Planned and Events named and Created and Finished counted. With the calendar input on, your events appear as a time and a title (events outside what is
+   kept are not drawn, and the tab says where the kept days begin and end); with it off, there is no Events pill. Declined events are never drawn.
+2. **The panel "Not on a day yet · N"** at the right of Month, Week, 3 days and Day: your open tasks with no plan, most pressing first, twelve lines then Show more; Hide folds it to a strip and the choice is remembered in the browser.
+3. **A pop-up** on a chip or a panel line (a hover after a pause, one click to pin it; a sheet from the bottom on a phone) with the whole name and its dates, and Done, Move plan… (or Plan for…) and Open. It never clears a plan:
+   that is Clear plan in the task editor. A double-click on a chip goes to the task's row.
+4. **Dragging** (on a desktop): a line from the panel, or a planned chip, onto a day plans it for that day (a past day is refused with the page's sentence); a planned chip onto the panel clears its plan. Each is staged in the
+   tray and Applied like any change, and undone like one.
+5. **The keys on the tab**: ← and → move, Home is Today, 1 to 5 choose Day, 3 days, Week, Month, Year.
+6. **A due date with an hour** after 21:00 (a 23:59 deadline) or before 07:00 sits in the "all day" strip with its time instead of at its hour; only an event widens the hour grid. Month shows a due chip without its time (hover for it).
+7. **A once-a-day job** in Log, `calendar_keep`, that reads your Google Calendar from 90 days back to 370 ahead; free.
+8. **Defaults you can change in a line:** `sources.calendar.keep_days_back` and `keep_days_ahead` in your file; the tab itself has no setting.
+
 ## 19. Notifications from the app
 
 Factotum can send reminders and the evening review nudge as its own notifications, to every device

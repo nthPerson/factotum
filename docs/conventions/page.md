@@ -280,3 +280,35 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
   frozen voice controller, its glue and `RV_FREE` are untouched (`tests/test_aloud_page.py`, `tests/test_aloud_page_parity.py` unedited and green; the new code names no controller name:
   `tests/test_planned_page.py::test_the_new_code_names_nothing_of_the_voice_controller`). The settle guard does not hold it, as it does not hold its neighbours (OPEN_POINTS). The two Today groups draw nothing when
   empty and the declared differences are PD1 and P1 (`tests/test_screen_parity.py`, `tests/test_screen_page.py`, `tests/test_as_applied_parity.py`).
+- **The Calendar tab is the tenth, after Timeline; its state is `cal`, its words `CAL_WORD`** (2026-11-28, stage 2; `TABS`, `api.PAGE_TABS`, `index.html`, `renderCalendar`, `wireCalendar`): `CAL_WORD` and `cal` are
+  two lines right after the `RESUME_WORD` line (then the `try` that reads `factotum.calendar` through `calClean`, then `CAL_HOUR_PX`, each used only inside functions), and the tab's functions sit in one block
+  right after `wireStats`'s closing brace, each under its own `// ` line. `load()` moves a generation (`cal.gen++`), not a flag: an answer that was on its way across an Apply or an Undo is drawn and asked again
+  (`calNeeds`: true when `cal.resGen !== cal.gen`, or the answer's `rev` is behind `tray.rev`, or the key is another). No Talk on the tab (`ALOUD_TALK_TABS` is unchanged). The tab's three document listeners (`keydown`
+  `calKey`, `click` `calDocClick`, and `dragend` / `drop` `calDragDone`) are registered once at load, name nothing of the controller and are no glue (each was checked against `tests/test_aloud_page.py` and
+  `tests/test_aloud_page_parity.py` unedited before the next was built). Some page tests slice `app.js` at the FIRST occurrence of a line's text: new calendar code must not repeat such a line (`calKey` was reworded
+  once for `tests/test_assist_page.py::test_opening_a_task_sets_the_focus_once_and_j_k_never_do`). Tests: `tests/test_calendar_page.py::test_the_tab_is_after_timeline_and_has_an_address`,
+  `::test_the_calendar_code_names_nothing_of_the_voice_controller_and_sits_where_it_loads`, `::test_a_new_tray_revision_or_an_apply_asks_again`, `::test_the_keys`.
+- **The page lays its own staged rows over the calendar's answer** (2026-11-28; `calLay`, `calRedraw`): a staged plan, a staged clear and a staged Done are drawn at once, marked staged (a Done struck through),
+  from `staged` and the answer's `staged_fields`, and the answer `res` is never changed; while something is typed (or a box inside the tab has the focus: a Day card's date box) a new answer is held in `cal.res`
+  and the tab is drawn when that box loses the focus, so nothing typed is lost. Tests: `::test_staged_rows_are_laid_over_at_once`, `::test_the_staged_plan_is_drawn_at_once`,
+  `::test_an_answer_waits_while_a_box_in_the_tab_has_the_focus`.
+- **The pop-up is `#cal-pop`, outside `#panel`, and looking sends nothing** (2026-11-28; `calPopSync`, `calPopHtml`, `calPopPlace`, `calHover`, `calTap`, `calOpen`): its markup is set only when `calPopHtml`'s answer
+  changed, so a redraw never rebuilds it under the pointer; it is placed inside the window less the tray (below its chip, else above it). Hover, pin, More, Less, a count's list, an event, the panel's Show more and fold,
+  Esc and a click elsewhere send nothing but `GET /api/calendar` (no `GET /api/tasks/{id}`, which stamps `neighbours_seen_at`, and no `taskOpened`); only Done (`act`), a plan picked or dropped (`stagePlan`) and
+  Open (`jumpTo` on a desktop, `openTask` on a phone) act, through what the page already has. Everything someone else wrote in it goes through `esc`, an `aria-label` through `setAttribute`. Tests:
+  `::test_a_look_sends_nothing_but_the_calendar_read`, `::test_the_popup_rows_in_order`, `::test_done_move_and_open`, `::test_hostile_text_in_the_popup`, `::test_the_popup_stays_above_the_tray`.
+- **Only a planned chip and a panel line drag, never on a phone, a touch screen or in Year** (2026-11-28; `calDraggable`, `calChipWire`, `calDropWire`, `calDrop`, `calDragDone`): a drop on a day is
+  `stagePlan(id, day)` (a past day: the page's `PLAN_WORD.past` as a toast, nothing staged), a planned chip dropped on the panel is `stagePlan(id, null)`, a drop where the task already is stages nothing, a drop
+  back on the server's own plan day takes the staged plan out with `unstage`. A drag's flag is cleared by the document `dragend` and `drop` listeners and by the next pointer over a chip (a redraw can remove the source
+  node, which then never bubbles its `dragend`). Tests: `::test_drop_stages_a_plan_and_refuses_a_past_day`, `::test_the_double_click_key_the_label_esc_in_the_picker_and_a_lost_dragend`.
+- **The phone's bottom bar joins the one-thing rule with plain selectors** (2026-11-28; `calBottomHtml`, `.calbottom`, `.cal.hasbar`): `body.kb-open .calbottom, body.tray-on .calbottom, body.sheet-on .calbottom
+  { display: none; }`, and the tab's padding stands only under a drawn bar. `tests/test_assist_page.py::test_nothing_of_the_voice_sits_at_the_bottom_of_a_phone` compares every bottom-rule line with 8fb301c;
+  it gained ONE named, dated allowance for lines whose every selector ends in `.calbottom` (checked to still fail on any other added line). An attribute-selector form passed the pin but hid the bar from the grep
+  this very convention relies on, so it was not kept. Test: `tests/test_calendar_page.py::test_the_phone_bar_joins_the_bottom_rules_with_plain_selectors`.
+- **The keys on the tab** (2026-11-28; `calKey`): only with `ui.tab === 'calendar'`, no page, card or sheet open, no Ctrl, Meta or Alt, and the target not an input, select or textarea: ← → move, Home is Today
+  (`t` is a row key), 1 to 5 choose the zoom, Esc closes the pop-up (also from its picker's date box, by a capture-phase listener on the host). Test: `::test_the_keys`.
+- **Where a due date or a reminder is drawn depends on its hour** (2026-11-28, after the lead's look; `calHours`, `calStripHtml`, `calLineHtml`): a due date with a time, or a reminder, outside 07:00 to 21:00 is a line
+  of the "all day" strip with its time; only an event outside those hours widens the hour grid. In Month a due chip never shows its time (it is in its `title`). On the Calendar tab the Top rail is not drawn (a CSS
+  rule keyed on `#panel .cal` inside an `@supports selector(main:has(...))` block; the tab's side panel must stay inside `.cal`). Year keeps its own remembered pills (`cal.yearPills`). Tests:
+  `::test_the_hour_grid_spans_seven_to_nine_and_widens`, `::test_a_timed_due_or_reminder_outside_the_hours_is_in_the_strip`, `::test_the_month_grid`, `::test_the_top_rail_is_not_drawn_on_the_calendar_tab`,
+  `::test_the_year`.

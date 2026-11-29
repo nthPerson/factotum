@@ -37,20 +37,20 @@ One line per feature; the story of each stage is `docs/HISTORY.md`, what each le
 - **Task stats** (`…/2026-11-25-task-stats-design.md`): every stage is live: 1a, 1f, 1s (2026-11-26), 1v, stats by
   voice (2026-11-27), 1b, tags (2026-11-27), 1t, the tag question on Review (2026-11-27), 2 (the public page,
   2026-11-27) and 3 (the resume export, 2026-11-27).
-- **The planned day** (built 2026-11-28, not yet released; stage 1 of three): `…/2026-11-28-calendar-and-planned-day-design.md`; the Calendar tab and the plan by voice follow.
+- **The planned day and the Calendar tab** (built 2026-11-28, not yet released; stages 1 and 2 of three): `…/2026-11-28-calendar-and-planned-day-design.md`; the plan by voice follows.
 
 ## Before you touch an area, read its conventions
 
 | Touching… | Code | Read first |
 |---|---|---|
-| config, Settings, the database, batches and undo, the definitions and views, the MCP server, connectors, Chat, headless Claude runs, Search, the add line | `factotum/config.py`, `db.py`, `batches.py`, `definitions.py`, `views.py`, `mcp_server.py`, `chat.py`, `claude/runner.py`, `api.py` | `docs/conventions/core.md` |
+| config, Settings, the database, batches and undo, the definitions and views, the MCP server, connectors, Chat, headless Claude runs, Search, the add line | `factotum/config.py`, `db.py`, `batches.py`, `definitions.py`, `views.py`, `mcp_server.py`, `chat.py`, `claude/runner.py`, `api.py`, `calendar_view.py` | `docs/conventions/core.md` |
 | Review: the decision rule, the tray, the pass and the walk, suggested answers, the spoken card, the review tools, the recordings | `review_decide.py`, `tray.py`, `review_pass.py`, `walk.py`, `review_queue.py`, `recommend.py`, `spoken.py`, `review_mcp.py` | `docs/conventions/review.md` |
 | Review aloud: speech, listening, the matcher, sentences through Claude, the phone | `factotum/aloud/` (`turns.py`, `match.py`, `session.py`, `assistant.py`), `factotum/speech/` | `docs/conventions/voice.md` |
 | the assistant: Assist mode, the focus, cards, web lookups, your sources, stepping, the voice guide | `aloud/assist.py`, `focus.py`, `cards.py`, `outside.py`, `sources.py`, `claude/reader.py`, `aloud/guide.py` | `docs/conventions/assistant.md` |
 | the hand-off to Claude Code, the wrapper, machines, approval, passkeys | `handoff.py`, `handoff_machines.py`, `handoff_brief.py`, `passkeys.py`, `tools/factotum-handoff` | `docs/conventions/handoff.md` |
 | task stats: the record, follow-up questions, the Stats tab, stats by voice, tags, the public page, highlights, the resume export | `stats_snapshot.py`, `followups.py`, `task_records.py`, `stats.py`, `stats_words.py`, `stats_voice.py`, `tags.py`, `tagging.py`, `canvas.py` (states), `visibility.py`, `stats_public.py`, `highlights.py`, `stats_publish.py`, `stats_resume.py` | `docs/conventions/stats.md` |
 | the page | `factotum/web/app.js`, `app.css`, `index.html` | `docs/conventions/page.md` |
-| mail, Canvas, Plaud, Slack, the planner, the summary, ripples, filing, links and suggestions, Notion | `mail_sweep.py`, `canvas.py`, `plaud_trigger.py`, `sync_file.py`, `planner.py`, `summary.py`, `ripple.py`, `filing.py`, `relations.py`, `suggestions.py` | `docs/conventions/inputs.md` |
+| mail, Canvas, Plaud, Slack, the planner, the summary, ripples, filing, links and suggestions, Notion | `mail_sweep.py`, `canvas.py`, `plaud_trigger.py`, `sync_file.py`, `planner.py`, `summary.py`, `ripple.py`, `filing.py`, `relations.py`, `suggestions.py`, `gcal.py` | `docs/conventions/inputs.md` |
 | notifications: the app's push, ntfy, the badge | `app_push.py`, `webpush.py`, `notify.py`, `reminders.py`, `web/sw.js` | `docs/conventions/notifications.md` |
 | tests, deploys, dev servers, hand-run tools | `tests/`, `tools/`, `deploy/` | `docs/conventions/ops.md` |
 

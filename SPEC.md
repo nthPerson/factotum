@@ -786,6 +786,16 @@ the build before runs beside it without reading it (`__main__._not_migrated` nam
   (`stats.read` marks it `plan_only`); the nightly snapshot reads its open rows through `plans.open_rows`, so a planned fading task is recorded as the Review it is in. No other panel, public figure or
   resume figure moves (`::test_a_plan_moves_no_stats_figure`, `::test_a_plan_moves_no_public_or_resume_figure`).
 
+**The table of the Calendar tab, stage 2** (built 2026-11-28; `db.SCHEMA`; design `docs/superpowers/specs/2026-11-28-calendar-and-planned-day-design.md` §6.9). One additive table and one index, no
+column on any table, no migration, `user_version` stays 3, no backup; the build before runs beside it without reading it (`__main__._not_migrated` names twenty-eight, and the exact table-set pins of
+`tests/test_holding_cards.py`, `test_assist_schema.py` and `test_handoff_schema.py` gained `calendar_events` on purpose).
+- `calendar_events` (`id` the event's own id, `summary` its title, `start_at`, `end_at`, `all_day`, `self_status` the owner's own answer, `link`, `seen_at`) with `idx_calendar_events_start`: one row per Google
+  Calendar event kept for the Calendar tab. The columns are `start_at` and `end_at` because END is an SQL keyword (the design suggested `start` and `end`). A timed event's two texts are the owner's wall clock
+  to the minute (`YYYY-MM-DDTHH:MM`, Google answers in `owner.timezone`); an all-day event's are days, and its `end_at` is **the last day it covers** (Google's `end.date` is the day after, checked on one live
+  response). The title is someone else's text: drawn through `esc()`, never written to a log. It is written only by `gcal.store` and `gcal.prune`
+  (`tests/test_calendar_events.py::test_only_gcal_writes_calendar_events`) and no Review module names it (`::test_no_review_module_names_calendar_events`). `state.calendar.kept` (`gcal.KEPT_KEY`, a `settings`
+  row, `{"from", "to"}`) says which days the wide fetch has kept.
+
 **Migrations.** The schema version is `PRAGMA user_version`; `db.VERSIONED` lists the migrations in
 order and `db.migrate` runs those above it. A migration that changes data declares `needs_backup(conn)`
 and gets a copy made with the SQLite backup API in `data/backups/` (next to the database,
@@ -2230,6 +2240,26 @@ Desktop-app client (`config/google-credentials.json`, token written once by
 shared with. Used for: closing Dated tasks on passed, accepted events; creating deadline events;
 the planner's 14-day look-ahead. With the provider off, nothing calendar-related runs and the
 Claude runs lose the calendar tools.
+
+**Calendar events are kept** (built 2026-11-28, the Calendar tab, stage 2; `factotum/gcal.py` `store`, `prune`, `keep_job`, `stored_row`, `_instant`, `KEPT_KEY`; the table is in §4). Before this the sweep kept
+what it fetched in a module-level dict that nothing read, and every reader of events called Google itself; the API must not, so the events are in the database.
+- **The sweep stores.** `gcal.sweep_job` fetches as before (one day back to `days_ahead` ahead, every `sweep_minutes`), then `gcal.store` writes it and the job commits: inside the fetched window a stored
+  event that Google no longer returns is deleted, every returned event is replaced, and an event outside the window is left alone. A failed fetch raises before anything is written and deletes nothing
+  (`tests/test_calendar_events.py::test_a_failed_fetch_deletes_nothing`). Declined events are stored and never drawn.
+- **The daily wide fetch.** `gcal.keep_job`, the scheduler's job `calendar_keep`, runs once in the owner's day (after midnight, and only when the calendar is on) and retries hourly when it failed
+  (`::test_the_scheduler_keeps_once_a_day_when_the_calendar_is_on`). It fetches from `keep_days_back` days before today to `keep_days_ahead` days after it, stores it, prunes, writes `state.calendar.kept`
+  and commits; its Log line is counts and days only ("kept N events from D to D; R removed, P pruned"), never a title. It is free (no Claude run, no budget). The two keys are **file-only**, each with a literal
+  default in code equal to the three YAML files (`config/factotum.example.yaml`, the starter and `tests/fixtures/factotum.fixture.yaml`; `::test_the_keep_keys_are_the_codes_in_the_three_files`):
+  `sources.calendar.keep_days_back` 90 and `sources.calendar.keep_days_ahead` 370. There is no Settings key.
+- **The prune.** `gcal.prune` deletes the events that ended more than 400 days ago (`PRUNE_DAYS`), so past events, which do not change, are kept for the Calendar tab's year view and then let go
+  (`::test_the_prune_deletes_only_what_ended_400_days_ago`).
+- **The window is the instants the caller meant.** `fetch_events` used to send a naive time as UTC; now a naive time is the owner's wall clock (`_instant` sends it with the owner's offset, to the
+  second) and an aware time is sent as it is (`::test_a_naive_window_is_the_owners_local_time`). The fix is in `fetch_events` alone, so it also corrects the window the brief, the planner, the recording
+  sync and `calendar-check` ask for: their output's shape and words do not change, but the events at the edges of their windows are now the ones they meant (before, their window was shifted by the zone's
+  offset).
+- **What Google answers** (one live call, keys, types and counts only, 2026-11-28): a timed start is a 25-character string ending in the owner's offset; an all-day event's `end.date` is the day after
+  (exclusive); no event on the owner's calendar carries attendees, so no self answer is in that sample. The other readers of events (the brief, the planner, the summary, the MCP tool) still call Google as
+  before and read nothing from the table.
 
 **Slack** (`sources.slack`, read-only; built 2026-11-02). Several workspaces, each a config entry
 (`name`, `token_env`) with its token in `.env`; `factotum/slack.py` refuses any Web API method
@@ -4414,6 +4444,61 @@ lines and a link to the preview. **Log**: the highlight runs, the reminder, `pub
   changes. It draws the server's text as text in a `pre` (never as markup) in the states ok, nothing set, refused (the reasons and the names in `private.conflicts`, through `esc`) and failed
   (with Try again), and its heading names the span the server says it covers; opening it scrolls it into view once; Copy and Download hand over exactly the server's words, and Copy says "Copied." on its button for a moment, in place; a line says highlights for the resume are approved on the public page's preview, which now draws its
   highlights section also when nothing is public.
+
+**The Calendar tab** (built 2026-11-28, stage 2 of three; design `docs/superpowers/specs/2026-11-28-calendar-and-planned-day-design.md` §6; `factotum/calendar_view.py`, `api.py` `GET /api/calendar`,
+`web/app.js` `CAL_WORD`, `cal`, the `cal…` functions, `renderCalendar`, `wireCalendar`, `app.css` `.cal…`; `tests/test_calendar_route.py`, `tests/test_calendar_page.py`; the events are in §4 and §6). A picture of
+deadlines, of when work arrived, and a tool for deciding which day work happens. Nothing is paid and nothing is spoken: no Talk on the tab (`ALOUD_TALK_TABS` is unchanged), and no write route.
+- **The route.** `GET /api/calendar?from=&to=&detail=days|counts`: `calendar_view.read` on a `query_only` connection of its own in one read transaction (so the tray's revision and the rows are one snapshot),
+  never `commit_lock`, never Google, never 401, 403 or a redirect. A GET, so it is in neither `PRESS_ROUTES` nor `NOT_PRESS`. The span is at most 400 days; a missing or bad day, a `from` after `to`, a span
+  over 400 days or another `detail` is a 400 with its sentence (`calendar_view.WORDS`). **`detail=days`** answers `{from, to, today, detail, rev, week_start, events_on, kept, days, tasks, unplanned}`: `days` holds
+  only days that hold something, each with `events`, `due`, `planned`, `finished`, `created` and `reminders`; `tasks` holds the detail a chip, the pop-up and a Day card show for every open task and every closed task
+  drawn in the span (name, status, project, effort, due day and time, `hard`, created day, origin, why now, `planned`, `plan_staged`, **`staged_fields`** (which of name, project, effort, due and hard the tray lays
+  over), `gone`, `finished_day`, `took`, `links`, `reminders`, and `head`, the first lines of where it stands, only for a one-day read); `unplanned` is the "Not on a day yet" list, every id in the urgent order,
+  with its count. **`detail=counts`** (the Year view) answers the same head and `counts`, per day with something: `due`, `hard`, `planned`, `created`, `finished`, `events`. The answer is about 50 SQL statements
+  for `days` and 29 for `counts` whatever the span; measured 2026-11-28 on a copy of the owner's data (about 500 tasks, 54 open): a Month 28 to 30 ms and about 64 KB, a Year about 20 ms and 8 KB, so no cache of
+  Stats' read was needed. The pop-up fetches nothing (the detail rides in the answer; `GET /api/tasks/{id}` stamps `neighbours_seen_at` and is never called).
+- **What sits on a day.** Due: open tasks only (C16), on `definitions.due_day`, with its wall clock and flag (hard first). Planned: open tasks, on the planned day; a passed plan is marked `earlier` and the page
+  says "planned earlier". Created: every task whatever its state now, on `definitions.owner_day` (C3), open first then closed; a create taken back by Undo never arrived and is left out; it draws a merged-away
+  duplicate that Stats' "came" skips. Finished: as Stats counts it (C2: `stats.facts`, Stats' close day), so a day's "✓ N finished" and the Stats flow panel agree
+  (`tests/test_calendar_route.py::test_finished_agrees_with_stats`); a dropped, faded or lapsed task is drawn once, as created, and never as finished. Events: from `calendar_events`, declined ones never, none at all
+  with `sources.calendar.enabled` off (`events_on` false), an all-day event on every day it covers, a timed event on its start day only. Reminders: the waiting reminders of open tasks. A staged plan, clear,
+  Done and due date are laid over the answer and marked (`staged`, `gone`), by the server and again by the page (`calLay`) at once, so a drop shows where the task landed before any answer.
+- **The tab.** The tenth, after Timeline, at `/calendar`. It opens at today, at the zoom and pills last used in this browser (`localStorage` key `factotum.calendar`: zoom, pills, Year's pills, the panel's fold,
+  the week start); the first time Month with Due, Planned and Events named and Created and Finished counted. The bar: ‹ Today ›, the span in words, the zoom control (Day, 3 days, Week, Month, Year), the five pills with
+  the legend "✓ named · # counted" (Year's own, "✓ shaded · # left out"; the Events pill only when the calendar is on). **The keys** (only on the tab, with nothing open and no box focused): ← → move, Home is Today
+  (`t` is a row key), 1 to 5 choose the zoom, Esc closes the pop-up. Month is five weeks (the week before today's, today's and three after; the arrows move four); Week and Day and 3 days move by their span; Year by a year.
+- **The kinds and their marks.** Each has a glyph and an outline besides its colour: hard due ⚑ red with a red edge, soft due ⚐ amber, planned ▸ on a teal tint with its effort size at the right, planned earlier ▸ in a dashed
+  outline, created ＋ dotted grey (a closed one muted), finished ✓ green, an event its time and title with no chip. A staged plan or Done is drawn in the page's staged style (a staged Done struck through). A pill that is
+  on names its kind as chips; one that is off counts it at the foot of the day ("⚑ 2 due", "▸ 2 planned", "＋7 made", "✓ 5 finished", "2 events"), and each count is a button that lists that day's items of
+  that kind in the pop-up's frame. No hours total is drawn (C10).
+- **The zooms.** *Month*: five lines per day in the order events, due, planned, finished, created, each on one line with the name cut by CSS, then "+N more", then the counts. **A due chip in Month does not show its
+  time** (a timed due cut its name to five letters; the time is in the chip's title, the pop-up, and Week and wider). **"+N more" opens that day in the Day view**, as a day's number does (the design's §6.4
+  listed it among the counts that list in the pop-up; only the foot's counts do). *Week* and *3 days*: a header per day with its planned count; an "all day" strip of all-day events, date-only due dates, planned
+  tasks with their size, and the named finished and created ones, cut at eight lines then "+N more"; under it the hour grid, 07:00 to 21:00 (events as blocks side by side where they overlap, a reminder a dashed
+  line with 🔔, a timed due date a red or amber line at its minute). **A due date with a time, or a reminder, outside 07:00 to 21:00 is drawn in the all day strip with its time at the right**; only an event outside
+  those hours widens the grid (for the whole view), because a 23:59 deadline grew the grid to 24:00 inside a box that opens at 07:00 and put the line out of sight. The grid keeps the minute at its top across redraws of the
+  same view. 3 days draws the whole name and a second line (the project and the task's other date). *Day*: the hour grid beside one card per task, whose heading names every kind and time it has that day, with the whole
+  name, project, number, origin, dates, why now, links, next reminder, where it stands, and Done, Move plan… and Open; the first twelve cards, then "+N more" which shows the rest in place without a fetch. *Year*: twelve small
+  months, each day a square shaded in four steps (a teal ramp ahead, a grey one behind), a red dot on a hard due date, each month's total ("{n} behind", "{n} ahead", the current month both). **Year keeps its own remembered pills**
+  (`cal.yearPills`): Due, Planned, Created and Finished shaded and Events left out first, because with the other zooms' defaults the past is blank (a weekly class shades every day alike).
+- **The Top list is not drawn on this tab** and the calendar takes the whole width: a CSS rule keyed on the tab's own container (`main:has(#panel .cal)`), inside an `@supports selector(...)` block, so a browser
+  without `:has` draws the page as before. At 1440 px the rail left a Month cell about 124 px, so names were cut to about twelve letters; without it a cell is about 172 px.
+- **The pop-up** (D11, D12, C14). Hover on a chip or a panel line for 350 ms, one click pins it, More pins it; it goes 200 ms after the pointer left both, or by Esc or a click elsewhere; on a touch screen or a phone
+  a tap opens it as a sheet from the bottom with Close. It lives in its own host (`#cal-pop`, outside `#panel`), so a redraw never rebuilds it under the pointer, and it is placed inside the window less the tray (below
+  the chip, else above it). Rows in this order and only those: number and state, the whole name, Project, Due, Created, Why now, Planned, Linked, Reminder; Why now, Linked and Reminder are cut to two lines with
+  More; a row with nothing is left out except Planned ("Not on a day yet"). Buttons: **Done** (`act(id, 'done')`), **Move plan…** or **Plan for…** (stage 1's picker, `stagePlan`; no way to clear), **Open** (`jumpTo` on a
+  desktop, `openTask` on a phone; a double-click on a chip is the same). A finished task shows its Finished row and Open only; an event its title, its time and a link to Google Calendar only when it is `https`.
+  Looking sends nothing but the calendar read (`tests/test_calendar_page.py::test_a_look_sends_nothing_but_the_calendar_read`).
+- **"Not on a day yet."** A panel right of the view on Day, 3 days, Week and Month on a desktop (never Year, never a phone), inside the tab's container: open tasks with no plan (a staged plan counts), not set for
+  Later, most pressing first; twelve lines, then Show more; each the name on two lines, its due date with its flag or "no date" and its size; it folds to a strip, remembered in this browser.
+- **Dragging** (desktop only; C12). A panel line or a planned chip onto a day stages a plan; a planned chip onto the panel stages its clearing; a drop on a past day is refused with the page's sentence ("A plan is for
+  today or a later day.") and nothing is staged; a drop back on the plan the server already has takes the staged plan out. Nothing else drags: not a due, created or finished chip, not an event, nothing in Year.
+- **The phone (390 px).** Month is a grid of days with up to four marks each (● red hard, ○ amber soft, ● teal planned, ▪ grey event, then "+N"); a tapped day lists under the grid with names on two lines and the
+  counts; Week is the strip of seven such days with the selected day's strip and hour grid under it; 3 days and Day as on a desktop, the cards under the grid; Year two months a row. The panel becomes a bar at
+  the bottom ("37 not on a day yet · Plan some ›") that opens the list as a sheet; the bar is drawn only with nothing staged, and it yields to the tray, the keyboard and the New task sheet (**the phone's one-thing-at-the-bottom
+  rule**; its hide rule joins the page's bottom rules with plain selectors, and `tests/test_assist_page.py`'s bottom pin has a named, dated allowance for lines whose every selector ends in `.calbottom`).
+- **What it does not do.** Write to Google; drag a due date; clear a plan from the pop-up (the editor's Clear plan does); say an hours total; speak. The events outside what is kept are not drawn, and "Events are
+  kept from {day} to {day}." is said once under the bar when the span leaves the kept window, and only after the first wide fetch has recorded one.
 
 ## 10. Reminders and push
 

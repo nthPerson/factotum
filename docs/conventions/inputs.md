@@ -211,3 +211,19 @@ public page; nothing is shown until the owner approves it.
   brief is byte for byte as before and its Review count reads `plans.open_rows`. Tests: `tests/test_planned_brief.py::test_with_no_plans_the_brief_is_byte_for_byte_as_before`,
   `::test_planned_today_follows_top_with_the_earlier_line`, `::test_every_plan_word_passes_the_forbidden_words` (the file loads the base brief from commit 866f23c on `main`, where `factotum/brief.py` is the stage's base, and skips with a reason where that commit is missing:
   `::test_the_old_brief_is_skipped_not_an_error_where_its_commit_is_missing`).
+- **`calendar_events` is written only by `gcal.store` and `gcal.prune`** (2026-11-28, the Calendar tab, stage 2; `gcal.stored_row`, `store`, `prune`, `keep_job`, `KEPT_KEY`; a scan of `factotum/` for any other writer, and
+  no Review module names the table; `aloud/assistant.py` names the MCP tool `calendar_events`, which is another thing). The API never calls Google. The columns are `start_at` and `end_at` (END is an SQL keyword); a
+  timed event's are the owner's wall clock to the minute, an **all-day event's `end_at` is the last day it covers** (Google's `end.date` is the day after: checked on one live response, keys and types only). The title is
+  someone else's text: never in a log line or a Log row (counts and days only). Tests: `tests/test_calendar_events.py::test_only_gcal_writes_calendar_events`, `::test_no_review_module_names_calendar_events`,
+  `::test_an_all_day_end_is_the_last_day_it_covers`.
+- **The sweep stores what it fetched; the wide fetch is `calendar_keep`, once a day** (2026-11-28; `sweep_job`, `keep_job`, scheduler `_daily("calendar_keep", "00:00", …)`): `store` replaces what one fetch returned
+  inside its window (rounded inward to whole minutes before deleting, since a stored time is cut to the minute), deletes a stored event inside it that Google no longer returns and leaves the rest; a failed fetch raises
+  before any write and deletes nothing; the job commits on every path (the scheduler's `_run` rolls back and retries after an hour on a failure). `keep_job` fetches `keep_days_back` (90) back to `keep_days_ahead`
+  (370) ahead (file-only keys, each with a literal default in code equal to the example, the starter and the fixture), prunes what ended over 400 days ago, writes `state.calendar.kept` and answers counts and days only.
+  Tests: `::test_store_replaces_inside_the_window_and_keeps_outside`, `::test_a_failed_fetch_deletes_nothing`, `::test_the_prune_deletes_only_what_ended_400_days_ago`,
+  `::test_keep_job_fetches_the_wide_window_and_records_it`, `::test_the_sweep_stores_what_it_fetched_and_still_closes`, `::test_the_scheduler_keeps_once_a_day_when_the_calendar_is_on`,
+  `::test_the_keep_keys_are_the_codes_in_the_three_files`.
+- **A naive window is the owner's wall clock** (2026-11-28; `gcal._instant`, `_local`, `fetch_events`): a naive time is sent with the owner's offset (to the second), an aware time as it is; before, a naive time was
+  sent as UTC. The fix is in `fetch_events` alone, so it also corrects the window the brief, the planner, the recording sync and `calendar-check` ask for (their output's shape and words do not change). A naive window
+  from a machine whose zone is not the owner's is read as the owner's wall clock. Test: `tests/test_calendar_events.py::test_a_naive_window_is_the_owners_local_time`
+  (`tests/test_core.py::test_calendar_fetch_parses_google_events` is unedited).
