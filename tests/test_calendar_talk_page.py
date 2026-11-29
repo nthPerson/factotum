@@ -118,6 +118,9 @@ cal.pop = { kind: 'task', id: 6, day: '2026-10-01', pinned: true }; out.popOut =
 cal.pop = null; cal.pick = null; calAt('day', '2026-12-03', '2026-12-03', '2026-12-03'); out.dayView = (await turn()).screen;
 cal.pick = '2026-12-03'; out.dayPick = (await turn()).screen.day;
 calAt('week', '2026-12-01', '2026-11-30', '2026-12-06'); cal.pick = '2026-12-04'; out.week = (await turn()).screen;
+calAt('year', '2026-12-01', '2026-01-01', '2026-12-31'); cal.pick = '2026-12-04'; out.year = (await turn()).screen;               // Year rings no day
+cal.pop = { kind: 'task', id: 6, day: '2026-12-09', pinned: true }; out.yearPop = (await turn()).screen.day; cal.pop = null;
+calAt('three', '2026-12-01', '2026-12-01', '2026-12-03'); cal.pick = '2026-12-02'; out.three = (await turn()).screen.day; cal.pick = null;
 cal.key = 'another'; out.reading = 'screen' in (await turn());                                   // the answer held is for another span
 calAt('week', '2026-12-01', '2026-11-30', '2026-12-06'); ui.page = 5; out.page = 'screen' in (await turn()); ui.page = null;
 phoneOn = true; cal.pick = null; cal.sel = '2026-12-05'; out.phone = (await turn()).screen.day;
@@ -131,6 +134,8 @@ out.keys = Object.keys(says().slice(-1)[0]);
     assert r["pickOverPop"] == "2026-12-02" and r["popDay"] == "2026-12-09" and r["hoverDay"] is None and r["popOut"] is None
     assert r["dayView"] == {"from": "2026-12-03", "to": "2026-12-03", "day": "2026-12-03"} and r["dayPick"] == "2026-12-03"
     assert r["week"] == {"from": "2026-11-30", "to": "2026-12-06", "day": "2026-12-04"}
+    # the lead's ruling (P2 fix round, 2026-11-29): the selected day counts only in Month, Week and 3 days; in Year day is null, a pinned pop-up's day still counts
+    assert r["year"] == {"from": "2026-01-01", "to": "2026-12-31", "day": None} and r["yearPop"] == "2026-12-09" and r["three"] == "2026-12-02"
     assert r["reading"] is False and r["page"] is False
     # the phone's Month and Week draw a selected day always (cal.sel, else today, else the span's first day): that one; elsewhere none
     assert r["phone"] == "2026-12-05" and r["phoneToday"] == "2026-11-28" and r["phoneThree"] is None

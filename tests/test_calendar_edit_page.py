@@ -118,7 +118,7 @@ openTask(231, '2026-12-01'); press('data-cal-due', '231'); press('data-due-none'
 
 
 def test_the_reminder_form_starts_on_the_pop_ups_day():
-    r = _run(SETUP + r"""
+    r = _run(SETUP + FORMS + r"""
 const at = () => (elOf('data-f', 'fire_at') || { attrs: {} }).attrs.value;
 openTask(9, '2026-12-01'); press('data-cal-edit', '9'); press('data-cal-m', 'rem'); out.future = [at(), ui.remOpen, cal.pop.menu];
 openTask(9, '2026-11-28'); press('data-cal-rem', '9'); out.today = at();
@@ -126,8 +126,8 @@ openTask(9, '2026-11-20'); press('data-cal-rem', '9'); out.past = at();
 openTask(9, ''); press('data-cal-rem', '9'); out.none = at();
 out.tomorrow = defaultFireAt();
 out.form = popHost.innerHTML;
-const vals = { '[data-f=fire_at]': { value: '2026-12-01T09:00' }, '[data-f=repeat]': { value: 'weekly' }, '[data-f=label]': { value: '  Made-up call  ' } };
-document.querySelector = s => (s === '[data-rem-form="9"]' ? { querySelector: q => vals[q] } : null);
+// moved on purpose (calendar edit and Talk, 2026-11-28, P2 fix round): Add reads the form it was pressed in (the pop-up's host), not the page's first
+formOf(popHost.p, 9, { fire_at: '2026-12-01T09:00', repeat: 'weekly', label: '  Made-up call  ' });
 press('data-rem-add', '9');
 out.staged = staged.get('9:r'); out.after = [ui.remOpen, popHost.innerHTML];
 press('data-cal-rem', '9'); out.prefill = popHost.innerHTML;
@@ -205,19 +205,21 @@ show(Object.assign({}, RES, { from: '2026-12-01', to: '2026-12-01' }), 'day', '2
 out.cards = html;
 panel.click('data-cal-edit', '231'); out.menu = [cal.cardMenu, html];
 panel.click('data-cal-m', 'due'); out.due = [ui.dueOpen, cal.cardMenu, html.includes('data-due-form="231"'), popHost ? popHost.hidden : true];
-panel.click('data-cal-done', '231'); out.done = acts.slice();
-staged.clear(); acts.length = 0; render();
-calPopOpen({ kind: 'task', id: 231, day: '2026-12-01' }, true); render();
+// moved on purpose (calendar edit and Talk, 2026-11-28, P2 fix round): the page draws no render() after calPopOpen, and a card's form stays the card's
+calPopOpen({ kind: 'task', id: 231, day: '2026-12-01' }, true);
 out.moved = [html.includes('data-due-form="231"'), popHost.innerHTML.includes('data-due-form="231"')];
-calPopClose(); render();
+calPopClose(); render(); out.afterClose = [ui.dueOpen, html.includes('data-due-form="231"')];
+panel.click('data-cal-done', '231'); out.done = [acts.slice(), ui.dueOpen, html.includes('data-due-form')];
+staged.clear(); acts.length = 0; render();
 panel.click('data-cal-edit', '212'); panel.click('data-cal-m', 'drop'); out.drop = [acts.slice(), cal.cardMenu];
 """, env=EN)
     assert re.findall(r'data-cal-edit="(\d+)"', r["cards"]) == ["231", "212"]
     assert r["menu"][0] == 231 and re.findall(r'data-cal-m="(\w+)" data-id="231"', r["menu"][1]) == ["due", "rem", "top", "snooze", "drop"]
     assert "data-cal-m" not in r["cards"]
     assert r["due"] == [231, None, True, True]
-    assert r["done"] == [[231, "done"]]
-    assert r["moved"] == [False, True]
+    # moved on purpose (calendar edit and Talk, 2026-11-28, P2 fix round): the form stays on the card, the pop-up draws none, its closing shuts nothing
+    assert r["moved"] == [True, False] and r["afterClose"] == [231, True]
+    assert r["done"] == [[[231, "done"]], None, False]
     assert r["drop"] == [[[212, "drop"]], None]
 
 
@@ -230,9 +232,9 @@ const H = T(212, { name: X, project: X, due_day: '2026-12-08', reminders: [{ id:
 const res = Object.assign({}, RES, { tasks: Object.assign({}, RES.tasks, { 212: H }) });
 const st = new Map([['212:r', { task_id: 212, op: 'add_reminder', fields: { fire_at: '2026-12-02T10:00', label: X, repeat: 'daily' } }]]);
 out.pop = calPopHtml({ kind: 'task', id: 212, more: new Set(['reminder']), menu: true }, res, W, { staged: st });
-staged = st; ui.remOpen = 212;
+staged = st; ui.remOpen = 212; cal.formIn = { kind: 'rem', id: 212, inPop: true };      // as calFormOpen leaves it for a form opened in the pop-up
 out.form = calPopHtml({ kind: 'task', id: 212, more: new Set(), day: '2026-12-01' }, res, W, { staged: st });
-ui.remOpen = null; ui.dueOpen = 212;
+ui.remOpen = null; ui.dueOpen = 212; cal.formIn = { kind: 'due', id: 212, inPop: true };
 out.due = calPopHtml({ kind: 'task', id: 212, more: new Set() }, res, W, { staged: st });
 """, {"x": x}, env=EN)
     for k in ("pop", "form", "due"):
@@ -278,3 +280,100 @@ def test_the_new_words_and_code_pass_the_forbidden_words():
         assert not CONTROLLER.search(body), f
         assert "innerhtml" not in body.lower() or f in ("calFormKeep", "calFormPut"), f
     assert "taskOpened" not in JS[JS.index("\n  function calMenuHtml("):JS.index("\n  function calMenuHtml(") + 4000]
+
+
+# ---- P2's fix round (the review, 2026-11-29): a form stays where it was opened; the span moved; a gone card; the keyboard ----
+
+# A reminder form of the fake page answering stageReminder's querySelector for its own fields (the fake's tree is flat: one form is drawn).
+FORMS = r"""
+const formOf = (pnl, id, vals) => {
+  const f = pnl.find('data-rem-form', String(id)); if (!f) throw new Error('no form ' + id);
+  pnl.els.filter(e => 'data-f' in e.attrs).forEach(e => { e.value = vals[e.attrs['data-f']]; });
+  f.querySelector = q => pnl.els.find(e => e.attrs['data-f'] === /data-f=(\w+)/.exec(q)[1]) || null;
+  return f;
+};
+const count = s => (s.match(/data-rem-form="231"/g) || []).length;
+const dayView = () => { show(Object.assign({}, RES, { from: '2026-12-01', to: '2026-12-01' }), 'day', '2026-12-01'); wireReminders(panel); wireDue(panel); };
+"""
+
+
+def test_a_cards_form_stays_the_cards_when_its_pop_up_opens_and_add_reads_its_own_form():
+    r = _run(SETUP + FORMS + r"""
+dayView(); panel.click('data-cal-edit', '231'); panel.click('data-cal-m', 'rem'); wireReminders(panel);
+formOf(panel, 231, { fire_at: '2026-12-01T15:30', repeat: '', label: ' Made-up card note ' });
+calPopOpen({ kind: 'task', id: 231, day: '2026-12-01' }, true);
+out.forms = [count(html), count(popHost.innerHTML)];
+panel.click('data-rem-add', '231'); out.card = [staged.get('231:r') && staged.get('231:r').fields, ui.remOpen];
+staged.clear(); calPopClose(); dayView();
+calPopOpen({ kind: 'task', id: 212, day: '2026-12-01' }, true); press('data-cal-rem', '212');
+formOf(popHost.p, 212, { fire_at: '2026-12-02T08:00', repeat: 'daily', label: 'Made-up pop note' });
+out.popForms = [html.includes('data-rem-form'), popHost.innerHTML.includes('data-rem-form="212"')];
+press('data-rem-add', '212'); out.pop = staged.get('212:r') && staged.get('212:r').fields;
+""", env=EN)
+    assert r["forms"] == [1, 0]
+    assert r["card"] == [{"fire_at": "2026-12-01T15:30", "label": "Made-up card note", "repeat": None}, None]
+    assert r["popForms"] == [False, True]
+    assert r["pop"] == {"fire_at": "2026-12-02T08:00", "label": "Made-up pop note", "repeat": "daily"}
+
+
+def test_a_hover_pop_ups_close_leaves_the_cards_form_and_its_hold():
+    r = _run(SETUP + FORMS + r"""
+dayView(); panel.click('data-cal-edit', '231'); panel.click('data-cal-m', 'rem');
+calPopOpen({ kind: 'task', id: 231, day: '2026-12-01' }, false); out.hover = [cal.pop.pinned, popHost.innerHTML.includes('data-rem-form')];
+calPopClose(); out.after = [ui.remOpen, cal.formIn && cal.formIn.id, cal.formIn && cal.formIn.inPop];
+render(); out.drawn = count(html);
+calPopOpen({ kind: 'task', id: 212, day: '2026-12-01' }, false); calPopOpen({ kind: 'task', id: 231, day: '2026-12-01' }, false); calPopClose();
+out.switched = ui.remOpen;
+""", env=EN)
+    assert r["hover"] == [False, False]
+    assert r["after"] == [231, 231, False]
+    assert r["drawn"] == 1 and r["switched"] == 231
+
+
+def test_moving_the_span_shuts_a_cards_form_and_menu():
+    r = _run(SETUP + FORMS + r"""
+dayView(); panel.click('data-cal-edit', '231'); panel.click('data-cal-m', 'due'); panel.click('data-cal-edit', '212');
+out.before = [ui.dueOpen, cal.cardMenu];
+panel.click('data-cal-nav', 'next'); out.next = [ui.dueOpen, ui.dueHard, cal.cardMenu, cal.formIn];
+dayView(); panel.click('data-cal-edit', '231'); panel.click('data-cal-m', 'rem'); panel.click('data-cal-zoom', 'month'); out.zoom = [ui.remOpen, cal.formIn];
+dayView(); panel.click('data-cal-edit', '212'); panel.click('data-cal-pill', 'due'); out.pill = cal.cardMenu;
+""", env=EN)
+    assert r["before"] == [231, 212]
+    assert r["next"] == [None, None, None, None]
+    assert r["zoom"] == [None, None]
+    assert r["pill"] is None
+
+
+def test_a_gone_task_draws_no_form_under_its_card():
+    r = _run(SETUP + FORMS + r"""
+const G = Object.assign({}, FULL, { gone: true });
+out.html = [calButtonsHtml(G, W, true, {}), calButtonsHtml(G, W, false, { due: true }), calButtonsHtml(G, W, false, { rem: true, day: '2026-12-01' }), calButtonsHtml(G, W, false, { menu: true })];
+dayView(); panel.click('data-cal-edit', '231'); panel.click('data-cal-m', 'rem'); panel.click('data-cal-edit', '231'); panel.click('data-cal-m', 'drop');
+out.drop = [acts.slice(), ui.remOpen, html.includes('data-rem-form')];
+staged.clear(); acts.length = 0; dayView(); panel.click('data-cal-edit', '231'); panel.click('data-cal-m', 'due'); staged.set(231, { task_id: 231, op: 'done', fields: {} }); render();
+out.stagedElsewhere = html.includes('data-due-form');
+""", env=EN)
+    for h in r["html"]:
+        assert not any(a in h for a in ("data-plan-pick", "data-due-form", "data-rem-form", "data-cal-m=")), h
+    assert r["drop"] == [[[231, "drop"]], None, False]
+    assert r["stagedElsewhere"] is False
+
+
+def test_a_keyed_menu_item_takes_the_focus_into_its_form_and_escape_closes_the_menu_first():
+    r = _run(SETUP + r"""
+let focused = null;
+const mk0 = mkEl; mkEl = (t, a) => { const e = mk0(t, a); e.focus = () => { focused = e; }; return e; };
+const esc1 = () => { const e = { key: 'Escape', prevented: false, preventDefault() { this.prevented = true; } }; popHost.fire('keydown', e); return e.prevented; };
+openTask(212, '2026-12-01'); press('data-cal-edit', '212'); elOf('data-cal-m', 'due').onclick({ detail: 0 }); out.due = focused && focused.attrs['data-due-box'];
+press('data-cal-edit', '212'); focused = null; elOf('data-cal-m', 'rem').onclick({ detail: 0 }); out.rem = focused && focused.attrs['data-f'];
+press('data-cal-edit', '212'); focused = null; elOf('data-cal-m', 'top').onclick({ detail: 0 }); out.top = focused && focused.attrs['data-cal-edit'];
+press('data-cal-edit', '212'); focused = null; elOf('data-cal-m', 'due').onclick({ detail: 1 }); out.mouse = focused;
+press('data-cal-edit', '212'); focused = null;
+out.first = [esc1(), cal.pop && cal.pop.menu, !!cal.pop, focused && focused.attrs['data-cal-edit']];
+out.second = [esc1(), cal.pop, ui.dueOpen];
+openTask(212, '2026-12-01'); press('data-cal-edit', '212'); out.keyFirst = [key('Escape'), cal.pop && cal.pop.menu, !!cal.pop]; key('Escape'); out.keySecond = cal.pop;
+""", env=EN)
+    assert r["due"] == "212" and r["rem"] == "fire_at" and r["top"] == "212" and r["mouse"] is None
+    assert r["first"] == [True, False, True, "212"]
+    assert r["second"] == [True, None, None]
+    assert r["keyFirst"] == [True, False, True] and r["keySecond"] is None

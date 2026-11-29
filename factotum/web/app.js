@@ -1082,8 +1082,9 @@
     root.querySelectorAll('[data-bulk-hard]').forEach(b => b.onclick = () => { const v = +b.dataset.v; ui.bulkHard = ui.bulkHard === v ? null : v; softHardShow(root, '[data-bulk-hard]', ui.bulkHard); });
     if (!ui.sel || !ui.sel.size) ui.bulkHard = null;      // the next selection starts with neither pressed
   }
-  function stageReminder(id) {
-    const f = document.querySelector(`[data-rem-form="${id}"]`); if (!f) return;
+  // `root`: the place its Add was pressed in (the panel, the calendar's pop-up), whose own form is read; the page when none is given.
+  function stageReminder(id, root) {
+    const f = (root || document).querySelector(`[data-rem-form="${id}"]`); if (!f) return;
     const fire_at = f.querySelector('[data-f=fire_at]').value, repeat = f.querySelector('[data-f=repeat]').value, label = f.querySelector('[data-f=label]').value.trim();
     if (!fire_at) { toast('Pick a date and time'); return; }
     const fields = { fire_at, label: label || null, repeat: repeat || null };
@@ -1095,7 +1096,7 @@
   function wireReminders(root) {
     root.querySelectorAll('[data-rem-open]').forEach(b => b.onclick = () => { ui.remOpen = +b.dataset.remOpen; render(); });
     root.querySelectorAll('[data-rem-cancel]').forEach(b => b.onclick = () => { ui.remOpen = null; render(); });
-    root.querySelectorAll('[data-rem-add]').forEach(b => b.onclick = () => stageReminder(+b.dataset.remAdd));
+    root.querySelectorAll('[data-rem-add]').forEach(b => b.onclick = () => stageReminder(+b.dataset.remAdd, root));
     root.querySelectorAll('[data-rem-clear]').forEach(b => b.onclick = () => { staged.delete(+b.dataset.remClear + ':r'); syncTray(); render(); });
   }
 
@@ -10089,7 +10090,7 @@
   // drag (calDropWire); then the pop-up (calPopSync). A look sends nothing but GET /api/calendar.
   function wireCalendar(panel) {
     const on = (sel, f) => panel.querySelectorAll(sel).forEach(b => b.onclick = () => f(b.dataset));
-    const away = f => ds => { calPopDrop(); f(ds); };
+    const away = f => ds => { calPopDrop(); calCardShut(); f(ds); };
     on('[data-cal-nav]', away(ds => { cal.anchor = ds.calNav === 'today' ? data.today : calMove(cal.zoom, cal.anchor || data.today, ds.calNav === 'prev' ? -1 : 1); render(); }));
     on('[data-cal-zoom]', away(ds => { cal.zoom = ds.calZoom; calSave(); render(); }));
     on('[data-cal-pill]', away(ds => { const set = cal.zoom === 'year' ? cal.yearPills : cal.pills; set[ds.calPill] = !set[ds.calPill]; calSave(); render(); }));
@@ -10103,10 +10104,10 @@
     on('[data-cal-pick]', ds => calPickDay(ds.calPick));
     on('[data-cal-showmore]', () => { cal.more = true; render(); });
     on('[data-cal-sheet]', () => calPopOpen({ kind: 'unplanned', id: '', day: '' }, true));
-    on('[data-cal-done]', ds => act(+ds.calDone, 'done'));
+    on('[data-cal-done]', ds => { calFormShut(+ds.calDone); act(+ds.calDone, 'done'); });
     on('[data-cal-plan]', ds => calFormOpen('plan', +ds.calPlan, false));
     on('[data-cal-edit]', ds => { const id = +ds.calEdit; cal.cardMenu = cal.cardMenu === id ? null : id; render(); });
-    on('[data-cal-m]', ds => calMenuDo(+ds.id, ds.calM, false));
+    panel.querySelectorAll('[data-cal-m]').forEach(b => b.onclick = e => calMenuDo(+b.dataset.id, b.dataset.calM, false, !!e && e.detail === 0));
     on('[data-cal-open]', ds => calOpen(+ds.calOpen));
     panel.querySelectorAll('[data-cal-count]').forEach(b => b.onclick = () => {
       const [k, d] = String(b.dataset.calCount).split(':');
@@ -10125,12 +10126,13 @@
     calPopSync();
   }
   // The tab's keys, a document keydown registered at load: only on the Calendar tab with no page or sheet over it, no modifier and not in a box:
-  // ← → move, Home goes to today, 1 to 5 the zooms (Day, 3 days, Week, Month, Year), each letting the pop-up go; Esc closes the pop-up (pinned or not).
+  // ← → move, Home goes to today, 1 to 5 the zooms (Day, 3 days, Week, Month, Year), each letting the pop-up go; Esc closes an open Edit menu first, else the pop-up (pinned
+  // or not), unless the pop-up's host took it already (calPopEsc).
   function calKey(e) {
     if (ui.tab !== 'calendar' || ui.page !== null || ui.card != null || ui.sheet || e.ctrlKey || e.metaKey || e.altKey) return;
     const t = e.target, so = document.getElementById('signedout');
     if ((t && typeof t.matches === 'function' && t.matches('input, select, textarea')) || (so && !so.hidden)) return;
-    if (e.key === 'Escape') { if (!cal.pop) return; e.preventDefault(); calPopClose(); return; }
+    if (e.key === 'Escape') { if (!cal.pop || e.defaultPrevented) return; e.preventDefault(); calPopEsc(); return; }
     const zooms = { 1: 'day', 2: 'three', 3: 'week', 4: 'month', 5: 'year' };
     let took = true;
     if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') cal.anchor = calMove(cal.zoom, cal.anchor || data.today, e.key === 'ArrowLeft' ? -1 : 1);
@@ -10246,7 +10248,7 @@
   // The pop-up's buttons (D12; O1, O2): an open task: Done (left out once a Done or Drop is staged), Edit ▾ (left out then too; aria-expanded says
   // whether its menu is open), Move plan… or Plan for… when it has no plan, Open; under them the Edit menu when `o.menu`, then the one form that is
   // open: the day picker (stage 1's planPickHtml) when `pick`, the due form when `o.due`, the reminder form (on the day `o.day`) when `o.rem`; a
-  // closed task: Open only. Never a way to clear a plan. The pop-up and Day view's cards draw the same.
+  // closed task: Open only, and a task with a staged Done or Drop no form. Never a way to clear a plan. The pop-up and Day view's cards draw the same.
   function calButtonsHtml(t, w, pick, opts) {
     const o = opts || {}, id = esc(t.id), open = `<button type="button" class="btn small" data-cal-open="${id}">${esc(w.openTask)}</button>`;
     if (t.status !== 'open') return `<div class="calpbtns">${open}</div>`;
@@ -10255,7 +10257,7 @@
     const edit = t.gone ? '' : `<button type="button" class="btn small" data-cal-edit="${id}" aria-expanded="${o.menu ? 'true' : 'false'}">${esc(w.edit)}</button>`;
     return `<div class="calpbtns">${done}${edit}<button type="button" class="btn small" data-cal-plan="${id}">${esc(has ? PLAN_WORD.move : PLAN_WORD.planFor)}</button>${open}</div>`
       + (o.menu && !t.gone ? calMenuHtml(t, w) : '')
-      + (pick ? planPickHtml(t.id) : o.due ? calDueFormHtml(t) : o.rem ? calRemFormHtml(t, o.day) : '');
+      + (t.gone ? '' : pick ? planPickHtml(t.id) : o.due ? calDueFormHtml(t) : o.rem ? calRemFormHtml(t, o.day) : '');
   }
   // The Edit menu (O2), under the buttons: Due date…, Reminder…, Pin to Top or Unpin (the task as the page holds it, view(byId(id))), Snooze to
   // tomorrow, Drop last; each a button data-cal-m="due|rem|top|snooze|drop" data-id.
@@ -10286,14 +10288,15 @@
       + `<button type="button" class="btn small" data-rem-add="${id}">${esc(w.fAdd)}</button><button type="button" class="btn small" data-rem-cancel="${id}">${esc(w.fCancel)}</button></div>`;
   }
   // Opens one of the pop-up's or a Day card's forms (L1): 'plan' (the day picker), 'due' or 'rem' for task `id`; every other form closes, a menu
-  // closes, and in the pop-up (`inPop`) the pop-up is pinned. A due or reminder form opened on the tab is remembered (cal.formIn) so it is not left
-  // open, holding the page's redraws, once the tab is left (calPopSync). Drawn in the pop-up alone when no other form was open, else everywhere.
+  // closes, and in the pop-up (`inPop`) the pop-up is pinned. Where it was opened is remembered (cal.formIn {kind, id, inPop}): a form stays where it
+  // was opened (calFormAt), and a due or reminder form is not left open, holding the page's redraws, once the tab is left (calPopSync). Drawn in the
+  // pop-up alone when no other form or card menu was open, else everywhere.
   function calFormOpen(kind, id, inPop) {
-    const was = [ui.planOpen, ui.dueOpen, ui.remOpen].some(x => x !== null && x !== undefined);
+    const was = [ui.planOpen, ui.dueOpen, ui.remOpen, cal.cardMenu].some(x => x !== null && x !== undefined);
     ui.planOpen = kind === 'plan' ? id : null; ui.dueOpen = kind === 'due' ? id : null; ui.remOpen = kind === 'rem' ? id : null;
     if (kind === 'plan') planOpenedAt = Date.now();
     if (kind === 'due') ui.dueHard = null;
-    cal.formIn = kind === 'due' || kind === 'rem' ? { kind, id } : null;
+    cal.formIn = { kind, id, inPop: !!inPop };
     cal.cardMenu = null;
     const p = inPop ? cal.pop : null;
     if (p) { p.pinned = true; p.menu = false; if (kind === 'plan') p.picking = JSON.stringify(staged.get(id + ':plan') || null); }
@@ -10305,17 +10308,55 @@
     if (ui.dueOpen === id) { ui.dueOpen = null; ui.dueHard = null; }
     if (ui.remOpen === id) ui.remOpen = null;
   }
+  // Where the form `kind` ('plan', 'due', 'rem') open for task `id` is drawn: 'pop' when it was opened in the pop-up, 'card' when on a Day card
+  // (cal.formIn); one opened elsewhere (a row of another tab) is the pop-up's while the pop-up shows that task, as the picker always was.
+  function calFormAt(kind, id) {
+    const f = cal.formIn;
+    if (f && f.kind === kind && f.id === id) return f.inPop ? 'pop' : 'card';
+    return cal.pop && cal.pop.kind === 'task' && cal.pop.id === id ? 'pop' : 'card';
+  }
+  // Closes the forms the pop-up holds for task `id`, drawing nothing; a Day card's form for the same task stays, with its hold.
+  function calPopShut(id) {
+    if (ui.planOpen === id && calFormAt('plan', id) === 'pop') ui.planOpen = null;
+    if (ui.dueOpen === id && calFormAt('due', id) === 'pop') { ui.dueOpen = null; ui.dueHard = null; }
+    if (ui.remOpen === id && calFormAt('rem', id) === 'pop') ui.remOpen = null;
+  }
+  // Closes a Day card's open form and its menu, drawing nothing (the span or the zoom moved, so the card may be drawn no more).
+  function calCardShut() {
+    const f = cal.formIn;
+    if (f && !f.inPop) { calFormShut(f.id); cal.formIn = null; }
+    cal.cardMenu = null;
+  }
   // An item of the Edit menu (O2, L4): Due date… and Reminder… open their form; Pin to Top / Unpin and Snooze to tomorrow stage through act and
   // leave the pop-up open, pinned, showing what was staged; Drop lets the pop-up go as Done does (back to the list it came from). On a Day card
-  // (`inPop` false) the card's menu closes and act draws.
-  function calMenuDo(id, m, inPop) {
+  // (`inPop` false) the card's menu closes, a Drop closes the card's form, and act draws. An item pressed by the keyboard (`keyed`) takes the focus
+  // into its form's first field, or back to Edit after Pin or Snooze (calMenuFocus).
+  function calMenuDo(id, m, inPop, keyed) {
     const p = inPop ? cal.pop : null;
     if (p) { p.menu = false; p.pinned = true; } else cal.cardMenu = null;
-    if (m === 'due' || m === 'rem') { calFormOpen(m, id, inPop); return; }
+    if (m === 'due' || m === 'rem') { calFormOpen(m, id, inPop); if (keyed) calMenuFocus(id, m, inPop); return; }
     if (!['top', 'snooze', 'drop'].includes(m)) { if (p) calPopSync(); else render(); return; }
     if (m === 'drop' && p) { const back = p.back; calPopDrop(); cal.pop = back || null; act(id, 'drop'); calPopSync(); return; }
+    if (m === 'drop') calFormShut(id);
     act(id, m);
     if (p) calPopSync();
+    if (keyed && m !== 'drop') calMenuFocus(id, m, inPop);
+  }
+  // After a keyed menu item: the focus into the due form's date box or the reminder form's time box, else onto the task's Edit, in the pop-up's
+  // host or the panel.
+  function calMenuFocus(id, m, inPop) {
+    const root = document.getElementById(inPop ? 'cal-pop' : 'panel');
+    if (!root || typeof root.querySelector !== 'function') return;
+    const el = root.querySelector(m === 'due' ? `[data-due-box="${id}"]` : m === 'rem' ? '[data-f="fire_at"]' : `[data-cal-edit="${id}"]`);
+    if (el && typeof el.focus === 'function') el.focus();
+  }
+  // Escape on the pop-up (its host's capture listener, and calKey): an open Edit menu closes first, the focus back on Edit; else the pop-up closes.
+  function calPopEsc() {
+    const p = cal.pop;
+    if (!(p && p.menu)) { calPopClose(); return; }
+    p.menu = false; calPopSync();
+    const host = document.getElementById('cal-pop'), el = host && typeof host.querySelector === 'function' ? host.querySelector(`[data-cal-edit="${p.id}"]`) : null;
+    if (el && typeof el.focus === 'function') el.focus();
   }
   // What is typed in an open due or reminder form under `root` (the pop-up's host, or the tab before calRedraw draws it again): the date box, when,
   // repeat and label, and which of them had the focus (with its caret), for calFormPut to put back into the markup drawn after.
@@ -10347,11 +10388,11 @@
       if (F.includes(el.dataset.f) && (!f || f.dataset.remForm === String(ui.remOpen))) put(el, 'rem:' + el.dataset.f);
     });
   }
-  // The task whose form a Day card draws (`kind` 'plan', the default, the day picker; 'due'; 'rem'): the open one's, unless the pop-up in front shows
-  // that task (one form on the screen).
+  // The task whose form a Day card draws (`kind` 'plan', the default, the day picker; 'due'; 'rem'): the open one's, unless it is the pop-up's
+  // (calFormAt: one form on the screen, staying where it was opened).
   function calPickFor(kind) {
-    const v = kind === 'due' ? ui.dueOpen : kind === 'rem' ? ui.remOpen : ui.planOpen;
-    return v != null && !(cal.pop && cal.pop.kind === 'task' && cal.pop.id === v) ? v : null;
+    const v = kind === 'due' ? ui.dueOpen : kind === 'rem' ? ui.remOpen : ui.planOpen, k = kind === 'due' || kind === 'rem' ? kind : 'plan';
+    return v != null && calFormAt(k, v) !== 'pop' ? v : null;
   }
   // What the Edit menu staged that no row shows (L4), under the rows of an open task: a staged Pin to Top or Unpin and a staged snooze, each marked
   // staged, in the page's own words; '' when there is none.
@@ -10384,7 +10425,7 @@
         return `<span class="calpl">${esc(label)}</span><div class="calpv" data-cal-row="${k}"><div class="${cut ? 'cut' : 'full'}">${html}</div>${foot}</div>`;
       }).join('');
       return top + `<div class="num">${esc('Task-' + t.id)} · ${esc(t.status || '')}</div><div class="nm${sf.includes('name') ? ' staged' : ''}${t.gone ? ' gone' : ''}">${esc(t.name || 'Task-' + t.id)}</div>`
-        + `<div class="calprows">${rows}</div>${calPopStagedHtml(t, w)}${calButtonsHtml(t, w, ui.planOpen === t.id, { menu: !!p.menu, due: ui.dueOpen === t.id, rem: ui.remOpen === t.id, day: p.day })}`;
+        + `<div class="calprows">${rows}</div>${calPopStagedHtml(t, w)}${calButtonsHtml(t, w, ui.planOpen === t.id && calFormAt('plan', t.id) === 'pop', { menu: !!p.menu, due: ui.dueOpen === t.id && calFormAt('due', t.id) === 'pop', rem: ui.remOpen === t.id && calFormAt('rem', t.id) === 'pop', day: p.day })}`;
     }
     if (p.kind === 'event') {
       const ev = calEventOf(res, p.day, p.id);
@@ -10419,9 +10460,11 @@
   function calPopSync() {
     const here = ui.tab === 'calendar' && ui.page === null && ui.card == null;
     if (cal.pop && !here) calPopDrop();
-    const fi = cal.formIn, fk = fi ? (fi.kind === 'due' ? 'dueOpen' : 'remOpen') : '';
+    const fi = cal.formIn, fk = fi ? { plan: 'planOpen', due: 'dueOpen', rem: 'remOpen' }[fi.kind] : '';
+    const ft = fi && cal.res && cal.res.tasks ? cal.res.tasks[String(fi.id)] : null;
     if (fi && ui[fk] !== fi.id) cal.formIn = null;
-    else if (fi && !here) { calFormShut(fi.id); cal.formIn = null; }      // a Day card's form left open: the tab was left, so it closes
+    else if (fi && fi.kind !== 'plan' && (!here || (ft && calTaskNow(ft, staged).gone))) { calFormShut(fi.id); cal.formIn = null; }      // the tab was left, or a Done or Drop staged: it closes
+    else if (fi && !here) cal.formIn = null;
     let host = document.getElementById('cal-pop');
     if (!host) {
       if (!cal.pop || typeof document.createElement !== 'function' || !document.body) return;
@@ -10430,7 +10473,7 @@
       host.setAttribute('role', 'dialog');
       host.addEventListener('pointerenter', e => { if (!e.pointerType || e.pointerType === 'mouse') { clearTimeout(cal.leaveT); cal.leaveT = 0; } });
       host.addEventListener('pointerleave', calLeave);
-      host.addEventListener('keydown', e => { if (e.key === 'Escape' && cal.pop) { e.preventDefault(); calPopClose(); } }, true);
+      host.addEventListener('keydown', e => { if (e.key === 'Escape' && cal.pop) { e.preventDefault(); calPopEsc(); } }, true);
       document.body.appendChild(host);
     }
     const p = cal.pop;
@@ -10500,7 +10543,7 @@
     all('[data-cal-done]', ds => { const id = +ds.calDone, back = cal.pop && cal.pop.back; calPopDrop(); cal.pop = back || null; act(id, 'done'); calPopSync(); });
     all('[data-cal-plan]', ds => calFormOpen('plan', +ds.calPlan, true));
     all('[data-cal-edit]', () => { const p = cal.pop; if (!p) return; p.menu = !p.menu; p.pinned = true; calPopSync(); });
-    all('[data-cal-m]', ds => calMenuDo(+ds.id, ds.calM, true));
+    host.querySelectorAll('[data-cal-m]').forEach(b => b.onclick = e => calMenuDo(+b.dataset.id, b.dataset.calM, true, !!e && e.detail === 0));
     all('[data-cal-due]', ds => calFormOpen('due', +ds.calDue, true));
     all('[data-cal-rem]', ds => calFormOpen('rem', +ds.calRem, true));
     all('[data-cal-open]', ds => calOpen(+ds.calOpen));
@@ -10517,15 +10560,16 @@
   function calPopOpen(p, pinned) {
     clearTimeout(cal.hoverT); clearTimeout(cal.leaveT); cal.hoverT = 0; cal.leaveT = 0;
     const was = cal.pop, same = !!was && was.kind === p.kind && String(was.id) === String(p.id) && (was.day || '') === (p.day || '') && (was.listKind || '') === (p.listKind || '');
-    if (was && was.kind === 'task' && !(p.kind === 'task' && p.id === was.id)) calFormShut(was.id);
+    if (was && was.kind === 'task' && !(p.kind === 'task' && p.id === was.id)) calPopShut(was.id);
     cal.pop = Object.assign({ more: same && was.more instanceof Set ? was.more : new Set() }, p, { pinned: !!pinned || (same && !!was.pinned) });
     if (same && !p.back && was.back) cal.pop.back = was.back;
     calPopSync();
   }
-  // Lets the pop-up go without drawing (its picker and its due and reminder forms with it, so no form left set holds the page's redraws); the caller draws.
+  // Lets the pop-up go without drawing (its own picker and due and reminder forms with it, so no form left set holds the page's redraws; a Day card's
+  // form stays); the caller draws.
   function calPopDrop() {
     clearTimeout(cal.hoverT); clearTimeout(cal.leaveT); cal.hoverT = 0; cal.leaveT = 0;
-    if (cal.pop && cal.pop.kind === 'task') calFormShut(cal.pop.id);
+    if (cal.pop && cal.pop.kind === 'task') calPopShut(cal.pop.id);
     cal.pop = null;
   }
   // Closes the pop-up.
@@ -10738,7 +10782,7 @@
     if (ui.tab === 'calendar' && ui.page === null) afterPress('calendar', calRedraw);
   }
   // What the Calendar tab shows, for a turn of the voice (L7): undefined unless the tab is in front with no task page over it and an answer is drawn
-  // (the answer held is for the span the tab asks); else {from, to, day}, day the first inside the span of: the selected day (cal.pick; on a phone's
+  // (the answer held is for the span the tab asks); else {from, to, day}, day the first inside the span of: the selected day (cal.pick, in Month, Week and 3 days only; on a phone's
   // Month and Week the day drawn selected: cal.sel, else today, else the span's first day), a pinned pop-up's day, Day view's day; else null.
   function calScreen() {
     const iso = /^\d{4}-\d{2}-\d{2}$/, res = cal.res;
@@ -10747,7 +10791,8 @@
     const inSpan = d => typeof d === 'string' && iso.test(d) && d >= res.from && d <= res.to;
     let phone = false; try { phone = PHONE(); } catch (_) {}
     const sel = phone && (cal.zoom === 'month' || cal.zoom === 'week') ? [cal.sel, data.today, res.from].find(inSpan) : null;
-    const day = [phone ? sel : cal.pick, cal.pop && cal.pop.pinned ? cal.pop.day : null, cal.zoom === 'day' ? res.from : null].find(inSpan);
+    const picked = ['month', 'week', 'three'].includes(cal.zoom) ? cal.pick : null;      // Year rings no day (the lead's ruling, 2026-11-29)
+    const day = [phone ? sel : picked, cal.pop && cal.pop.pinned ? cal.pop.day : null, cal.zoom === 'day' ? res.from : null].find(inSpan);
     return { from: res.from, to: res.to, day: day === undefined ? null : day };
   }
   // The task Talk brings into focus on the Calendar tab (O6): the pinned pop-up's task; else null (a row left open on another tab is not his subject here).

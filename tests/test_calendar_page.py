@@ -37,7 +37,7 @@ def _const(name):
 TRY = re.search(r"\n  try \{ Object\.assign\(cal, calClean\(.*", JS).group(0)
 CONSTS = ("CAL_WORD", "cal", "CAL_HOUR_PX", "dayWords", "TABS")
 # moved on purpose (calendar edit and Talk, 2026-11-28): calCut and calOverflowHtml are new helpers of calLines and the cell and strip
-# moved on purpose (calendar edit and Talk, 2026-11-28): calMenuHtml to calPopStagedHtml are new helpers of calButtonsHtml and calPopHtml (the Edit menu, its forms, the staged line)
+# moved on purpose (calendar edit and Talk, 2026-11-28; the fix round's calFormAt to calPopEsc too): calMenuHtml to calPopEsc are new helpers of calButtonsHtml and calPopHtml (the Edit menu, its forms, the staged line)
 # moved on purpose (calendar edit and Talk, 2026-11-28): calPickHtml to calTalkTask select a day, fold the panel while a session talks and give the voice the screen
 FUNCS = ("calClean", "calSave", "calDate", "calIso", "calAdd", "calFill", "calLongDay", "calSpan", "calMove", "calSpanWords", "calQuery",
          "calNeeds", "calLoad", "calRedraw", "calLay", "calCut", "calLines", "calOverflowHtml", "calCountsHtml", "calCountWords", "calLineHtml", "calBarHtml", "calCellHtml",
@@ -48,6 +48,7 @@ FUNCS = ("calClean", "calSave", "calDate", "calIso", "calAdd", "calFill", "calLo
          "calChipWire", "calDropWire", "calDraggable", "calDrop", "calUnplanned", "calSideLines", "calSideHtml", "calMarks", "calPhoneHtml", "calSelHtml",
          "calBottomHtml", "calDocClick", "calPopLabel", "calDragDone",
          "calMenuHtml", "calDueFormHtml", "calRemFormHtml", "calFormOpen", "calFormShut", "calMenuDo", "calFormKeep", "calFormPut", "calPopStagedHtml",
+         "calFormAt", "calPopShut", "calCardShut", "calMenuFocus", "calPopEsc",
          "calPickHtml", "calPickDay", "calTalking", "calTalkSeen", "calScreen", "calTalkTask",
          "parseAddress", "load")
 # moved on purpose (calendar edit and Talk, 2026-11-28): the pop-up's due and reminder forms are the row's own, wired by wireDue and wireReminders
