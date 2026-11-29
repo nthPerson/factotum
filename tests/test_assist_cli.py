@@ -546,3 +546,20 @@ def test_a_signal_inside_a_write_rolls_it_back(inproc, monkeypatch, capsys, sent
     begin_write(c)
     c.commit()
     c.close()
+
+
+def test_screen_gives_every_turn_the_calendars_screen(tmp_path):
+    """Calendar edit and Talk (2026-11-29): `--screen FROM:TO[:DAY]` is what the Calendar tab sends with a turn, checked as the say route
+    checks it, so a hand-run check can say "this day" and "on screen"; a bad one is refused in one line before any session starts."""
+    p = _db(tmp_path)
+    for bad in ("2026-12-06:2026-11-30", "2026-11-30", "2026-11-30:2026-12-06:2027-01-01", "x:y", "2026-11-30:2026-12-06:2026-12-03:9"):
+        r = _run(tmp_path, "--db", str(p), "--screen", bad, "what's planned on screen")
+        assert r.returncode == 2 and r.stderr.strip() == "assistant: --screen is FROM:TO or FROM:TO:DAY in ISO days, the day inside the span", (bad, r.stderr)
+    assert _rows(p, "SELECT COUNT(*) FROM aloud_sessions") == [(0,)]
+    none = _run(tmp_path, "--db", str(p), "what's planned on this day")
+    assert none.returncode == 0, none.stderr
+    r = _run(tmp_path, "--db", str(p), "--screen", "2030-01-07:2030-01-13", "what's planned on this day")
+    assert r.returncode == 0 and r.stdout.strip().splitlines()[-1] == "No day is selected on the calendar.", (r.stdout, r.stderr)
+    r = _run(tmp_path, "--db", str(p), "--screen", "2030-01-07:2030-01-13:2030-01-09", "what's planned on this day")
+    assert r.returncode == 0 and r.stdout.strip().startswith("Nothing is planned"), (r.stdout, r.stderr)
+    assert r.stdout.strip() != none.stdout.strip()            # without a screen the words are not a fixed phrase at all

@@ -966,6 +966,17 @@ def _assistant_run(a, box: dict) -> int:
         if a.sentences:
             C.set_(run_cfg, "claude.budgets_usd.aloud_turn", float(a.ceiling))
         today = definitions.today(run_cfg)
+        screen = None                          # --screen: what the Calendar tab would send with each turn, checked as the say route checks it
+        if getattr(a, "screen", None):
+            from .api import _say_screen
+            part = str(a.screen).split(":")
+            try:
+                screen = _say_screen({"from": part[0], "to": part[1], "day": part[2] if len(part) > 2 and part[2] else None}) if len(part) in (2, 3) else None
+            except (ValueError, IndexError):
+                screen = None
+            if screen is None:
+                print("assistant: --screen is FROM:TO or FROM:TO:DAY in ISO days, the day inside the span", file=sys.stderr)
+                return 2
         begin_write(conn)
         sid = session.start(conn, "terminal", mode="assist")[0]["id"]
         conn.commit()
@@ -1010,7 +1021,7 @@ def _assistant_run(a, box: dict) -> int:
                 continue
             try:
                 to = core.turn(str(path), run_cfg, today, session_id=sid, seq=seq, presses=t["presses"], front=front, by="typed",
-                               text=words, showing=showing, sentences=bool(a.sentences), assistant=asst)
+                               text=words, showing=showing, sentences=bool(a.sentences), assistant=asst, screen=screen)
             except _CeilingReached:
                 to = None
             if asst is not None and asst.capped is not None:
@@ -1542,6 +1553,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--sentences", action="store_true", help="let what the fast path does not take go to the model (a paid Claude run)")
     p.add_argument("--ceiling", type=float, default=0.30, help="with --sentences: the most this run may spend at API prices (at most 1.00)")
     p.add_argument("--json", action="store_true", help="one JSON object a turn")
+    p.add_argument("--screen", metavar="FROM:TO[:DAY]", help="the Calendar tab's screen for every turn of this run: the days it shows and the selected day, in ISO days")
     p.add_argument("--lookups", action="store_true", help="web lookups on for this run, with a worker of its own; each a paid reader run "
                    "(at most the lookup budget, within --ceiling); its finding's sentences printed when it is back")
     p = sub.add_parser("lookup-check", help="one reader run on a question (a real Claude run, at most $0.05), no database: its start check, "
