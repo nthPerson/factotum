@@ -889,10 +889,11 @@ def test_review_mode_edits_note_nothing_in_any_walk(tmp_path, cfg, monkeypatch):
     c.close()
 
 
+# "waiting_on" moved on purpose (plan by voice, stage 3): the edit tool takes plan in both modes; waiting_on is still refused in Review mode
 REVIEW_EDIT_1C72B59 = {   # what Review mode's focus_edit answered at 1c72b59, run there (fix round 1, F8 and Ruling 19)
     "gone": "focus_edit failed: Gone: Task-1 is not open",
     "stale": "focus_edit failed: Stale: the tray changed",
-    "waiting_on": "A change names name, context, why now, project, effort, hard, due, note or remind at.",
+    "waiting_on": "A change names name, context, why now, project, effort, hard, due, note, remind at or plan.",
 }
 
 

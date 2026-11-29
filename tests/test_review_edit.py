@@ -417,10 +417,11 @@ def test_a_refusal_never_repeats_the_models_value(cfg, db, changes):
     assert r["isError"] and "Ignore" not in json.dumps(r) and "instructions" not in json.dumps(r)
 
 
-def test_the_tools_schema_names_the_nine_keys(cfg, db):
+def test_the_tools_schema_names_the_ten_keys(cfg, db):
     t = next(t for t in _rpc(aloud(db, cfg), 1, "tools/list")["result"]["tools"] if t["name"] == "focus_edit")
     ch = t["inputSchema"]["properties"]["changes"]
-    assert set(ch["properties"]) == set(RM.EDIT_FIELDS) | {"waiting_on"} and len(RM.EDIT_FIELDS) == 9 and ch["additionalProperties"] is False
+    # moved on purpose (the plan by voice, stage 3): nine keys became ten, `plan` taken in both modes (tests/test_plan_voice_edit.py)
+    assert set(ch["properties"]) == set(RM.EDIT_FIELDS) | {"waiting_on"} and len(RM.EDIT_FIELDS) == 10 and ch["additionalProperties"] is False
     assert RM.ASSIST_EDIT_FIELDS == ("waiting_on",)                     # Task 8 fix round 1 (Ruling 19): taken in Assist mode only
     assert all(p.get("description") for p in ch["properties"].values())
     assert t["inputSchema"]["required"] == ["ref", "changes"]

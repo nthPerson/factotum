@@ -22,7 +22,7 @@ import sqlite3
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
 
-from . import batches, dates, definitions, followups, reminders, review_decide, review_pass, review_queue, spoken, tray, walk
+from . import batches, dates, definitions, followups, plans, reminders, review_decide, review_pass, review_queue, spoken, tray, walk
 from . import kinds  # noqa: F401  (registers every walk kind: Assist mode's status reads a list walk's snapshot)
 from .db import begin_write, get_task, set_setting
 from .ripple import EMAIL_RE, _web_spans
@@ -145,8 +145,8 @@ SAID = {
     "and_more": "and more",
     # review_edit (Review aloud, stage 4)
     "edit_front": "Only the item in front can be changed.",
-    "edit_fields": "A change names name, context, why now, project, effort, hard, due, note or remind at.",
-    "edit_fields_assist": "A change names name, context, why now, project, effort, hard, due, note, remind at or waiting on.",
+    "edit_fields": "A change names name, context, why now, project, effort, hard, due, note, remind at or plan.",
+    "edit_fields_assist": "A change names name, context, why now, project, effort, hard, due, note, remind at, plan or waiting on.",
     "who_address": "Waiting on takes a person's name, never an address or a link.",
     "who_long": "That name is too long. Say the person's name only.",
     "waits_on_nobody": "It waits on nobody already, so that was left as it is.",
@@ -1583,6 +1583,8 @@ def _claude_words(k: str, e: dict, m: dict, today: date) -> list[str]:
         return [EDIT_WORDS["remind"].format(when=_remind_words(f.get("fire_at"), today))]
     if op in ("pin_top", "unpin"):
         return [SAID["s_pin" if op == "pin_top" else "s_unpin"]]
+    if op == "plan":                                                    # the plan by voice (stage 3): the server's day, never a model's
+        return [EDIT_WORDS["plan"].format(day=day_said(f.get("day"), today)) if f.get("day") else EDIT_WORDS["no_plan"]]
     return [SAID.get({"link": "s_linked", "unlink": "s_not_related", "merge": "s_merged"}.get(op, "s_other"))]
 
 
@@ -1729,15 +1731,18 @@ def apply(ctx, args: dict) -> dict:
 
 # --- review_edit (Review aloud, stage 4) ------------------------------------------------------------------------
 
-EDIT_FIELDS = ("name", "context", "why_now", "project", "effort", "hard", "due", "note", "remind_at")
+EDIT_FIELDS = ("name", "context", "why_now", "project", "effort", "hard", "due", "note", "remind_at", "plan")   # plan (the plan by
+# voice, stage 3) is the op's own name, one word the model reads as the verb and the noun, distinct from `due` on purpose; last, so
+# the order of every other field's read-back is unchanged; taken in both modes
 ASSIST_EDIT_FIELDS = ("waiting_on",)     # what focus_edit takes beside them in Assist mode only (design §5.6, Ruling 19)
 SET_FIELDS = ("name", "context", "why_now", "project", "effort", "hard")      # each a `set` under the editor's `<id>:edit-<field>`
 EDIT_WORDS = {"name": "renamed", "context": "its text rewritten", "why_now": "why now changed", "project": "filed under {project}",
               "no_project": "no project", "effort": "effort {effort}", "hard": "a firm date", "soft": "no firm date", "due": "due {day}",
               "no_due": "its date removed", "note": "a note added", "remind": "a reminder {when}", "back": "its {field} left as it was",
-              "waiting_on": "waiting on someone named", "no_waiting": "no longer waiting"}
+              "waiting_on": "waiting on someone named", "no_waiting": "no longer waiting",
+              "plan": "planned for {day}", "no_plan": "its plan cleared"}      # a plan's read-back; {day} is day_said's, never a model's
 FIELD_SAID = {"name": "name", "context": "text", "why_now": "why now", "project": "project", "effort": "effort", "hard": "firm date",
-              "due": "date", "note": "note", "waiting_on": "waiting on",
+              "due": "date", "note": "note", "waiting_on": "waiting on", "plan": "plan",
               "who": "waiting on"}      # a field in plain words, for a refusal or a withdrawal; `who` is the Who row's key (`<id>:edit-who`),
                                         # so a turn says one taken back "its waiting on left as it was", never "waiting on someone named"
 NAME_MAX = 80                            # a name as the validator takes it (mcp_server.NAME_MAX)
@@ -1771,6 +1776,38 @@ def _who(v) -> str | None:
     if len(v) > WHO_MAX:
         raise _fail(SAID["who_long"])
     return v
+
+
+PLAN_LABEL = {"set": "planned for {day}", "clear": "its plan cleared"}     # the tray row's label: the page's words (app.js PLAN_WORD
+                                                                           # .plannedFor / .cleared, stage 1's changeWords), {day} its dayWords
+PLAN_CLEAR = ("none", "no plan", "clear", "clear it", "null")              # what clears a plan, said or written (stripped, lower case)
+
+
+def plan_entry(task_id: int, day: str | None) -> dict:
+    """The one tray row a plan by voice is (the plan by voice, stage 3): the `plan` op under `f"{task_id}{plans.SUFFIX}"`, BESIDE
+    any decision, never a `set` and never under the bare id; it decides nothing (`tray.decides_of`). `day` is YYYY-MM-DD, or
+    None to clear it; its label is the page's own words."""
+    return {"task_id": int(task_id), "op": "plan", "fields": {"day": day},
+            "label": PLAN_LABEL["set"].format(day=review_decide.day_words(day)) if day else PLAN_LABEL["clear"]}
+
+
+def _plan_value(v, today: date) -> str | None:
+    """A plan's day for review_edit, from the owner's words on the OWNER's day `today` (never the context's): None, "" or a
+    PLAN_CLEAR word clears it (None); else the YYYY-MM-DD `dates.resolve_spoken` reads, checked by `plans.problem` only to say a
+    refusal sooner in the op's own sentences (plans.PAST, plans.FAR; the op's check at Apply stays the last word). A ToolError
+    with one fixed sentence otherwise, which never repeats the value."""
+    if v is None or (isinstance(v, str) and (not v.strip() or v.strip().lower() in PLAN_CLEAR)):
+        return None
+    if not isinstance(v, str):
+        raise _fail(SAID["edit_refused"].format(why=SAID["why_text"].format(field=FIELD_SAID["plan"])))
+    d = dates.resolve_spoken(v, today)
+    if d is None:
+        raise _fail(SAID["unclear_day"])
+    iso = d.isoformat()
+    why = plans.problem(iso, today)
+    if why:
+        raise _fail(why)
+    return iso
 
 
 def _edit_values(ctx, changes, today: date, assist: bool = False) -> dict:
@@ -1835,6 +1872,8 @@ def _edit_values(ctx, changes, today: date, assist: bool = False) -> dict:
         out["remind_at"] = _remind_at(changes["remind_at"], ctx.cfg)
     if assist and "waiting_on" in changes:
         out["waiting_on"] = _who(changes["waiting_on"])
+    if "plan" in changes:                                                   # both modes (the plan by voice, stage 3)
+        out["plan"] = _plan_value(changes["plan"], today)
     return out
 
 
@@ -1961,6 +2000,18 @@ def edit(ctx, args: dict) -> dict:
             ops.append({"del": f"{tid}:edit-who"})
             back["waiting_on"] = EDIT_WORDS["back"].format(field=FIELD_SAID["waiting_on"])
             nobody = False
+        if "plan" in vals:                                                  # the plan by voice (stage 3): the `plan` op BESIDE, under
+            staged = T.get(str(tid)) or {}                                  # `<id>:plan`; it decides nothing, in either mode
+            if t.get("status") != "open" or staged.get("op") in ("done", "drop"):
+                raise _fail(SAID["cant_field"].format(field=FIELD_SAID["plan"]))
+            key = f"{tid}{plans.SUFFIX}"
+            if vals["plan"] == plans.live_day(w, tid):                     # as the task is: a staged plan is taken out (the editor's rule)
+                if key in T:
+                    ops.append({"del": key})
+                    back["plan"] = EDIT_WORDS["back"].format(field=FIELD_SAID["plan"])
+            else:
+                ops.append({"put": key, "entry": plan_entry(tid, vals["plan"])})
+                said["plan"] = EDIT_WORDS["plan"].format(day=day_said(vals["plan"], today)) if vals["plan"] else EDIT_WORDS["no_plan"]
         put = [o["put"] for o in ops if "put" in o]                         # what this call stages and takes out: the walk's own record
         dels = [o["del"] for o in ops if "del" in o]
         try:
@@ -2030,7 +2081,8 @@ DESC = {
                     "screen are never part of it. " + DATA,
     "review_edit": "Stage changes to the Review item in front, which the owner asked for: its name, its text (context: the whole new text; "
                    "keep every sentence the owner wrote), why now, project, effort, hard, due (a day in the owner's words, or none), a note "
-                   "to add, a reminder (YYYY-MM-DDTHH:MM). Only the item in front, only a task. Nothing is applied: the owner applies. "
+                   "to add, a reminder (YYYY-MM-DDTHH:MM), a plan (the day the owner means to work on it, in his words, or none to clear it; "
+                   "never a deadline, so due stays as it is). Only the item in front, only a task. Nothing is applied: the owner applies. "
                    "Factotum reads back what was staged; do not repeat it. " + DATA,
     "review_status": "How the review stands: how many are left and about how long, how many were passed over, what is staged. With "
                      "list=true, up to 30 items with their ref, a short name and their state, to find one the owner names and go to "
@@ -2074,7 +2126,8 @@ PROPS = {
                                                 "hard": {"type": "boolean", "description": "true: something breaks if it is late (needs a due date)"},
                                                 "due": {"type": "string", "description": "a day in the owner's words, e.g. 'friday', 'next week', or 'none' to remove it"},
                                                 "note": {"type": "string", "description": "a note to add to its text, in the owner's words; at most 1000 characters"},
-                                                "remind_at": {"type": "string", "description": "a reminder: YYYY-MM-DDTHH:MM in the owner's time, after now and within a year"}}}},
+                                                "remind_at": {"type": "string", "description": "a reminder: YYYY-MM-DDTHH:MM in the owner's time, after now and within a year"},
+                                                "plan": {"type": ["string", "null"], "description": "the day the owner means to work on it, in his words ('thursday', 'next monday'), today or later, within a year; never a deadline; 'none' or null clears it"}}}},
                     ["ref", "changes"]),
 }
 

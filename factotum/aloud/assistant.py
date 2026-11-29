@@ -864,6 +864,7 @@ def _parts(words: list[str]) -> str:
 _EDIT_KEY = re.compile(r"[0-9]{1,12}:edit-([a-z_]{1,20})")
 _DUE_KEY = re.compile(r"[0-9]{1,12}:due")
 _REMIND_KEY = re.compile(r"[0-9]{1,12}:r")
+_PLAN_KEY = re.compile(r"[0-9]{1,12}:plan")              # the plan by voice (stage 3): a plan's own key (plans.SUFFIX)
 
 
 def _back_words(k: str, e: dict, m: dict, today) -> list[str]:
@@ -873,6 +874,8 @@ def _back_words(k: str, e: dict, m: dict, today) -> list[str]:
         return [review_mcp.EDIT_WORDS["back"].format(field=review_mcp.FIELD_SAID[x.group(1)])]
     if _DUE_KEY.fullmatch(k):
         return [review_mcp.EDIT_WORDS["back"].format(field=review_mcp.FIELD_SAID["due"])]
+    if _PLAN_KEY.fullmatch(k):
+        return [review_mcp.EDIT_WORDS["back"].format(field=review_mcp.FIELD_SAID["plan"])]
     return review_mcp._claude_words(k, e, m, today)
 
 
@@ -886,6 +889,8 @@ def _yours_words(k: str, e: dict, m: dict, today) -> list[str]:
         return [SAID["its"].format(parts=review_mcp.FIELD_SAID["due"])]
     if _REMIND_KEY.fullmatch(k):
         return [SAID["its"].format(parts=SAID["reminder"])]
+    if _PLAN_KEY.fullmatch(k):
+        return [SAID["its"].format(parts=review_mcp.FIELD_SAID["plan"])]
     return review_mcp._claude_words(k, e, m, today)
 
 
