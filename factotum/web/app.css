@@ -2001,6 +2001,13 @@ pre.resumetext { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 100%
 /* The Calendar tab (stage 2, design 2026-11-28 §6; app.js renderCalendar): the bar, Month's grid of days, the kinds' marks and counts, the
    Year view. Tokens only, so both themes come from :root and its dark blocks. A name is cut by CSS on one line, never by the script. */
 .cal { min-width: 0; }
+/* On the Calendar tab the Top list is not drawn and the calendar takes the whole width (the lead's ruling after Task 3's look): keyed on the tab's
+   own container in #panel, so render() and renderRail() are unchanged and the rail returns, folded or not, on every other tab. Where :has is not
+   supported the rule is dropped whole and the page is as before. */
+@supports selector(main:has(#panel .cal)) {
+  main:has(#panel .cal) aside.rail { display: none; }
+  main:has(#panel .cal), main.rail-min:has(#panel .cal) { grid-template-columns: minmax(0, 1fr); }
+}
 .calbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin-bottom: 8px; }
 .calnav { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .calnav .btn.small { min-width: 30px; }
@@ -2044,7 +2051,7 @@ pre.resumetext { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 100%
 .calmore { font: inherit; font-size: 10px; color: var(--muted); background: none; border: 0; padding: 1px 5px; margin-top: 2px; align-self: flex-start; cursor: pointer; }
 .calmore:hover { color: var(--fg); }
 .calfoot { margin-top: auto; padding-top: 4px; display: flex; flex-wrap: wrap; gap: 1px 8px; font-size: 10px; }
-.calcount { font: inherit; background: none; border: 0; padding: 0; cursor: pointer; color: var(--muted); white-space: nowrap; }
+.calcount { color: var(--muted); white-space: nowrap; cursor: default; }      /* text until Task 5 makes each a button (then: font: inherit; background: none; border: 0; padding: 0; cursor: pointer) */
 .calcount.c-dh { color: var(--crit); font-weight: 600; }
 .calcount.c-ds { color: var(--warn); }
 .calcount.c-pl { color: var(--accent); }
