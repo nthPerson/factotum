@@ -179,6 +179,11 @@ SAID = {
     "many_empty": "No change was named, so nothing was staged.",
     "many_bad": "Each task is named by its number with its changes, so nothing was staged.",     # the builder's: a call of another shape
     "many_undone": "Taken back the changes to {n} tasks.",                                     # the builder's: "undo" of several tasks
+    # V3's fix round (2026-11-29): the lead's ruling on others' words; the builder's one-act choice (an add and named changes are
+    # never both in one turn); the owner's own staged row replaced, said once after the tasks
+    "many_read": "I read someone else's words in this turn, so nothing was staged. Say the change again.",
+    "many_added": "A task was added in this turn, so nothing was staged. Say the change again.",
+    "many_replaced": "This replaces a change you made on the page.",
 }
 KINDS_SAID = 20                          # 1t: at most this many kinds named after "Which kind was it?", then "or another kind of work"
 
@@ -2096,6 +2101,7 @@ EDIT_MANY_MAX = 10                       # tasks one call may change, in all
 MANY_NAMED = 4                           # tasks a read-back names before "And N more, in the tray."
 MANY_NAME_CAP = 60                       # characters of a task's name in a read-back line
 MANY_LINE_CAP = 140                      # characters of one task's line when several are read back: four and the rest under SPEAK_CAP
+MANY_ONE_CAP = 480                       # characters of one task's changes when it is the only one: its sentence stays one clip
 MANY_KEYS = ("edits", "planned_on", "changes")
 MANY_EDIT_KEYS = ("task", "changes")
 _FIELD_ORDER = EDIT_FIELDS + ASSIST_EDIT_FIELDS
@@ -2157,7 +2163,8 @@ def edit_many(ctx, args, *, check=None, record=None) -> dict:
     never a value it was sent ({"status": "refused", "said", "tasks": []}; `day` beside `many_none`). Values that are all as the
     tasks are already stage nothing ({"status": "same", "said": edit_same}). Else ONE tray write of origin `ctx.source`, then
     `record(w, act)` in the same write (the caller notes the session's own doing and its act for "undo"); `check(w)` runs first
-    inside the write, after the guard. Answers {"status": "staged", "said": the read-back, "tasks": the ids changed}."""
+    inside the write, after the guard, and may answer a refusal for the call (nothing written). Answers {"status": "staged",
+    "said": the read-back, "tasks": the ids changed}. `act["replaced"]`: a row it put replaced one the owner staged on the page."""
     from .mcp_server import ToolError                                  # lazy: mcp_server imports this module at its end
     _need_writer(ctx)
     today = _today(ctx)
@@ -2190,9 +2197,12 @@ def edit_many(ctx, args, *, check=None, record=None) -> dict:
         return _refused(SAID["unclear_day"])
     try:
         with _tx(ctx) as w:
-            if check is not None:
-                check(w)
-            T = {k: e for k, e, _ in tray.read(w)["entries"]}
+            refusal = check(w) if check is not None else None
+            if refusal is not None:
+                raise _Refuse(refusal)
+            whole = tray.read(w)["entries"]
+            T = {k: e for k, e, _ in whole}
+            theirs = {k for k, _, m in whole if m.get("origin") in ON_SCREEN}       # rows the owner staged on the page
             rows = {}
             for tid in ids:
                 r = get_task(w, tid)
@@ -2232,7 +2242,7 @@ def edit_many(ctx, args, *, check=None, record=None) -> dict:
             mine = {str(k) for k in puts + dels}
             backs = {k: v for k, v in backs.items() if any(x.startswith(f"{k}:") for x in dels)}
             act = {"tasks": [tid for tid in order if any(x.startswith(f"{tid}:") for x in mine)], "keys": puts, "dels": dels,
-                   "backs": backs, "rev": tray.rev(w)}
+                   "backs": backs, "rev": tray.rev(w), "replaced": bool(set(puts) & theirs)}
             if record is not None:
                 record(w, act)
             said, _ = many_said(w, act, today)
@@ -2288,8 +2298,11 @@ def many_lines(conn, act: dict, today: date) -> tuple[list[tuple[str, list[str]]
         if not words or t is None:
             continue
         t = dict(t)
-        others = others or str(t.get("source") or "") not in OWN_SOURCES
-        lines.append((speakable(spoken._task_name(t, {}), MANY_NAME_CAP, today) or spoken.T["v_unnamed"], words))
+        theirs = str(t.get("source") or "") not in OWN_SOURCES      # a name someone else wrote: quoted, and the words marked
+        others = others or theirs
+        name = speakable(spoken._task_name(t, {}), MANY_NAME_CAP, today)
+        name = (f"“{spoken._quoted(name)}”" if spoken._quoted(name) else "") if theirs else name
+        lines.append((name or spoken.T["v_unnamed"], words))
     return lines, others
 
 
@@ -2301,12 +2314,14 @@ def many_said(conn, act: dict, today: date) -> tuple[list[str], bool]:
     lines, others = many_lines(conn, act, today)
     if not lines:
         return [], False
+    replaced = [SAID["many_replaced"]] if act.get("replaced") is True else []
     if len(lines) == 1:
-        return [assist.SAID["staged"].format(name=lines[0][0], what=_fit_parts(lines[0][1]))], others
+        return [assist.SAID["staged"].format(name=lines[0][0], what=_fit_parts(lines[0][1], MANY_ONE_CAP))] + replaced, others
     out = [SAID["many_staged"].format(n=_n(len(lines)))]
     out += [SAID["many_one"].format(name=spoken._cap(n), parts=_fit_parts(p, MANY_LINE_CAP - len(n) - 3)) for n, p in lines[:MANY_NAMED]]
     if len(lines) > MANY_NAMED:
         out.append(SAID["many_more"].format(n=_n(len(lines) - MANY_NAMED)))
+    out += replaced
     out.append(SAID["many_end"])
     return out, others
 

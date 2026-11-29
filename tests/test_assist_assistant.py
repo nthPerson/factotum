@@ -127,7 +127,8 @@ NEW_RULES = [
     'In assist mode, never say the name of a task Factotum gave you: say "the first one", "that one", or what it is about, because Factotum says names itself.',
     "In assist mode you can pin or unpin the focus with `focus_decide`.",
     "Never name a task Factotum did not give you: when he asks about one you were not given, look it up with a tool first.",
-    "You can change only the focus, and never in the turn you brought it into focus.",
+    # moved on purpose (calendar edit and Talk, 2026-11-28): the focus tools named, so the line no longer contradicts assistant_edit's four (V3's fix round)
+    "With `focus_edit` and `focus_decide` you can change only the focus, and never in the turn you brought it into focus.",
     "In assist mode a person is `waiting_on` by name only, never an address.",
     "Each thing you cannot do is one sentence.",
     "A sentence plainly not meant for you gets no answer: write nothing and end your turn.",
@@ -147,8 +148,8 @@ def test_the_prompt_keeps_every_rule_of_aloud_md(cfg):
     lines = (ROOT / "prompts" / "assistant.md").read_text(encoding="utf-8").splitlines()
     want = old.stdout.splitlines()
     assert want[0].startswith("You are Factotum's assistant in a spoken Review") and lines[0] == ROLE
-    for ln in want[1:]:
-        assert M.aloud_words(ln) in lines, ln
+    for ln in want[1:]:                                          # moved on purpose (calendar edit and Talk, 2026-11-28): two lines reworded (REWORDED)
+        assert REWORDED.get(M.aloud_words(ln), M.aloud_words(ln)) in lines, ln
     assert A.PROMPT == ROOT / "prompts" / "assistant.md" and not (ROOT / "prompts" / "aloud.md").exists()
 
 
@@ -1198,7 +1199,12 @@ def test_a_one_word_person_name_in_a_turn_is_not_a_name(aw_of, adb):
 
 NO_TEXT_AFTER_VIEW = ('After `assistant_view` answers listed or none, end your turn without writing any text: not even "Nothing to add." '
                       "When it answers refused, say in one sentence what it could not find, or ask him which of its `candidates` he meant.")
-PIN_REFUSAL = "You cannot send or draft mail, link or merge tasks, change another task, pin, or search the web: say so in one sentence. You can look in the owner's mail, calendar, messages, recordings and tasks."
+# moved on purpose (calendar edit and Talk, 2026-11-28): "change another task" now says "except with `assistant_edit` in assist mode" (V3's fix round)
+PIN_REFUSAL = "You cannot send or draft mail, link or merge tasks, change another task except with `assistant_edit` in assist mode, pin, or search the web: say so in one sentence. You can look in the owner's mail, calendar, messages, recordings and tasks."
+PIN_REFUSAL_OLD = "You cannot send or draft mail, link or merge tasks, change another task, pin, or search the web: say so in one sentence. You can look in the owner's mail, calendar, messages, recordings and tasks."
+FOCUS_ONLY_OLD = "You can change only the focus, and never in the turn you brought it into focus."
+FOCUS_ONLY = "With `focus_edit` and `focus_decide` you can change only the focus, and never in the turn you brought it into focus."
+REWORDED = {FOCUS_ONLY_OLD: FOCUS_ONLY, PIN_REFUSAL_OLD: PIN_REFUSAL}     # V3's fix round: the two lines as they read now
 PIN_SCOPE = "Where this prompt says you cannot pin, that holds in review and review_only mode."
 PIN_ASSIST = "In assist mode you can pin or unpin the focus with `focus_decide`."
 
@@ -1247,11 +1253,12 @@ def test_the_prompt_ends_a_turn_with_no_text_after_a_view(cfg):
     scr = [ln for ln in lines if "`screen" in ln or ln.startswith(("\"This day\" and \"that day\"", "For what is on one day"))]
     # moved on purpose (calendar edit and Talk, 2026-11-28): the screen's four lines (+ 14 became + 18); they sit right after
     # the plan line (tests/test_screen_day_view.py::test_the_four_prompt_lines)
-    named = [ln for ln in lines if "`assistant_edit`" in ln or ln.startswith(("Find a task he names with the read tools first",
-                                                                              "The focus is still changed with `focus_edit` only"))]
+    named = [ln for ln in lines if ln not in REWORDED.values() and ("`assistant_edit`" in ln or ln.startswith((
+        "Find a task he names with the read tools first", "The focus is still changed with `focus_edit` only")))]
     # moved on purpose (calendar edit and Talk, 2026-11-28): the four lines of changes on named tasks (+ 18 became + 22); they sit
     # right after the screen's four (tests/test_assistant_edit.py::test_the_four_prompt_lines)
-    lines_ = [ln.replace(*card8) for ln in lines]
+    back = {v: k for k, v in REWORDED.items()}                   # moved on purpose (calendar edit and Talk, 2026-11-28): the two reworded lines read as they were
+    lines_ = [back.get(ln, ln).replace(*card8) for ln in lines]
     assert [ln for ln in lines_ if ln not in (NO_TEXT_AFTER_VIEW, PIN_SCOPE, *step, *add, *look, *s4, *ho, *st, *plan, *scr, *named)] == old and len(step) == 1 and len(add) == 1
     assert len(look) == 1 and len(s4) == 3 and len(ho) == 1 and len(st) == 4 and len(plan) == 1 and len(scr) == 4 and len(named) == 4 \
         and len(lines) == len(old) + 22

@@ -165,7 +165,7 @@ def test_the_assistant_said_sentences():
                                      # task stats 1v (Task 4): assistant_stats's answer and refusal (moved on purpose: the brief's keys)
                                      "stats_said", "not_a_stat",
                                      # moved on purpose (calendar edit and Talk, 2026-11-28): assistant_edit's two refusals told to the model
-                                     "edit_review", "one_edit"}
+                                     "edit_review", "one_edit", "add_after_edit"}       # and add_task's refusal after it (V3's fix round)
     assert M.ASSISTANT_SAID["after_asking"] == ("The owner is being asked something, so nothing more can be staged or moved this turn. "
                                                 "Say nothing more.")
     assert M.ASSISTANT_SAID["no_extras"] == ("A decision here carries nothing else. Use focus_edit for a due date or a reminder, before deciding; "

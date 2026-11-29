@@ -1920,7 +1920,9 @@ ASSISTANT_SAID = {"asking": "The owner is being asked this on the screen and alo
                   "not_a_stat": "That is not a statistics question Factotum can read. Nothing was said.",
                   # calendar edit and Talk (2026-11-28): assistant_edit's refusals (told to the model, never spoken)
                   "edit_review": "Tasks are changed by name outside Review only. Nothing was staged.",
-                  "one_edit": "One change of named tasks per turn, and this turn has made it. Nothing more was staged."}
+                  "one_edit": "One change of named tasks per turn, and this turn has made it. Nothing more was staged.",
+                  "add_after_edit": "This turn staged changes on named tasks, so no task was added. Tell the owner in one sentence "
+                                    "to say the task again."}
 DECIDE_KEYS = ("ref", "decision", "day", "except")  # all the aloud focus_decide takes (Ruling 14): no extras, no note, no confirm
 NOT_BESIDE = ("pin", "longterm", "due", "remind_at", "note")      # sent beside an aloud decision: refused (`no_extras`), never dropped
 EXCEPT_KEYS = ("ref", "decision", "day")            # an exception of Keep all as the aloud mode takes it (no note: a note is focus_edit's)
@@ -2452,7 +2454,7 @@ EDIT_NAMED_DEFAULT = True                              # file-only assistant.edi
 
 def edit_named_on(cfg: dict) -> bool:
     """The file-only switch `assistant.edit_named`: on when absent; only the boolean true is on when it is written."""
-    return C.get(cfg, "assistant.edit_named", True) is True
+    return C.get(cfg, "assistant.edit_named", EDIT_NAMED_DEFAULT) is True
 
 
 def _edit_many_props() -> dict:
@@ -2476,10 +2478,31 @@ _EDIT_DESC = ("Stage changes on tasks the owner names that are not the focus, or
 
 
 def _named_this_turn(conn, session_id: int, seq: int) -> bool:
-    """This Claude turn staged its one call already: the session's newest act is `named` and of this turn (`seq`)."""
+    """This Claude turn staged its one call already: its own row holds the call's record (`aloud_turns.named_json`), whatever
+    act the session recorded since (V3's fix round)."""
     from .aloud import assist
-    la = assist._last_act(conn, session_id)
-    return isinstance(la, dict) and la.get("kind") == "named" and la.get("seq") == seq
+    return assist.named_of(conn, session_id, seq) is not None
+
+
+def _opened_in_assist(conn, session_id: int, seq: int) -> bool:
+    """The Claude turn `seq` was opened by Assist mode's hand-off (`aloud_turns.claude_mode`), not by Review mode's: a turn that
+    opened in Review mode stays Review's whatever its tools did to the session's mode since (V3's fix round). A turn opened
+    with a focus token (`claude_focus`, which only Assist mode's `open_claude(focus=…)` sets) is Assist's too."""
+    r = conn.execute("SELECT claude_mode FROM aloud_turns WHERE session_id = ? AND seq = ?", (session_id, seq)).fetchone()
+    if r is not None and r[0] == "assist":
+        return True
+    f = conn.execute("SELECT claude_focus FROM aloud_sessions WHERE id = ? AND claude_seq = ?", (session_id, seq)).fetchone()
+    return f is not None and isinstance(f[0], str) and bool(f[0])
+
+
+READ_KINDS_OK = ("task", "view")                       # a turn's reads of these kinds leave assistant_edit open (the lead's ruling)
+
+
+def _read_others_this_turn(conn, session_id: int, seq: int) -> bool:
+    """This Claude turn was handed text a stranger wrote by a tool that fetches it (mail, Slack, Discord, a recording, the
+    calendar, a web finding, a source, a hand-off's report: every `assistant_read` kind but READ_KINDS_OK)."""
+    return conn.execute(f"SELECT 1 FROM assistant_read WHERE session_id = ? AND seq = ? AND kind NOT IN "
+                        f"({', '.join('?' * len(READ_KINDS_OK))}) LIMIT 1", (session_id, seq, *READ_KINDS_OK)).fetchone() is not None
 
 
 @tool("assistant_edit", _EDIT_DESC, _edit_many_props(), [], skill_only=True, assistant_only=True, annotations=WRITES)
@@ -2496,6 +2519,8 @@ def assistant_edit(ctx: Context, args: dict) -> dict:
     if not edit_named_on(ctx.cfg):
         return {"status": "refused", "said": _rv.SAID["many_off"], "tasks": []}
     t = aloud_session.claude_turn(ctx.conn, ctx.session_id)
+    if t is not None and not _opened_in_assist(ctx.conn, ctx.session_id, t["seq"]):
+        raise ToolError(ASSISTANT_SAID["edit_review"])           # a turn that opened in Review mode (a view may have left it since)
     if t is not None and _named_this_turn(ctx.conn, ctx.session_id, t["seq"]):
         raise ToolError(ASSISTANT_SAID["one_edit"])
     turn: dict = {}
@@ -2505,15 +2530,25 @@ def assistant_edit(ctx: Context, args: dict) -> dict:
         now = aloud_session.claude_turn(w, ctx.session_id)
         if now is None:
             raise aloud_session.Dropped("closed")
-        if _named_this_turn(w, ctx.session_id, now["seq"]):
+        seq = now["seq"]
+        if not _opened_in_assist(w, ctx.session_id, seq):
+            raise ToolError(ASSISTANT_SAID["edit_review"])
+        if _named_this_turn(w, ctx.session_id, seq):
             raise ToolError(ASSISTANT_SAID["one_edit"])
+        if assist.added_this_turn(w, ctx.session_id, seq):      # one turn adds a task or changes named tasks, never both
+            return {"status": "refused", "said": _rv.SAID["many_added"], "tasks": []}
+        if _read_others_this_turn(w, ctx.session_id, seq):       # the lead's ruling: no change steered by a stranger's words
+            return {"status": "refused", "said": _rv.SAID["many_read"], "tasks": []}
         named = [x["task"] for x in args.get("edits") or []]
         if set(named) - F.seen_of(w, ctx.session_id, named):     # every task it names, Factotum gave it in this session (F2);
             raise ToolError(ASSISTANT_SAID["not_seen"])          # a day's tasks are the server's own pick
-        turn["seq"] = now["seq"]
+        turn["seq"] = seq
+        return None
 
     def record(w, act):
         assist.note_named(w, ctx.session_id, act)
+        w.execute("UPDATE aloud_turns SET named_json = ? WHERE session_id = ? AND seq = ?",
+                  (json.dumps(act, sort_keys=True, separators=(",", ":")), ctx.session_id, turn["seq"]))
         assist._act(w, ctx.session_id, dict(act, kind="named", seq=turn["seq"]))
     return _rv.edit_many(ctx, args, check=check, record=record)
 
@@ -2902,7 +2937,7 @@ def _assist_undo(ctx: Context, args: dict) -> dict:
     with _rv._tx(ctx) as w:
         named = assist.undo_named(w, ctx.session_id, today, origin=ctx.source)     # calendar edit and Talk: the session's newest
         if named is not None:                                    # act, a call of assistant_edit still the tray's newest write,
-            return {"status": "undone", "say": named, "named": True}               # is taken back whole (never without one)
+            return {"status": "undone", "say": named, "whole": True}               # is taken back whole (never without one)
         if not any(m.get("decides") == foc["key"] for _, _, m in tray.read(w)["entries"]):
             return {"status": "nothing", "say": ASSISTANT_SAID["nothing_undone"]}
         try:

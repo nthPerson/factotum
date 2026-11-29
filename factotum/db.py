@@ -466,7 +466,12 @@ MIGRATIONS = {"reminders": {"repeat": "TEXT", "sent_at": "TEXT"}, "tasks": {"las
                               # in Assist mode was said from (assist.hand_off), read by that turn's tools (assist.screen_of);
                               # NULL for every other turn. On the turn's row, not the session's: a column of aloud_sessions
                               # would change the session row a start returns (the golden walk's step "aloud start")
-                              "screen_json": "TEXT"}}
+                              "screen_json": "TEXT",
+                              # calendar edit and Talk, V3's fix round (2026-11-29): the session's mode when assist.hand_off
+                              # opened this Claude turn ('assist'; NULL for a turn Review mode handed to Claude, turns.hand_off),
+                              # and the record of the turn's one call of assistant_edit (its act: tasks, keys, rev), read by
+                              # its read-back and its one-call check; NULL for every other turn
+                              "claude_mode": "TEXT", "named_json": "TEXT"}}
 
 
 def init_db(conn: sqlite3.Connection) -> None:
