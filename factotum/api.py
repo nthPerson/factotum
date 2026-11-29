@@ -19,6 +19,7 @@
   GET  /api/settings · PUT /api/settings  Settings-tab overrides (whitelisted keys), accounts
   GET  /api/push · POST /api/push/subscribe|unsubscribe|test   this device's notifications: the public key, the devices, a test (stage 2)
   GET  /api/stats
+  GET  /api/calendar?from=&to=&detail=days|counts   the Calendar tab's span laid out by day (calendar_view), read only, at most 400 days
   GET  /api/log                          recent batches with their changes, and the Claude runs with cost
   GET  /api/chat/threads · GET /api/chat/threads/{id}      chat history (phase 5, SPEC.md §8.3)
   POST /api/chat/turn {thread_id|null, text, attached, canned, origin?, task_id?, fresh?}   one turn, streamed as server-sent events; 409 while that thread answers
@@ -4100,6 +4101,24 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
         if e.state == "nothing_visible":
             return {"state": "nothing_visible", "text": e.text}
         return {"state": "refused", "reasons": list(e.reasons), "private": {"conflicts": list(e.conflicts)}}
+
+    @app.get("/api/calendar")
+    def calendar_read(frm: str | None = Query(None, alias="from"), to: str | None = None, detail: str | None = None):
+        """The Calendar tab (stage 2, design 2026-11-28 §6.8): `calendar_view.read` on a `query_only` connection of the
+        route's own, never the shared one, never under commit_lock; it never calls Google and stamps nothing (no
+        neighbours_seen_at). A bad span or detail is a 400 with calendar_view.WORDS' sentence; never 401 or 403. A GET, so
+        no PRESS_ROUTES / NOT_PRESS entry."""
+        from . import calendar_view
+        ecfg = eff_cfg()
+        today = definitions.today(ecfg)
+        got = calendar_view.span(frm, to, detail)
+        if isinstance(got, str):
+            raise HTTPException(400, got)
+        c = _read_conn()
+        try:
+            return calendar_view.read(c, ecfg, *got, today)
+        finally:
+            c.close()
 
     @app.get("/api/stats/time/waiting")
     def stats_time_waiting(period: str | None = None, frm: str | None = Query(None, alias="from"), to: str | None = None):
