@@ -111,6 +111,7 @@ review: { recommend: true, group_alike: true, followups: { per_sitting: 10, keep
 
 assistant:                     # the assistant on every task tab, beside Review aloud (needs Review aloud ready)
   enabled: true
+  edit_named: true              # file only: Claude may stage changes on tasks you name in Talk (read back, kept until you apply)
   cards: { keep_days: 90 }      # days a decided card is kept (file only)
   web: { enabled: false, fetch: false }   # web lookups: off until ticked in Settings
   lookups: { hourly_cap: 20, daily_usd: 2.00 }

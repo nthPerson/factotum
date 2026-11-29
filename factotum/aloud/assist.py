@@ -42,6 +42,7 @@ import contextlib
 import dataclasses
 import json
 import re
+import sqlite3
 import sys
 import time
 from datetime import date
@@ -148,6 +149,9 @@ SAID = {
     # the plan by voice (stage 3, 2026-11-28): the day he means to work on it, said as Task 2's read-back says it
     # (`review_mcp.day_said`; s_plan and s_clear_plan are review_mcp.EDIT_WORDS' "plan" and "no_plan", word for word)
     "q_plan": "plan it for {day}", "q_clear_plan": "clear its plan", "s_plan": "planned for {day}", "s_clear_plan": "its plan cleared",
+    # calendar edit and Talk (2026-11-28, design §5.2, L8): a screen word ("this day", "on screen") the screen cannot answer
+    "no_screen_day": "No day is selected on the calendar.", "no_screen": "The calendar is not on the screen.",
+    "day_passed": "That day has passed.",
 }
 
 # What can be said, by the state he is in, for the ladder's second step: each is taken NOW in that state (a test runs each
@@ -194,8 +198,9 @@ def _name(t: dict | None) -> str:
 class _T:
     """One turn: what it was given, its reader and its context, the focus as it was when the turn opened, and its answer."""
 
-    def __init__(self, db, cfg, today, sid, seq, presses, token, by, heard, t0, sentences, why_not, wake, words):
+    def __init__(self, db, cfg, today, sid, seq, presses, token, by, heard, t0, sentences, why_not, wake, words, screen=None):
         self.db, self.cfg, self.today, self.sid, self.seq, self.presses = db, cfg, today, sid, seq, presses
+        self.screen = screen if isinstance(screen, dict) else None   # the calendar's screen the line was said from ({from, to, day})
         self.token = token if is_token(token) else None
         self.by, self.heard, self.t0, self.sentences, self.why_not = by, heard, t0, sentences, why_not
         self.out = turns._Out(words)
@@ -275,7 +280,7 @@ class _T:
 def take(db: str, cfg: dict, today: date, *, session_id: int, seq: int, presses: int, token, by: str,
          heard: Heard | None = None, text: str | None = None, answer: str | None = None, question_seq: int | None = None,
          showing: int | None = None, after_ms: int | None = None, tail: str | None = None, t0: float | None = None,
-         sentences: bool = False, why_not=None, wake=None) -> dict:
+         sentences: bool = False, why_not=None, wake=None, screen: dict | None = None) -> dict:
     """One Assist-mode turn (the module's docstring): {how, what, heard, reply, question, reread, pause, stop, applied,
     sentence, others, replay, tray, pass} as `turns.take` answers, plus `walk` (the current walk's snapshot summary: {id,
     kind, cursor_rev, cursor_key, state, total, read}, or None), `focus` (`focus.current` after the turn) and `list` (the
@@ -283,7 +288,8 @@ def take(db: str, cfg: dict, today: date, *, session_id: int, seq: int, presses:
     under (None or anything that is not one: nothing was in focus). `sentences` says the model may take what the fast
     path does not (the caller decided it can run), `why_not` a callable answering why it cannot (None: it can) asked only
     for a sentence; with `sentences` False a sentence is answered `turns.SAID["not_understood_plain"]` once in the session,
-    then the ladder."""
+    then the ladder. `screen` (calendar edit and Talk, 2026-11-28): the calendar's {from, to, day} the line was said from
+    (`api.say_body`), None for none; the matcher's screen words ("this day", "on screen") are read from it."""
     if by not in session.BY:
         raise ValueError(f"unknown by {str(by)[:20]!r}")
     if answer is not None and answer not in ("yes", "no"):
@@ -291,7 +297,7 @@ def take(db: str, cfg: dict, today: date, *, session_id: int, seq: int, presses:
     start = time.monotonic()
     words = answer if answer is not None else text if text is not None else (heard.text if heard is not None else "")
     words = words if isinstance(words, str) else ""
-    T = _T(db, cfg, today, session_id, seq, presses, token, by, heard, t0, sentences is True, why_not, wake, words)
+    T = _T(db, cfg, today, session_id, seq, presses, token, by, heard, t0, sentences is True, why_not, wake, words, screen=screen)
     out = T.out
     try:
         try:
@@ -554,7 +560,7 @@ def _turn(T: _T, *, words, answer, question_seq, showing, after_ms, tail) -> Non
         out.reply = [SAID["lapsed"]]
         return
     st = mstate.state_of(T.reader, cfg, T.today, T.sid)
-    st = dataclasses.replace(st, question=q["kind"] if q is not None else None)
+    st = dataclasses.replace(st, question=q["kind"] if q is not None else None, screen=T.screen)
     now = review_mcp._local_now(cfg)
     m = matcher.match_in(words, st, today=T.today, now=now)
     if not isinstance(m, matcher.Ask) and q is None and T.sentences and answer is None and norm in (matcher.YES | matcher.NO):
@@ -893,6 +899,9 @@ def _undo(T: _T) -> None:
     if (la0 or {}).get("kind") in ("batch", "card"):
         _undo_act(T, la0["kind"])
         return
+    if (la0 or {}).get("kind") == "named":                 # calendar edit and Talk: the model's changes on named tasks, one act
+        _undo_named(T)
+        return
     with T.write(front=None) as w:
         la = _last_act(w, T.sid)
         if (la or {}).get("kind") not in (None, "tray"):
@@ -912,6 +921,59 @@ def _undo(T: _T) -> None:
         w.execute("UPDATE aloud_sessions SET last_act_json = NULL WHERE id = ?", (T.sid,))
         out.wrote = True
     out.reply = [SAID["undone"].format(name=la.get("name") or spoken.T["this_task"], what=la.get("what") or review_mcp.SAID["s_other"])]
+
+
+def _undo_named(T: _T) -> None:
+    """"Undo" of a `named` act (`undo_named`), in one write that needs no focus (as an add's or a card's undo)."""
+    out = T.out
+    with T.write(front=None, any_focus=True) as w:
+        said = undo_named(w, T.sid, T.today, origin="said")
+    if said is not None:
+        out.wrote = True
+    out.reply = [said or SAID["nothing_to_undo"]]
+
+
+def note_named(w, sid: int, act: dict) -> None:
+    """The rows of a `named` act (`review_mcp.edit_many`: `keys` put, `dels` taken out) noted as the session's own doing
+    (`walk.note_own`) on each walk of the session that holds the task (its current walk and its working list), as focus_edit
+    notes the focus's. A task in neither walk keeps no record. Inside the caller's write."""
+    r = w.execute("SELECT walk_id, list_walk_id FROM aloud_sessions WHERE id = ?", (sid,)).fetchone()
+    wids = [x for x in dict.fromkeys(r or ()) if type(x) is int]
+    for tid in act.get("tasks") or []:
+        if type(tid) is not int:
+            continue
+        keys = [k for k in act.get("keys") or [] if isinstance(k, str) and k.split(":", 1)[0] == str(tid)]
+        gone = [k for k in act.get("dels") or [] if isinstance(k, str) and k.split(":", 1)[0] == str(tid)]
+        for wid in wids:
+            if (keys or gone) and w.execute("SELECT 1 FROM walk_items WHERE walk_id = ? AND key = ?", (wid, f"t:{tid}")).fetchone():
+                walk.note_own(w, wid, f"t:{tid}", keys=keys, removed=gone)
+
+
+def undo_named(w, sid: int, today: date, *, origin: str) -> str | None:
+    """The session's newest act when it is a `named` one (`mcp_server.assistant_edit`), taken back whole, inside the caller's
+    guarded write: every row it put deleted in one tray write, only while nothing was written to the tray since (its revision
+    is the tray's), each row still carries it, and no hand pressed since; the record cleared in that write whatever happens, so
+    it is taken back once. Answers Factotum's one sentence for it ("Taken back for <name>: <changes>.", or "Taken back the
+    changes to N tasks."), or None (nothing taken back: no such act, or something came since). A row it took out is not put
+    back. The fixed "undo" (`_undo_named`) and the model's focus_undo both call it."""
+    la = _last_act(w, sid)
+    if not la or la.get("kind") != "named":
+        return None
+    w.execute("UPDATE aloud_sessions SET last_act_json = NULL WHERE id = ?", (sid,))
+    r = w.execute("SELECT presses FROM aloud_sessions WHERE id = ?", (sid,)).fetchone()
+    keys = [k for k in la.get("keys") or [] if isinstance(k, str)]
+    now = tray.read(w)
+    mine = [k for k, _, m in now["entries"] if k in keys and m.get("rev") == la.get("rev") and m.get("origin") == "assistant"]
+    if r is None or r[0] != la.get("presses") or la.get("rev") != now["rev"] or not mine:
+        return None
+    lines, _ = review_mcp.many_lines(w, la, today)                 # read before the rows go
+    tray.write(w, [{"del": k} for k in mine], origin)
+    note_named(w, sid, {"tasks": la.get("tasks"), "keys": [], "dels": mine})
+    if len(lines) == 1:
+        return SAID["undone"].format(name=lines[0][0], what=review_mcp._fit_parts(lines[0][1]))
+    if len(lines) > 1:
+        return review_mcp.SAID["many_undone"].format(n=spoken.count_words(len(lines)))
+    return SAID["undone"].format(name=spoken.T["this_task"], what=review_mcp.SAID["s_other"])
 
 
 def changed_since(conn, task_id, batch_id) -> bool:
@@ -1192,10 +1254,19 @@ def _walk(T: _T, m, loose: bool) -> None:
 
 # --- views ------------------------------------------------------------------------------------------------------------
 
+_WHATS_ON = re.compile(r"whats on (?:for )?\S")       # the rows "whats on <window>" and "whats on for <window>", as matched
+
+
 def _view_ask(T: _T, m, loose: bool) -> None:
-    T.out.set("matched", m.view)
+    """A view asked by a fixed row. "what's on this day" (the row "whats on <window>" or "whats on for <window>" with a screen-day
+    word: calendar edit and Talk, 2026-11-28) answers the view `day`, the day's events then its tasks; any other window on those
+    rows answers `due`, as before."""
+    view = m.view
+    if view == "due" and isinstance(m.words, str) and _WHATS_ON.match(m.words) and dates.screen_word(m.window, window=True) == "day":
+        view = "day"
+    T.out.set("matched", view)
     words = {k: v for k, v in (("window", m.window), ("project", m.project), ("minutes", m.minutes)) if v is not None}
-    _view(T, m.view, words, m.shape)
+    _view(T, view, words, m.shape)
 
 
 def _view(T: _T, name, words: dict, shape) -> None:
@@ -1207,7 +1278,10 @@ def _view(T: _T, name, words: dict, shape) -> None:
     if name not in views.VIEWS:
         out.reply = [SAID["view_problem"]]
         return
-    r = views.resolve(T.reader, cfg, name, words, today=T.today)
+    r = views.resolve(T.reader, cfg, name, words, today=T.today, screen=T.screen)
+    if r.problem in dates.SCREEN_PROBLEMS:                  # a screen word the screen cannot answer (calendar edit and Talk)
+        out.reply = [SAID[r.problem]]
+        return
     if r.problem:
         said = spoken.problem_words(name, r.problem)
         if r.candidates and len(r.candidates) >= 2 and r.problem == "which_project":
@@ -1332,19 +1406,26 @@ def _payload(T: _T, m) -> tuple[dict | None, str | None]:
     (None, the sentence refusing it). A day is `dates.resolve_spoken`'s (a Later after today and within a year, a due not
     in the past), a reminder ahead of now and within a year (`review_mcp._remind_at`), a project a configured one, a note
     the words as said (`Ask.said`), refused over the editor's limit (never cut) and asked again when they could not be
-    found (never the normalised `rest`)."""
+    found (never the normalised `rest`). A day said in a screen word ("this day", calendar edit and Talk) is the day selected
+    on the turn's screen (`SAID["no_screen_day"]` with none), then checked as a spoken day is (L8)."""
     what = m.what
     p = {"what": what, "day": None, "at": None, "project": None, "note": None}
+    day_words = m.day
+    if dates.screen_word(m.day) == "day":                    # "this day": the day selected on the calendar, then the row's own checks
+        d = dates.screen_day(T.screen)
+        if d is None:
+            return None, SAID["no_screen_day"]
+        day_words = d.isoformat()
     try:
         if what == "later":
-            p["day"] = review_mcp.resolve_day(m.day, T.today).isoformat()
+            p["day"] = review_mcp.resolve_day(day_words, T.today).isoformat()
         elif what in ("move", "meant"):
-            d = review_mcp._due_day(m.day, T.today)
+            d = review_mcp._due_day(day_words, T.today)
             if d is None:
                 return None, SAID["view_problem"]
             p["day"] = d.isoformat()
         elif what == "plan":                                 # the plan by voice: checked on the owner's day, refused in the op's words
-            d = dates.resolve_spoken(m.day, T.today)
+            d = dates.resolve_spoken(day_words, T.today)
             if d is None:
                 return None, SAID["view_problem"]
             why = plans.problem(d.isoformat(), T.today)
@@ -2296,13 +2377,17 @@ def review_row(db: str, cfg: dict, today: date, *, session_id: int, seq: int, pr
 
 # --- the hand-off to the model in Assist mode ---------------------------------------------------------------------------
 
-def hand_off(db: str, cfg: dict, today: date, *, session_id: int, seq: int, presses: int, token, t0: float | None = None) -> turns.HandOff:
+def hand_off(db: str, cfg: dict, today: date, *, session_id: int, seq: int, presses: int, token, t0: float | None = None,
+             screen: dict | None = None) -> turns.HandOff:
     """A sentence (`take` answered `sentence`) handed to the model in Assist mode: in ONE guarded write, the guard with the
     turn's focus token (none: nothing in focus, and still none), then `session.open_claude` with that token as `focus`
     (ALWAYS: Ruling 8; the assistant's guard then holds every write of the turn to it, and with no token fails closed) and
     the turn's row `how = 'claude'`. A Claude turn still open is never replaced (`busy`). `turns.HandOff` as Review's
     `turns.hand_off` answers; on a drop the turn is recorded dropped with its why. A typed sentence counts the focus on the
-    screen as heard. Never the API's shared connection."""
+    screen as heard. Never the API's shared connection. `screen` (calendar edit and Talk, 2026-11-28): the calendar's
+    {from, to, day} the sentence was said from is written, as JSON, on the turn's own row (`aloud_turns.screen_json`) in the
+    same write, so the turn's tools read the very value (`screen_of`); a turn without one leaves its row's NULL (no statement
+    more than before)."""
     T = _T(db, cfg, today, session_id, seq, presses, token, "typed", None, t0, False, None, None, "")
     why, by = None, None
     try:
@@ -2322,6 +2407,9 @@ def hand_off(db: str, cfg: dict, today: date, *, session_id: int, seq: int, pres
                 session.open_claude(w, session_id, seq, presses, T.front_key or "none", focus=T.token)
                 w.execute("UPDATE aloud_turns SET how = 'claude', what = NULL, presses = ?, front = ? WHERE session_id = ? AND seq = ?",
                           (presses, T.front_key, session_id, seq))
+                if isinstance(screen, dict):
+                    w.execute("UPDATE aloud_turns SET screen_json = ? WHERE session_id = ? AND seq = ?",
+                              (json.dumps(screen, sort_keys=True, separators=(",", ":")), session_id, seq))
                 w.commit()
                 return turns.HandOff(True)
             except session.Dropped as d:
@@ -2340,3 +2428,26 @@ def hand_off(db: str, cfg: dict, today: date, *, session_id: int, seq: int, pres
     turns._record_dropped(db, session_id, seq, why)
     say = [turns.SAID["busy_claude"]] if why == "busy" else [SAID["moved"]] if why == "moved" and by == "voice" else []
     return turns.HandOff(False, why, say)
+
+
+def screen_of(conn, session_id: int, seq) -> dict | None:
+    """The calendar's screen ({from, to, day}) the Claude turn `seq` of the session was handed off with (`hand_off` wrote it on
+    that turn's row), or None: no such turn, a turn without a screen, or a value that is not one (`dates.screen_span`). Reads
+    only; for the turn's tools (Task V2), which name the open Claude turn's seq (`aloud_sessions.claude_seq`)."""
+    if type(seq) is not int:
+        return None
+    try:
+        r = conn.execute("SELECT screen_json FROM aloud_turns WHERE session_id = ? AND seq = ?", (session_id, seq)).fetchone()
+    except sqlite3.Error:                                    # a file without the column: no screen
+        return None
+    if r is None or not isinstance(r[0], str):
+        return None
+    try:
+        v = json.loads(r[0])
+    except ValueError:
+        return None
+    got = dates.screen_span(v)
+    if got is None:
+        return None
+    frm, to, day = got
+    return {"from": frm.isoformat(), "to": to.isoformat(), "day": day.isoformat() if day is not None else None}

@@ -432,7 +432,8 @@ def _match(t: str, *, options: list[dict] | None, state: str, question: bool, to
 # slot (two only in the plan's compounds, "plan the <nth> one for <day>": `_fit2`), or a fixed lead and the whole rest as the
 # owner's own dictation (a note). A slot takes only a value from a closed set:
 # `<nth>` first to tenth and last; `<num>` one to ten; `<day>` what `dates.resolve_spoken` reads; `<window>` what
-# `dates.resolve_window` reads; `<minutes>` 1 to 480 minutes, or half an hour; `<remind>` a `<day>`, "at" and a `<time>`
+# `dates.resolve_window` reads (in Assist mode only and only on a turn that carries the calendar's screen, `_screen_words`, a
+# `<day>` also a `dates.SCREEN_DAY` word and a `<window>` a SCREEN_DAY word, "on" and one, or a SCREEN_SPAN word); `<minutes>` 1 to 480 minutes, or half an hour; `<remind>` a `<day>`, "at" and a `<time>`
 # (`clock`) ahead of now; `<project>` only a key of the state's `projects` (an exact configured name or a `heard_as` alias,
 # normalised by `project_key`), a leading "the" taken off when the whole does not name one. A task's name, a card's title or a
 # mail's subject is never a slot: "pin <whatever a task is called>" is no row. Rows of later stages ("send it": stage 5) are
@@ -734,6 +735,14 @@ def _ask_remind(s: str, today: date, now: datetime) -> str | None:
     return at.strftime("%Y-%m-%dT%H:%M")
 
 
+def _screen_words(st) -> bool:
+    """Whether a slot takes the calendar's screen words (`dates.SCREEN_DAY`, `dates.SCREEN_SPAN`; calendar edit and Talk,
+    2026-11-28): in Assist mode only, never in Review mode whatever `st.screen` holds, and only on a turn that carries a screen
+    (`st.screen`; the lead's ruling after V1's review): with none the words are matched exactly as before the stage, so off the
+    Calendar tab "plan it for that day" goes on to Claude as it did; with a screen but no day selected the turn says so."""
+    return getattr(st, "mode", None) == "assist" and bool(getattr(st, "assist_ok", False)) and getattr(st, "screen", None) is not None
+
+
 def _slot(name: str, s: str, st, today: date, now: datetime) -> dict | None:
     """The slot's value as Ask fields, or None when `s` is not one of its closed values."""
     if not s:
@@ -743,8 +752,12 @@ def _slot(name: str, s: str, st, today: date, now: datetime) -> dict | None:
     if name == "num":
         return {"nth": _NUM[s]} if s in _NUM else None
     if name == "day":
+        if _screen_words(st) and dates.screen_word(s) == "day":      # "this day": the day selected on the calendar
+            return {"day": s}
         return {"day": s} if dates.resolve_spoken(s, today) is not None else None
     if name == "window":
+        if _screen_words(st) and dates.screen_word(s, window=True) is not None:   # "this day", "on this day", "on screen"
+            return {"window": s}                                                    # (read by the caller from the screen)
         return {"window": s} if dates.resolve_window(s, today) is not None else None
     if name == "minutes":
         v = _ask_minutes(s)

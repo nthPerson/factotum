@@ -319,6 +319,82 @@ def resolve_window(text, today: date) -> Window | None:
     return Window("on_day", d, d, False) if d is not None and d >= today else None
 
 
+# --- the days the calendar shows (calendar edit and Talk, 2026-11-28, design §5.1, §5.2) -----------------------------------
+# Words naming the day the owner selected on the calendar, or the days it shows, said while he talks from the Calendar tab.
+# Neither `resolve_spoken` nor `resolve_window` reads them (Review's readers are unchanged); the matcher takes them in Assist
+# mode only (`match._slot`), and the caller reads them against the screen the page sent with the turn (`screen_window`).
+SCREEN_DAY = ("this day", "that day", "the day on screen")
+SCREEN_SPAN = ("on screen", "the days on screen", "these days")
+SCREEN_KEY = "screen"                      # a window over the days on screen from today: a key `resolve_window` never gives
+SCREEN_PROBLEMS = ("no_screen", "no_screen_day", "day_passed")
+SCREEN_MAX_DAYS = 400                      # the longest span a screen may hold, its first day to its last (`api.say_body`)
+_ISO_DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+
+
+def screen_word(text, *, window: bool = False) -> str | None:
+    """"day" for a SCREEN_DAY word, "span" for a SCREEN_SPAN word (case and outer or doubled spaces aside), else None. With
+    `window` (a window's words: "what's due on this day"), a SCREEN_DAY word may carry a leading "on " (the lead's ruling after
+    V1's review); a SCREEN_SPAN word never does ("on on screen" is none)."""
+    if not isinstance(text, str):
+        return None
+    t = " ".join(text.lower().split())
+    if window and t.startswith("on ") and t[3:] in SCREEN_DAY:
+        return "day"
+    return "day" if t in SCREEN_DAY else "span" if t in SCREEN_SPAN else None
+
+
+def iso_day(v) -> date | None:
+    """A `YYYY-MM-DD` string as a date, or None (anything else, or no such day)."""
+    if not isinstance(v, str) or not _ISO_DAY.fullmatch(v):
+        return None
+    try:
+        return date.fromisoformat(v)
+    except ValueError:
+        return None
+
+
+def screen_span(screen) -> tuple[date, date, date | None] | None:
+    """(first day, last day, selected day or None) of a screen as `api.say_body` keeps it ({from, to, day}), or None for no
+    screen or one whose days cannot be read in order."""
+    if not isinstance(screen, dict):
+        return None
+    frm, to = iso_day(screen.get("from")), iso_day(screen.get("to"))
+    if frm is None or to is None or frm > to:
+        return None
+    day = iso_day(screen.get("day"))
+    return frm, to, day if day is not None and frm <= day <= to else None
+
+
+def screen_day(screen) -> date | None:
+    """The day selected on the screen, or None (no screen, or no day selected)."""
+    got = screen_span(screen)
+    return got[2] if got is not None else None
+
+
+def screen_window(text, screen, today: date) -> "Window | str | None":
+    """A screen word read against the screen: None when `text` is no screen word (a window's: "on this day" is one); else a
+    Window, or the problem (one of SCREEN_PROBLEMS). A SCREEN_DAY word is the selected day as "on <day>" reads it
+    (`no_screen_day` with none selected, `day_passed` before today); a SCREEN_SPAN word the days shown from today on (L8: a span that began before today is read
+    from today), `SCREEN_KEY`, starting today when it began today or before (`no_screen` with no screen, `day_passed` when
+    its last day is before today). Pure; never raises."""
+    kind = screen_word(text, window=True)
+    if kind is None:
+        return None
+    got = screen_span(screen)
+    if kind == "day":
+        d = got[2] if got is not None else None
+        if d is None:
+            return "no_screen_day"
+        return Window("on_day", d, d, False) if d >= today else "day_passed"
+    if got is None:
+        return "no_screen"
+    frm, to, _ = got
+    if to < today:
+        return "day_passed"
+    start = max(frm, today)
+    return Window(SCREEN_KEY, start, to, start == today)
+
+
 # --- a span of time as the owner says it (task stats 1v, stats by voice) -----------------------------------------------------
 # Beside `resolve_spoken` (a day) and `resolve_window` (days ahead): a span that has passed, for the stats. Each reads its own
 # words; none of the three is changed by the others.

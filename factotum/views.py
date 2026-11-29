@@ -473,10 +473,12 @@ def screen_lists(conn: sqlite3.Connection, cfg: dict, *, today: date | None = No
 
 VIEW_CAP = 500
 NAMES = ("most_important", "ready", "overdue", "due", "project", "fits", "waiting", "owed", "top", "slipped", "later",
-         "freed", "added", "planned", "all_open", "search", "review", "quick")
+         "freed", "added", "planned", "day", "all_open", "search", "review", "quick")
 PROBLEMS = ("unknown_view", "no_window", "no_project", "which_project", "no_person", "which_person", "no_minutes", "no_words",
-            "past_only", "no_list")          # past_only: a window that only looks forward, asked of a view that looks back;
+            "past_only", "no_list",          # past_only: a window that only looks forward, asked of a view that looks back;
                                              # no_list: `quick` asked with no list to pick from (no `within_ids`)
+            "no_screen", "no_screen_day", "day_passed")   # calendar edit and Talk (2026-11-28): a screen word with no screen, no
+                                             # day selected, or a day or span that has passed (`dates.screen_window`)
 FREED_DAYS = 7                       # `freed`: a task whose last waited-on task closed within this many days (0 to 6 back)
 LOOSE = 0.8                          # `search.closeness` a heard word needs with a word of a name, for a loose match
 _SET_ASIDE = ("later", "waits_person", "waits_task")
@@ -498,6 +500,7 @@ VIEWS: dict[str, dict] = {
     "freed": {"shape": "list", "needs": (), "takes": ("window",)},
     "added": {"shape": "list", "needs": (), "takes": ("window",)},
     "planned": {"shape": "list", "needs": (), "takes": ("window",)},     # the plan by voice: what is planned in a window
+    "day": {"shape": "list", "needs": ("window",), "takes": ()},         # calendar edit and Talk: one day, its events then its tasks
     "all_open": {"shape": "list", "needs": (), "takes": ("project",)},
     "search": {"shape": "list", "needs": ("q",), "takes": ()},
     "review": {"shape": "review", "needs": (), "takes": ()},
@@ -694,13 +697,18 @@ def _window_params(w) -> dict:
     return {"key": w.key, "start": w.start.isoformat(), "end": w.end.isoformat(), "starts_today": bool(w.starts_today)}
 
 
-def resolve(conn: sqlite3.Connection, cfg: dict, name: str, words: dict, *, today: date | None = None) -> Resolved:
+def resolve(conn: sqlite3.Connection, cfg: dict, name: str, words: dict, *, today: date | None = None, screen=None) -> Resolved:
     """The words a person said (`words`: window, project, person, minutes, q; strings or ints, never ids) → the view's
     parameters, or the problem (one of PROBLEMS). Only the parameters the view needs or takes are read; a needed one
     missing is its problem; an optional one given but not understood is its problem too (never dropped silently). A
     project or a person is taken on an exact match (normalised: lower case, `-` `/` `.` as spaces) of a configured name,
     a `heard_as` alias or a person's name, else as the one candidate whose words every heard word is close to (said
-    `loose`); two or more are `which_…` with the first two. `added` and `planned` with no window are today's. Reads only."""
+    `loose`); two or more are `which_…` with the first two. `added` and `planned` with no window are today's. A forward
+    window said in the calendar's screen words ("this day", "on screen": `dates.screen_word`) is read from `screen` (the turn's
+    {from, to, day}, None for none) by `dates.screen_window` before `dates.resolve_window`: a day as "on <day>" reads it, a span
+    from today on; with no screen, no day selected or a day passed, its problem (`no_screen`, `no_screen_day`, `day_passed`).
+    A view that looks back takes no screen word (`no_window`, as before). `day` needs a window of one day ("this day",
+    "friday", "tomorrow"; a span is `no_window`). Reads only."""
     from . import dates, definitions as Df
     if name not in VIEWS:
         return Resolved(name, {}, {}, None, "unknown_view")
@@ -735,8 +743,13 @@ def resolve(conn: sqlite3.Connection, cfg: dict, name: str, words: dict, *, toda
             params["window"] = back
             said["window"] = back["key"]
         elif k == "window":
-            w = dates.resolve_window(v, today or Df.today(cfg)) if isinstance(v, str) else None
+            day = today or Df.today(cfg)
+            w = dates.screen_window(v, screen, day)
+            if isinstance(w, str):
+                return Resolved(name, {}, {}, None, w)
             if w is None:
+                w = dates.resolve_window(v, day) if isinstance(v, str) else None
+            if w is None or (name == "day" and w.start != w.end):      # `day` reads one day only: a span is no window of it
                 return Resolved(name, {}, {}, None, "no_window")
             params["window"] = _window_params(w)
             said["window"] = w.key
@@ -906,6 +919,17 @@ def _select(name: str, rows: list[dict], params: dict, today: date, cfg: dict) -
             if d is not None and start <= d <= end:
                 cands.append(t)
         return [("main", not_later(sorted(cands, key=lambda t: (t[plans.FIELD], O["important"](t)))))], left
+    if name == "day":                          # calendar edit and Talk (2026-11-28): one day's open tasks, due that day first (in
+        start, _, _ = _window(params) or (today, today, True)       # due order), then planned that day and not already listed
+        due = sorted((t for t in rows if Df.due_day(t.get("due"), cfg) == start), key=O["due"])
+        listed = {t["id"] for t in due}
+        planned = []
+        for t in rows:
+            day = t.get(plans.FIELD)
+            if t["id"] not in listed and isinstance(day, str) and _PLAN_DAY.fullmatch(day) and day == start.isoformat():
+                planned.append(t)
+        planned.sort(key=O["important"])
+        return [("main", not_later(due + planned))], left
     if name == "quick":                        # the rows given (a list Python holds) by size, smallest first, then importance;
         em = Df.effort_minutes(cfg)            # a size with no minutes after every timed one, the config's order between equals
         listed = list(em)
@@ -922,6 +946,8 @@ def _needs_check(name: str, params: dict) -> None:
     if name not in VIEWS:
         raise ValueError("unknown_view")
     if name == "due" and _window(params) is None:
+        raise ValueError("no_window")
+    if name == "day" and (_window(params) is None or _window(params)[0] != _window(params)[1]):
         raise ValueError("no_window")
     if name == "project" and not params.get("project"):
         raise ValueError("no_project")
@@ -969,7 +995,8 @@ def run(conn: sqlite3.Connection, cfg: dict, name: str, params: dict, *, today: 
     ["t:<id>"…] at most VIEW_CAP (the review view: its own keys), "parts": [{"part": "overdue" | "main", "keys"}],
     "reasons": {key: definitions.reason(...)}, "left_out": {reason: [ids]} (only the non-empty), "total" (every key
     before the cut), "cut", "next_size": {"size", "count"} | None, and with `keep_rows` "rows": {id: row} (the keys' and
-    the left-out rows, as applied) and "names": {id: name} (every id a key, a reason or a left-out list names)}.
+    the left-out rows, as applied) and "names": {id: name} (every id a key, a reason or a left-out list names)}; the view
+    `day` also "events" (`_day_events`: that day's calendar events, others' words).
 
     The open rows are read once, annotated, laid over with the tray (or `entries`) as the voice reads it (`as_applied`'s
     `speech`, Ruling 27: every caller of `run` says what it answers), and every open row re-scored, as `screen_lists`
@@ -1060,12 +1087,28 @@ def run(conn: sqlite3.Connection, cfg: dict, name: str, params: dict, *, today: 
     reasons = {k: Df.reason(every[int(k[2:])], today, cfg, None if Df.is_later(every[int(k[2:])], today) else top_pos.get(int(k[2:]))) for k in keys}
     out.update(keys=keys, parts=out_parts, reasons=reasons, left_out={k: v for k, v in left.items() if v},
                total=len(every_key), cut=len(every_key) - len(keys), next_size=next_size)
+    if name == "day":
+        out["events"] = _day_events(conn, cfg, _window(params)[0])
     if keep_rows:
         ids = {int(k[2:]) for k in keys} | {i for v in out["left_out"].values() for i in v}
         named = ids | {r["why_ref"] for r in reasons.values() if type(r.get("why_ref")) is int}
         out["rows"] = {i: every[i] for i in sorted(ids) if i in every}
         out["names"] = _names(conn, named, every)
     return out
+
+
+EVENT_TITLE_CAP = 200                # what the view keeps of an event's title (the stored list holds it; `spoken` cuts it further)
+
+
+def _day_events(conn: sqlite3.Connection, cfg: dict, d: date) -> list[dict]:
+    """The view `day`'s events on `d`: [{"title" (the calendar's text, others' words, at most EVENT_TITLE_CAP characters),
+    "time" ("HH:MM" its start on `d`, None for an all-day one or a later day of one that began before), "all_day"}] from the
+    stored table as the Calendar tab reads it (`calendar_view.events_in`: [] when `sources.calendar.enabled` is off, an event
+    he declined left out, all-day first, then by start). Reads only."""
+    from . import calendar_view
+    items = calendar_view.events_in(conn, cfg, d, d).get(d.isoformat()) or []
+    return [{"title": str(e.get("title") or "")[:EVENT_TITLE_CAP], "time": e.get("start") if not e.get("all_day") else None,
+             "all_day": bool(e.get("all_day"))} for e in items]
 
 
 # --- still: a stored list, read now --------------------------------------------------------------------------------

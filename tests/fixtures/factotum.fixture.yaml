@@ -312,6 +312,7 @@ review: { recommend: true, group_alike: true, followups: { per_sitting: 10, keep
 
 assistant:                      # the assistant on every task tab (stage 2)
   enabled: true
+  edit_named: true              # calendar edit and Talk: changes on named tasks (file only, on when absent)
   cards: { keep_days: 90 }      # days a decided card is kept (stage 3, file only)
   web: { enabled: false, fetch: false }   # stage 4: web lookups, off as when absent
   lookups: { hourly_cap: 20, daily_usd: 2.00 }

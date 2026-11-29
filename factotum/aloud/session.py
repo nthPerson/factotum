@@ -593,6 +593,32 @@ def assistant_guard(w: sqlite3.Connection, session_id: int, *, front_bound: bool
         raise Dropped("asking")                       # Ruling 17: once this turn asked the owner, it writes nothing more
 
 
+def named_guard(w: sqlite3.Connection, session_id: int, *, nonce: str | None) -> None:
+    """The guard of Assist mode's changes on named tasks (`mcp_server.assistant_edit`, calendar edit and Talk 2026-11-28),
+    inside its write: Dropped("stale") for a nonce that is not the row's (as `assistant_guard`), "closed" with no Claude turn
+    open, "ended" for a session not live, "newer" when a later turn was opened, "pressed" for a press since the turn opened,
+    "moved" when the session is not in Assist mode or was started for Review only, "asking" once this turn asked the owner.
+    It never reads the focus: the tasks need not be heard and the focus may have moved (design §5.5). Reads only."""
+    r = w.execute("SELECT claude_nonce FROM aloud_sessions WHERE id = ?", (session_id,)).fetchone()
+    if r is None or not r[0] or not nonce or r[0] != nonce:
+        raise Dropped("stale")
+    t = claude_turn(w, session_id)
+    if t is None:
+        raise Dropped("closed")
+    s = rows(w, "SELECT * FROM aloud_sessions WHERE id = ?", (session_id,))
+    if not s or s[0]["ended_at"] or _stale(s[0]):
+        raise Dropped("ended")
+    s = s[0]
+    if s["turn_seq"] != t["seq"]:
+        raise Dropped("newer")
+    if s["presses"] != t["presses"]:
+        raise Dropped("pressed")
+    if s["mode"] != "assist" or not s["assist_ok"]:
+        raise Dropped("moved")
+    if _asked_this_turn(w, session_id, t["seq"]):
+        raise Dropped("asking")
+
+
 def _asked_this_turn(w: sqlite3.Connection, session_id: int, seq: int) -> bool:
     """The session row holds a question stored for the Claude turn `seq` (its `seq` is that turn's), whatever its age."""
     r = w.execute("SELECT question_json FROM aloud_sessions WHERE id = ?", (session_id,)).fetchone()

@@ -96,8 +96,8 @@ def test_a_task_with_no_plan_is_said_word_for_word_as_before(conn, cfg, world): 
     words = {"due": {"window": "this week"}, "project": {"project": _projects(cfg)["plain"]}, "fits": {"minutes": 60}, "search": {"q": "a"}}
     lines = pages = 0
     for name in views.NAMES:
-        if name in ("review", "planned"):                   # Review says its own; `planned` is new (no plan in the world)
-            continue
+        if name in ("review", "planned", "day"):            # Review says its own; `planned` is new (no plan in the world); moved
+            continue                                        # on purpose (calendar edit and Talk, 2026-11-28): `day` is new too
         r = views.resolve(conn, cfg, name, words.get(name, {}), today=SD)
         assert r.problem is None, (name, r.problem)
         within = {"within_ids": [x[0] for x in conn.execute("SELECT id FROM tasks ORDER BY id")]} if name == "quick" else {}
@@ -435,5 +435,6 @@ def test_the_new_words_pass_the_checks():
     for x in filled:
         assert RM.speakable(x.lstrip(", ")) == x.lstrip(", "), x
     shown = {e.say: e for e in G.ENTRIES if e.src and e.src[0] == "VIEW_ASKS" and e.src[1].startswith("whats planned")}
-    assert set(shown) == {"what's planned", "what's planned this week"}
+    # moved on purpose (calendar edit and Talk, 2026-11-28): the guide also lists the row with the calendar's screen words
+    assert set(shown) == {"what's planned", "what's planned this week", "what's planned on screen"}
     assert G.NOT_LISTED["VIEW_ASKS:whats planned for <window>"] == "the same as what's planned, with for"

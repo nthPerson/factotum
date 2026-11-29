@@ -490,7 +490,8 @@ def test_every_view_word_passes_the_spoken_checks(conn, cfg, world):  # noqa: F8
     conn.execute("UPDATE tasks SET counterpart = ? WHERE id IN (SELECT id FROM tasks WHERE status = 'open' ORDER BY id LIMIT 6)",
                  (f"{DIRTY} <dana@evil.example.com>",))
     conn.commit()
-    words = {"due": {"window": "this week"}, "project": {"project": _projects(cfg)["plain"]}, "fits": {"minutes": 60}, "search": {"q": "fix"}}
+    words = {"due": {"window": "this week"}, "project": {"project": _projects(cfg)["plain"]}, "fits": {"minutes": 60}, "search": {"q": "fix"},
+             "day": {"window": "friday"}}           # moved on purpose (calendar edit and Talk, 2026-11-28): the view `day` needs one day
     said = 0
     for name in views.NAMES:
         if name == "review":
@@ -513,6 +514,48 @@ def test_every_view_word_passes_the_spoken_checks(conn, cfg, world):  # noqa: F8
                 assert ("words" in out["from_others"]) == (name == "search" and "I searched for" in s)
                 assert ";" not in s and "“" not in s and not NO_PAUSE.search(s), (name, s)
     assert said > 20
+
+
+def test_the_day_view_with_events_stays_under_the_caps(conn, cfg, world):  # noqa: F811
+    """V2's fix round: `day` with the calendar ON, five long hostile event titles and four tasks that day, in both shapes and
+    after "more": under 60 words, no id, address, URL or markdown, unchanged by `speakable`, the titles inside “…” and marked
+    `words`, and the events sentence alone under one clip (`clips.MAX_CHARS`); fewer events are named before a task name goes."""
+    import copy
+    from zoneinfo import ZoneInfo
+    from stage4_helpers import mk
+    from factotum.aloud import clips
+    on = copy.deepcopy(cfg)
+    on["sources"]["calendar"]["enabled"] = True
+    fri = "2026-11-27"
+    for i in range(4):
+        mk(conn, 900 + i, name=f"Fix part {i} {DIRTY}", due=fri)
+    for i in range(5):
+        title = f"{DIRTY} " + " ".join(f"{w}{chr(97 + i)}" for w in ("Considerations", "Interdepartmental", "Reconciliation", "Extraordinarily",
+                                                                      "Responsibilities", "Characteristically", "Misunderstandings",
+                                                                      "Telecommunications", "Incomprehensibility", "Overgeneralization",
+                                                                      "Institutionalization", "Counterrevolutionary"))
+        conn.execute("INSERT INTO calendar_events (id, summary, start_at, end_at, all_day, self_status, link, seen_at) VALUES (?, ?, ?, ?, 0, NULL, NULL, 't')",
+                     (f"L{i}", title, f"{fri}T{8 + i:02d}:00:00-08:00", f"{fri}T{8 + i:02d}:30:00-08:00"))
+    conn.commit()
+    r = views.resolve(conn, on, "day", {"window": "friday"}, today=D)
+    result = views.run(conn, on, "day", r.params, today=D, keep_rows=True)
+    assert len(result["events"]) == 5 and result["total"] >= 4
+    for shape in ("pick", "list"):
+        for start in (0, 1, 4):
+            out = spoken.view_words(result, result["rows"], D, result["names"], start=start, shape=shape, tz=ZoneInfo("America/Los_Angeles"))
+            s = out["say"]
+            assert s and not FORBID.search(s), (shape, start, FORBID.search(s) and FORBID.search(s).group(0), s)
+            assert review_mcp.speakable(s) == s, s
+            assert len(s.split()) <= spoken.MAX_LIST_SAY, (shape, start, len(s.split()), s)
+            assert ";" not in s and not NO_PAUSE.search(s), s
+            assert s.count("“") == s.count("”"), s
+            if start == 0:
+                events = s.split(". ")[0]
+                assert events.startswith("Five events, “") and "more" in events and len(events) < clips.MAX_CHARS, s
+                assert "words" in out["from_others"] and out["keys_said"], (shape, out)      # a task name is said too
+                assert all(len(q) <= spoken.EVENT_CHARS for q in re.findall(r"“([^“”]*)”", s)), s
+            else:
+                assert "“" not in s and "event" not in s.lower(), s                          # "more" never says the events
 
 
 def test_a_person_said_is_marked_and_cleaned():

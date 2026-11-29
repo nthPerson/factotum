@@ -362,8 +362,9 @@ def test_a_review_only_session_is_stage_3s_with_web_on_and_a_source_ticked(db, w
         k.kill()
     assist = Sess(db, wcfg)
     names = M.aloud_names(wcfg, assist.row(), connect(db))
-    assert names == M.ASSISTANT_TOOLS + ("assistant_stats", "lookup_request", "finding_note", "src_context_search")      # Task 4 serves the src_ tool and
-    # finding_note; an Assist session also has the stats tool first (task stats 1v, Task 4, moved on purpose)
+    assert names == M.ASSISTANT_TOOLS + ("assistant_stats", "assistant_edit", "lookup_request", "finding_note", "src_context_search")      # Task 4 serves the src_ tool and
+    # finding_note; an Assist session also has the stats tool first (task stats 1v, Task 4, moved on purpose); moved on purpose
+    # (calendar edit and Talk, 2026-11-28): assistant_edit after the stats tool
 
 
 def test_the_kept_process_with_a_source_ticked_lists_only_factotums_tools(db, wcfg, tmp_path, monkeypatch):
