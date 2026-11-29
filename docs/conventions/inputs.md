@@ -227,3 +227,8 @@ public page; nothing is shown until the owner approves it.
   sent as UTC. The fix is in `fetch_events` alone, so it also corrects the window the brief, the planner, the recording sync and `calendar-check` ask for (their output's shape and words do not change). A naive window
   from a machine whose zone is not the owner's is read as the owner's wall clock. Test: `tests/test_calendar_events.py::test_a_naive_window_is_the_owners_local_time`
   (`tests/test_core.py::test_calendar_fetch_parses_google_events` is unedited).
+- **A stored timed event sits on every owner day it covers** (2026-11-28, the stage's fix pass; `calendar_view.event_days`, `_times`, `_last_day`, `_event`, `events_in`): from its start's day to its end's day, both
+  included, parsed whole with `datetime.fromisoformat` (an aware or a naive stamp alike, never cut), an end exactly at 00:00 not counting the day that begins then; one item a day, whose `part` ("whole", "start",
+  "middle", "end"), `from` / `to` (that day's own wall clocks) and `starts` / `ends` (the true span) let the page draw it without arithmetic; `start` / `end` stay what the grid draws (null on a later day), and a
+  one-day event's item keeps every field it had. Counts count it once a day, so `counts[d]` still equals the day's list. Tests: `tests/test_calendar_route.py::test_a_timed_event_sits_on_every_day_it_covers`,
+  `::test_counts_agree_with_the_days` (a three-day timed event), `::test_days_around_midnight_and_the_zone_offset`.

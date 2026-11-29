@@ -3333,11 +3333,11 @@ five zooms (Day, 3 days, Week, Month, Year), with a pop-up on every chip, a pane
 branch holds stage 1's commits beneath its own, and stage 2 reads stage 1's plans, so release stage 1 first (or merge both in order) and check stage 1's list before this one. **What ships:** one additive table
 (`calendar_events`) and one index; the sweep storing the events it fetched; a new daily job, `calendar_keep` (one wide read of Google Calendar, 90 days back and 370 ahead, free); the window `fetch_events` sends is now the
 owner's wall clock (which also corrects the window the brief, the planner, the recording sync and `calendar-check` ask for); `GET /api/calendar` (read only); the tab. **Nothing is paid** (no Claude run kind, no budget),
-**there is no Settings key**, **no backup is needed** (the habit only), and **no connector, tool description or skill changes** (no zip to upload for the planner skill, no reconnect). **The migration is additive**:
+**there is no Settings key**, **no backup is needed** (the habit only), and **no connector or tool description changes, and of the skills only the ops skill** (no zip to upload for the planner skill in this stage, no reconnect). **The migration is additive**:
 `calendar_events` and `idx_calendar_events_start` are created at the start (`db.SCHEMA`), no column is added to any table, `PRAGMA user_version` stays 3, `__main__._not_migrated` now names twenty-eight, and the build
-before runs beside the table without reading it. The page reloads (`app.js`, `app.css`, `index.html`) and a live voice session ends at the restart. [LEAD: the ops skill's new row for the job `calendar_keep` (the brief names
-`skills/factotum-ops/SKILL.md`, "The Calendar tab" table after the task stats one, and the version line moved to the day it is committed) was not written by this documents task, whose rule forbade files under `skills/`; add it,
-and if it is added, say here that the ops skill's zip is uploaded again (§14: "After a deploy that changes `skills/`").]
+before runs beside the table without reading it. The page reloads (`app.js`, `app.css`, `index.html`) and a live voice session ends at the restart. The ops skill (`skills/factotum-ops/SKILL.md`) gained a section "The Calendar tab (2026-11-28)" naming the job
+`calendar_keep` (when it runs, that it is free, its bound, its off line and its two file-only keys) and that the sweep now stores what it fetched; its version line is 2026-11-28, so its zip is uploaded again (§14:
+"After a deploy that changes `skills/`"), with the planner skill's from stage 1 when the two stages are released together.
 
 **FOR THE OWNER: your file.** Two optional file-only keys under `sources.calendar` in `config/factotum.yaml`, each with a default in the code that is what the example file shows, so **nothing needs adding**:
 `keep_days_back: 90` and `keep_days_ahead: 370` (how far back and ahead the Calendar tab's events are kept). **The calendar input must be on** (`sources.calendar.enabled`) for events to appear

@@ -4461,7 +4461,12 @@ deadlines, of when work arrived, and a tool for deciding which day work happens.
   says "planned earlier". Created: every task whatever its state now, on `definitions.owner_day` (C3), open first then closed; a create taken back by Undo never arrived and is left out; it draws a merged-away
   duplicate that Stats' "came" skips. Finished: as Stats counts it (C2: `stats.facts`, Stats' close day), so a day's "✓ N finished" and the Stats flow panel agree
   (`tests/test_calendar_route.py::test_finished_agrees_with_stats`); a dropped, faded or lapsed task is drawn once, as created, and never as finished. Events: from `calendar_events`, declined ones never, none at all
-  with `sources.calendar.enabled` off (`events_on` false), an all-day event on every day it covers, a timed event on its start day only. Reminders: the waiting reminders of open tasks. A staged plan, clear,
+  with `sources.calendar.enabled` off (`events_on` false), an all-day event on every day it covers, and (the fix pass, 2026-11-28) a timed event on every owner day from its start day to its end day, both
+  included, an end exactly at 00:00 not counting the day that begins then (10:00 to 24:00 is one day). Each day's event item says which part of the event that day is: `part` "whole" (an all-day event, or a timed
+  one on one day: its fields as before), "start", "middle" or "end", with that day's own wall clocks `from` and `to` (the start day from its start to "24:00", a middle day "00:00" to "24:00", the end day "00:00" to
+  its end) and the event's true `starts` and `ends` ("YYYY-MM-DDTHH:MM"); `start` and `end` are what the hour grid draws, so they are null on a later day. A count counts the event once on each day it covers.
+  On the page the start day draws it as a block to the grid's end; every later day draws it as a line of the "all day" strip (the title alone, with "until HH:MM" at the right on its end day), never a block and never
+  widening the grid; Month and the phone's lists say the same; its pop-up shows its true start and end whichever day's line opened it. Reminders: the waiting reminders of open tasks. A staged plan, clear,
   Done and due date are laid over the answer and marked (`staged`, `gone`), by the server and again by the page (`calLay`) at once, so a drop shows where the task landed before any answer.
 - **The tab.** The tenth, after Timeline, at `/calendar`. It opens at today, at the zoom and pills last used in this browser (`localStorage` key `factotum.calendar`: zoom, pills, Year's pills, the panel's fold,
   the week start); the first time Month with Due, Planned and Events named and Created and Finished counted. The bar: ‹ Today ›, the span in words, the zoom control (Day, 3 days, Week, Month, Year), the five pills with
@@ -4490,11 +4495,14 @@ deadlines, of when work arrived, and a tool for deciding which day work happens.
   desktop, `openTask` on a phone; a double-click on a chip is the same). A finished task shows its Finished row and Open only; an event its title, its time and a link to Google Calendar only when it is `https`.
   Looking sends nothing but the calendar read (`tests/test_calendar_page.py::test_a_look_sends_nothing_but_the_calendar_read`).
 - **"Not on a day yet."** A panel right of the view on Day, 3 days, Week and Month on a desktop (never Year, never a phone), inside the tab's container: open tasks with no plan (a staged plan counts), not set for
-  Later, most pressing first; twelve lines, then Show more; each the name on two lines, its due date with its flag or "no date" and its size; it folds to a strip, remembered in this browser.
+  Later, most pressing first; twelve lines, then Show more; each the name on two lines, its due date with its flag or "no date" and its size; it folds to a strip, remembered in this browser. Its sub-line says
+  "Drag one onto a day." only where dragging is on; on a touch screen wider than a phone it says the phone's "Tap one to plan it." (the fix pass, 2026-11-28).
 - **Dragging** (desktop only; C12). A panel line or a planned chip onto a day stages a plan; a planned chip onto the panel stages its clearing; a drop on a past day is refused with the page's sentence ("A plan is for
   today or a later day.") and nothing is staged; a drop back on the plan the server already has takes the staged plan out. Nothing else drags: not a due, created or finished chip, not an event, nothing in Year.
 - **The phone (390 px).** Month is a grid of days with up to four marks each (● red hard, ○ amber soft, ● teal planned, ▪ grey event, then "+N"); a tapped day lists under the grid with names on two lines and the
-  counts; Week is the strip of seven such days with the selected day's strip and hour grid under it; 3 days and Day as on a desktop, the cards under the grid; Year two months a row. The panel becomes a bar at
+  counts; Week is the strip of seven such days with the selected day's strip and hour grid under it; 3 days and Day as on a desktop, the cards under the grid; Year two months a row. In the phone's Day and
+  under its Week's selected day, a day with nothing in the hour grid (no event block, no reminder and no timed due date inside its hours) draws no grid but one muted line, "Nothing at a set hour.", with the strip
+  and the cards as before (the lead's ruling from the look, 2026-11-28: an empty fourteen-hour grid pushed the cards a screen down); a desktop always draws the grid. The panel becomes a bar at
   the bottom ("37 not on a day yet · Plan some ›") that opens the list as a sheet; the bar is drawn only with nothing staged, and it yields to the tray, the keyboard and the New task sheet (**the phone's one-thing-at-the-bottom
   rule**; its hide rule joins the page's bottom rules with plain selectors, and `tests/test_assist_page.py`'s bottom pin has a named, dated allowance for lines whose every selector ends in `.calbottom`).
 - **What it does not do.** Write to Google; drag a due date; clear a plan from the pop-up (the editor's Clear plan does); say an hours total; speak. The events outside what is kept are not drawn, and "Events are

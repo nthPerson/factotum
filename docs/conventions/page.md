@@ -312,3 +312,14 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
   rule keyed on `#panel .cal` inside an `@supports selector(main:has(...))` block; the tab's side panel must stay inside `.cal`). Year keeps its own remembered pills (`cal.yearPills`). Tests:
   `::test_the_hour_grid_spans_seven_to_nine_and_widens`, `::test_a_timed_due_or_reminder_outside_the_hours_is_in_the_strip`, `::test_the_month_grid`, `::test_the_top_rail_is_not_drawn_on_the_calendar_tab`,
   `::test_the_year`.
+- **A timed event is a block on its start day and a strip line on every later day it covers** (2026-11-28, the stage's fix pass; `calTimed`, `calHours`, `calStripHtml`, `calGridHtml`, `calLineHtml`, `calPopHtml`): only
+  an event `calTimed` answers true for (not all-day, a start, `part` neither "middle" nor "end") is a block or widens the grid; a later day's item is a line of the "all day" strip, counted in its cap and following
+  the Events pill like any line, its title alone on a middle day and with `CAL_WORD.untilAt` ("until HH:MM", from the item's `to`) at the right on the end day; Month and the phone's lists draw the same line; the
+  pop-up says the event's true start and end (`CAL_WORD.eventSpan`, from `starts` / `ends`) whichever day's line opened it. Tests: `tests/test_calendar_page.py::test_a_timed_event_past_midnight_is_a_block_on_its_start_day_and_a_strip_line_after`,
+  `::test_the_counts_count_an_event_on_each_day_it_covers`.
+- **The panel says "Drag one onto a day." only where dragging is on** (2026-11-28, the stage's fix pass; `calSideHtml`): with `opts.drag` off (a touch screen wider than 700 px) its sub-line is
+  `CAL_WORD.sideSubPhone`, the words of the phone's sheet. Test: `::test_a_touch_screen_wider_than_a_phone_says_tap_not_drag`.
+- **A phone's day with nothing at a set hour draws no hour grid** (2026-11-28, the lead's ruling from the look; `calGridItems`, `calWeekHtml` with `opts.dayView` and `opts.phone`, `calSelHtml`): in the phone's Day and
+  under its Week's selected day, when `calGridItems` (the blocks, timed due dates and reminders the grid would draw) is 0, one muted line `CAL_WORD.noHours` ("Nothing at a set hour.", `.calnohours`) stands in the
+  grid's place; the strip and the cards are drawn as before; a desktop always draws the grid. `renderCalendar` passes `phone` in the views' options. Test:
+  `::test_a_phone_day_with_nothing_at_a_set_hour_draws_no_grid`.
