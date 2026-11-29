@@ -275,18 +275,19 @@ def listed(ctx):
 def test_handoff_tools_only_in_an_assist_able_session_with_handoff_on(db, cfg, tmp_path):
     on = Sess(db, hcfg(cfg))
     # task stats 1v (Task 4), moved on purpose: an Assist session (assist_ok 1) has the stats tool after the 31, with no switch
-    assert M.aloud_names(cfg, on.row(), connect(db)) == M.ASSISTANT_TOOLS + M.STATS_TOOLS
-    assert M.aloud_names(on.cfg, on.row(), connect(db)) == M.ASSISTANT_TOOLS + M.STATS_TOOLS + M.HANDOFF_TOOLS
+    # moved on purpose (calendar edit and Talk, 2026-11-28): assistant_edit after the stats tool (EDIT_TOOLS), with no switch of the hand-off's
+    assert M.aloud_names(cfg, on.row(), connect(db)) == M.ASSISTANT_TOOLS + M.STATS_TOOLS + M.EDIT_TOOLS
+    assert M.aloud_names(on.cfg, on.row(), connect(db)) == M.ASSISTANT_TOOLS + M.STATS_TOOLS + M.EDIT_TOOLS + M.HANDOFF_TOOLS
     both = hcfg(cfg, assistant__web__enabled=True)
     names = M.aloud_names(both, on.row(), connect(db))
-    assert names == M.ASSISTANT_TOOLS + M.STATS_TOOLS + M.OUTSIDE_TOOLS + M.HANDOFF_TOOLS and len(names) == 38
+    assert names == M.ASSISTANT_TOOLS + M.STATS_TOOLS + M.EDIT_TOOLS + M.OUTSIDE_TOOLS + M.HANDOFF_TOOLS and len(names) == 39   # moved on purpose (calendar edit and Talk, 2026-11-28): 38 became 39
     for bad in (True, "true", 1, None):                                            # only the boolean true is on
         c = copy.deepcopy(cfg)
         C.set_(c, "handoff.enabled", bad)
         assert not set(M.HANDOFF_TOOLS) & set(M.aloud_names(c, on.row(), connect(db))) or bad is True
     claude(on)
     ctx = ctx_of(on, tmp_path)
-    assert listed(ctx) == list(M.ASSISTANT_TOOLS + M.STATS_TOOLS + M.HANDOFF_TOOLS)          # task stats 1v
+    assert listed(ctx) == list(M.ASSISTANT_TOOLS + M.STATS_TOOLS + M.EDIT_TOOLS + M.HANDOFF_TOOLS)          # task stats 1v; moved on purpose (calendar edit and Talk, 2026-11-28): + assistant_edit
     for t in M.HANDOFF_TOOLS:
         assert next(x for x in M.TOOLS if x["name"] == t)["assistant_only"] is True
     ctx.conn.close()

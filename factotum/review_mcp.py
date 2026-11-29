@@ -170,6 +170,15 @@ SAID = {
     # `spoken.TEMPLATES["kind_was"]` with his kind's name
     "which_kind": "Which kind was it? You can say {kinds}.", "q_tag": "say {answer}", "another_kind": "another kind of work",
     "kind_it_was": "the kind it was",          # 1t's fix pass: what he can say at a tag question naming kinds, in "You can say …"
+    # calendar edit and Talk (2026-11-28, design §5.5, O10, L9, L10): changes staged on named tasks (`edit_many`, Assist mode's
+    # `assistant_edit`); {name} is a task's name as a list line says it, {parts} `_claude_words`' words, {n} and {day} the server's
+    "many_staged": "Staged for {n} tasks.", "many_one": "{name}: {parts}.", "many_more": "And {n} more, in the tray.",
+    "many_end": "Say apply to save them, or undo to take them back.", "many_max": "That is more than ten tasks. I can change ten at a time.",
+    "many_none": "No open task is planned for {day}.", "many_closed": "One of those tasks is not open, so nothing was staged.",
+    "many_off": "Changing tasks by name is switched off.", "many_twice": "A task was named twice, so nothing was staged.",
+    "many_empty": "No change was named, so nothing was staged.",
+    "many_bad": "Each task is named by its number with its changes, so nothing was staged.",     # the builder's: a call of another shape
+    "many_undone": "Taken back the changes to {n} tasks.",                                     # the builder's: "undo" of several tasks
 }
 KINDS_SAID = 20                          # 1t: at most this many kinds named after "Which kind was it?", then "or another kind of work"
 
@@ -1919,7 +1928,6 @@ def edit(ctx, args: dict) -> dict:
     Review's pass is not read, a due date or a reminder is staged through the rule with `reviews=False` (`_beside`), `waiting_on`
     is taken (a person's name, as the page's Who box writes it under `<id>:edit-who`), and every key the call puts or takes
     out is noted as the walk's own doing (`walk.note_own`, the token's walk): Review's walk keeps no such record."""
-    from .mcp_server import _validate_changes                          # lazy: mcp_server imports this module at its end
     _need_writer(ctx)
     ref, changes = args.get("ref"), args.get("changes")
     today = _today(ctx)
@@ -1943,93 +1951,8 @@ def edit(ctx, args: dict) -> dict:
         if r is None:
             raise _fail(SAID["edit_front"])
         t = dict(r)
-        if "context" in vals and len(t.get("context") or "") > CONTEXT_MAX:
-            raise _fail(SAID["text_long"])                                  # a text over the cap is never rewritten (as a ripple's)
         T = {k: e for k, e, _ in tray.read(w)["entries"]}
-        if vals.get("hard") == 1:                                           # the editor's box needs a date, staged or the task's
-            if "due" in vals:
-                due = vals["due"]
-            elif f"{tid}:due" in T:
-                due = (T[f"{tid}:due"].get("fields") or {}).get("due")
-            else:
-                due = t.get("due")
-            if not due:
-                raise _fail(SAID["hard_needs_due"])
-        sets = {f: vals[f] for f in SET_FIELDS if f in vals}
-        check = []                                                          # one change per field, so a refusal names its field only
-        for f, x in sets.items():
-            if f == "why_now":                                              # the validator does not read why_now; it is checked above
-                continue
-            ch = {"op": "set", "task_id": tid, "fields": {f: x}}
-            ex = review_decide.text_expect(t, {f: x})
-            if ex:
-                ch["expect"] = ex
-            check.append((f, ch))
-        if "note" in vals:
-            check.append(("note", {"op": "add_note", "task_id": tid, "fields": {"text": vals["note"]}}))
-        who, nobody = None, False
-        if "waiting_on" in vals:                                            # Assist mode only: the page's Who box, "waiting on"
-            v_ = vals["waiting_on"]
-            if v_ is None and not t.get("waiting_on"):
-                nobody = True                                               # R2: it waits on nobody: no change, its counterpart kept
-            else:
-                who = {"waiting_on": v_}
-                if v_ is not None and not t.get("waiting_on"):              # the page's edWho: a NAME set where the box read "is
-                    who["counterpart"] = None                               # for" empties `counterpart` (never both); a clear never
-                check.append(("waiting_on", {"op": "set", "task_id": tid, "fields": dict(who)}))
-        for f, ch in check:                                                 # never the validator's words: they repeat the value
-            _, rejected, ignored = _validate_changes(ctx, [ch], direct=True)
-            if rejected or ignored:
-                raise _fail(SAID["bad_project"] if f == "project" else SAID["cant_field"].format(field=FIELD_SAID[f]))
-        ops, said, back = [], {}, {}
-        for f, x in sets.items():
-            key = f"{tid}:edit-{f}"
-            if _ed_norm(t.get(f)) == _ed_norm(x):                          # as the task is: the editor takes the key out
-                if key in T:
-                    ops.append({"del": key})
-                    back[f] = EDIT_WORDS["back"].format(field=FIELD_SAID[f])
-                continue
-            c = {"task_id": tid, "op": "set", "fields": {f: x}}
-            entry = dict(c, label=review_decide.LABELS["no_project"] if f == "project" and x is None else review_decide.set_words(c["fields"]))
-            ex = review_decide.text_expect(t, c["fields"])
-            if ex:
-                entry["expect"] = ex
-            ops.append({"put": key, "entry": entry})
-            said[f] = _field_words(f, x, today) if f not in ("name", "context", "why_now") else EDIT_WORDS[f]
-        if "due" in vals and vals["due"] is None and "hard" not in sets and f"{tid}:edit-hard" in T:
-            ops.append({"del": f"{tid}:edit-hard"})                        # no date, no hard deadline (the editor's edDue)
-        if "note" in vals:
-            c = {"task_id": tid, "op": "add_note", "fields": {"text": vals["note"]}}
-            ops.append({"put": review_decide.stage_key(c, f"note-a{tray.rev(w) + 1}"), "entry": dict(c, label=review_decide.change_words(c))})
-            said["note"] = EDIT_WORDS["note"]
-        if who is not None:                                                 # the page's key and shape (`editKey(id, 'who')`, `edWho`)
-            key = f"{tid}:edit-who"
-            if all(_ed_norm(t.get(k)) == _ed_norm(x) for k, x in who.items()):
-                if key in T:
-                    ops.append({"del": key})
-                    back["waiting_on"] = EDIT_WORDS["back"].format(field=FIELD_SAID["waiting_on"])
-            else:
-                v_ = who["waiting_on"]
-                ops.append({"put": key, "entry": {"task_id": tid, "op": "set", "fields": dict(who),
-                                                  "label": f"waiting on {v_}" if v_ else "no longer waiting"}})
-                said["waiting_on"] = EDIT_WORDS["waiting_on" if v_ else "no_waiting"]
-        if nobody and f"{tid}:edit-who" in T:                               # a name staged before is taken back (as the task is)
-            ops.append({"del": f"{tid}:edit-who"})
-            back["waiting_on"] = EDIT_WORDS["back"].format(field=FIELD_SAID["waiting_on"])
-            nobody = False
-        if "plan" in vals:                                                  # the plan by voice (stage 3): the `plan` op BESIDE, under
-            staged = T.get(str(tid)) or {}                                  # `<id>:plan`; it decides nothing, in either mode
-            going = any(e.get("op") == "merge" and e.get("task_id") == tid for e in T.values())     # merged away when applied: its
-            if t.get("status") != "open" or staged.get("op") in ("done", "drop") or going:          # plan would stay on a closed record
-                raise _fail(SAID["cant_field"].format(field=FIELD_SAID["plan"]))
-            key = f"{tid}{plans.SUFFIX}"
-            if vals["plan"] == plans.live_day(w, tid):                     # as the task is: a staged plan is taken out (the editor's rule)
-                if key in T:
-                    ops.append({"del": key})
-                    back["plan"] = EDIT_WORDS["back"].format(field=FIELD_SAID["plan"])
-            else:
-                ops.append({"put": key, "entry": plan_entry(tid, vals["plan"])})
-                said["plan"] = EDIT_WORDS["plan"].format(day=day_said(vals["plan"], today)) if vals["plan"] else EDIT_WORDS["no_plan"]
+        ops, said, back, nobody = _edit_ops(w, ctx, today, tid, t, vals, T)
         put = [o["put"] for o in ops if "put" in o]                         # what this call stages and takes out: the walk's own record
         dels = [o["del"] for o in ops if "del" in o]
         try:
@@ -2065,6 +1988,341 @@ def edit(ctx, args: dict) -> dict:
                                SAID["edit_back"].format(parts=", ".join(backs)) if backs else None,
                                SAID["waits_on_nobody"] if nobody else None) if x) or SAID["edit_same"]
     return {"status": "staged", "said": speakable(out, SPEAK_CAP, today), "ref": ref, "mode": _mode(ctx)}
+
+
+def _edit_ops(w, ctx, today: date, tid: int, t: dict, vals: dict, T: dict) -> tuple[list, dict, dict, bool]:
+    """The tray ops of one task's edit, as `edit` stages them for the task `t` (its row, read in the write) against the tray `T`
+    ({key: entry} as the call found it), before anything is written: (ops, said by field, taken back by field, whether a clear
+    of `waiting_on` found it waiting on nobody). Every field but the due date and a reminder (`edit` stages those through the
+    rule, `edit_many` through `review_decide.plan`). A ToolError with one fixed sentence, which never repeats a value. Moved
+    here out of `edit`, line for line (calendar edit and Talk, 2026-11-28), so `edit_many` builds each task's rows as `edit` does."""
+    from .mcp_server import _validate_changes                          # lazy: mcp_server imports this module at its end
+    if "context" in vals and len(t.get("context") or "") > CONTEXT_MAX:
+        raise _fail(SAID["text_long"])                                  # a text over the cap is never rewritten (as a ripple's)
+    if vals.get("hard") == 1:                                           # the editor's box needs a date, staged or the task's
+        if "due" in vals:
+            due = vals["due"]
+        elif f"{tid}:due" in T:
+            due = (T[f"{tid}:due"].get("fields") or {}).get("due")
+        else:
+            due = t.get("due")
+        if not due:
+            raise _fail(SAID["hard_needs_due"])
+    sets = {f: vals[f] for f in SET_FIELDS if f in vals}
+    check = []                                                          # one change per field, so a refusal names its field only
+    for f, x in sets.items():
+        if f == "why_now":                                              # the validator does not read why_now; it is checked above
+            continue
+        ch = {"op": "set", "task_id": tid, "fields": {f: x}}
+        ex = review_decide.text_expect(t, {f: x})
+        if ex:
+            ch["expect"] = ex
+        check.append((f, ch))
+    if "note" in vals:
+        check.append(("note", {"op": "add_note", "task_id": tid, "fields": {"text": vals["note"]}}))
+    who, nobody = None, False
+    if "waiting_on" in vals:                                            # Assist mode only: the page's Who box, "waiting on"
+        v_ = vals["waiting_on"]
+        if v_ is None and not t.get("waiting_on"):
+            nobody = True                                               # R2: it waits on nobody: no change, its counterpart kept
+        else:
+            who = {"waiting_on": v_}
+            if v_ is not None and not t.get("waiting_on"):              # the page's edWho: a NAME set where the box read "is
+                who["counterpart"] = None                               # for" empties `counterpart` (never both); a clear never
+            check.append(("waiting_on", {"op": "set", "task_id": tid, "fields": dict(who)}))
+    for f, ch in check:                                                 # never the validator's words: they repeat the value
+        _, rejected, ignored = _validate_changes(ctx, [ch], direct=True)
+        if rejected or ignored:
+            raise _fail(SAID["bad_project"] if f == "project" else SAID["cant_field"].format(field=FIELD_SAID[f]))
+    ops, said, back = [], {}, {}
+    for f, x in sets.items():
+        key = f"{tid}:edit-{f}"
+        if _ed_norm(t.get(f)) == _ed_norm(x):                          # as the task is: the editor takes the key out
+            if key in T:
+                ops.append({"del": key})
+                back[f] = EDIT_WORDS["back"].format(field=FIELD_SAID[f])
+            continue
+        c = {"task_id": tid, "op": "set", "fields": {f: x}}
+        entry = dict(c, label=review_decide.LABELS["no_project"] if f == "project" and x is None else review_decide.set_words(c["fields"]))
+        ex = review_decide.text_expect(t, c["fields"])
+        if ex:
+            entry["expect"] = ex
+        ops.append({"put": key, "entry": entry})
+        said[f] = _field_words(f, x, today) if f not in ("name", "context", "why_now") else EDIT_WORDS[f]
+    if "due" in vals and vals["due"] is None and "hard" not in sets and f"{tid}:edit-hard" in T:
+        ops.append({"del": f"{tid}:edit-hard"})                        # no date, no hard deadline (the editor's edDue)
+    if "note" in vals:
+        c = {"task_id": tid, "op": "add_note", "fields": {"text": vals["note"]}}
+        ops.append({"put": review_decide.stage_key(c, f"note-a{tray.rev(w) + 1}"), "entry": dict(c, label=review_decide.change_words(c))})
+        said["note"] = EDIT_WORDS["note"]
+    if who is not None:                                                 # the page's key and shape (`editKey(id, 'who')`, `edWho`)
+        key = f"{tid}:edit-who"
+        if all(_ed_norm(t.get(k)) == _ed_norm(x) for k, x in who.items()):
+            if key in T:
+                ops.append({"del": key})
+                back["waiting_on"] = EDIT_WORDS["back"].format(field=FIELD_SAID["waiting_on"])
+        else:
+            v_ = who["waiting_on"]
+            ops.append({"put": key, "entry": {"task_id": tid, "op": "set", "fields": dict(who),
+                                              "label": f"waiting on {v_}" if v_ else "no longer waiting"}})
+            said["waiting_on"] = EDIT_WORDS["waiting_on" if v_ else "no_waiting"]
+    if nobody and f"{tid}:edit-who" in T:                               # a name staged before is taken back (as the task is)
+        ops.append({"del": f"{tid}:edit-who"})
+        back["waiting_on"] = EDIT_WORDS["back"].format(field=FIELD_SAID["waiting_on"])
+        nobody = False
+    if "plan" in vals:                                                  # the plan by voice (stage 3): the `plan` op BESIDE, under
+        staged = T.get(str(tid)) or {}                                  # `<id>:plan`; it decides nothing, in either mode
+        going = any(e.get("op") == "merge" and e.get("task_id") == tid for e in T.values())     # merged away when applied: its
+        if t.get("status") != "open" or staged.get("op") in ("done", "drop") or going:          # plan would stay on a closed record
+            raise _fail(SAID["cant_field"].format(field=FIELD_SAID["plan"]))
+        key = f"{tid}{plans.SUFFIX}"
+        if vals["plan"] == plans.live_day(w, tid):                     # as the task is: a staged plan is taken out (the editor's rule)
+            if key in T:
+                ops.append({"del": key})
+                back["plan"] = EDIT_WORDS["back"].format(field=FIELD_SAID["plan"])
+        else:
+            ops.append({"put": key, "entry": plan_entry(tid, vals["plan"])})
+            said["plan"] = EDIT_WORDS["plan"].format(day=day_said(vals["plan"], today)) if vals["plan"] else EDIT_WORDS["no_plan"]
+    return ops, said, back, nobody
+
+
+# --- changes staged on named tasks (calendar edit and Talk, 2026-11-28, design §5.5, O10, L9, L10) ---------------------------
+# Assist mode's `assistant_edit` (mcp_server): up to ten tasks the model names by number, or every open task planned for a day,
+# each with the changes focus_edit takes in Assist mode, checked by the same functions (`_edit_values`, `_edit_ops`, the rule's
+# `plan` for a due date or a reminder), staged whole or not at all in ONE tray write, and read back in Factotum's words from
+# the tray's rows and the tasks' own names (`many_said`). Nothing is applied here. `focus_edit` (`edit`) is untouched by it.
+
+EDIT_MANY_MAX = 10                       # tasks one call may change, in all
+MANY_NAMED = 4                           # tasks a read-back names before "And N more, in the tray."
+MANY_NAME_CAP = 60                       # characters of a task's name in a read-back line
+MANY_LINE_CAP = 140                      # characters of one task's line when several are read back: four and the rest under SPEAK_CAP
+MANY_KEYS = ("edits", "planned_on", "changes")
+MANY_EDIT_KEYS = ("task", "changes")
+_FIELD_ORDER = EDIT_FIELDS + ASSIST_EDIT_FIELDS
+_KEY_FIELD = re.compile(r"[0-9]{1,18}:(?:edit-([a-z_]{1,20})|(due)|(r)|(plan)|(note)-a[0-9]{1,18})")
+
+
+class _Refuse(Exception):
+    """edit_many's refusal, raised inside its write so the write rolls back: `answer` is what the call answers."""
+
+    def __init__(self, answer: dict):
+        super().__init__(answer.get("said"))
+        self.answer = answer
+
+
+def _refused(said: str, **extra) -> dict:
+    return dict({"status": "refused", "said": said, "tasks": []}, **extra)
+
+
+def _open_here(t: dict | None, T: dict) -> bool:
+    """The task is open as it will be after Apply: open now, no Done or Drop staged on it, not merged away by a staged merge."""
+    if not t or t.get("status") != "open":
+        return False
+    tid = t["id"]
+    if (T.get(str(tid)) or {}).get("op") in ("done", "drop"):
+        return False
+    return not any(e.get("op") == "merge" and e.get("task_id") == tid for e in T.values())
+
+
+def _rule_ops(w, ctx, today: date, tid: int, option: str, args: dict) -> list[dict]:
+    """A due date or a reminder as Assist mode's focus_edit stages it (`_beside`: the rule, `reviews=False`), as tray ops for
+    the caller's one write instead of a write of its own (`review_decide.plan`, which `review_decide.stage` runs)."""
+    item = review_decide.load_item(w, ctx.cfg, today, f"t:{tid}")
+    p = review_decide.plan(w, ctx.cfg, item, option, args, tray.read(w), today, reviews=False)
+    return [{"del": k} for k in p.dels] + [{"put": k, "entry": e, "decides": d} for k, e, d in p.puts]
+
+
+def _task_ops(w, ctx, today: date, tid: int, t: dict, vals: dict, T: dict) -> tuple[list[dict], list[str]]:
+    """One task's ops as focus_edit stages them in Assist mode (`_edit_ops`, then the due date and a reminder through the rule)
+    and the fields it takes back (a staged value equal to the task's: its key out). ToolError, Refused, Gone, Stale as theirs."""
+    ops, _, back, _ = _edit_ops(w, ctx, today, tid, t, vals, T)
+    if "due" in vals:
+        own = definitions.due_day(t.get("due"), ctx.cfg)                    # the owner's day of the task's due (S6)
+        if vals["due"] == (own.isoformat() if own else None):              # the task's own date again: the key taken out
+            if f"{tid}:due" in T:
+                ops.append({"del": f"{tid}:due"})
+                back["due"] = EDIT_WORDS["back"].format(field=FIELD_SAID["due"])
+        else:
+            ops += _rule_ops(w, ctx, today, tid, "due", {"due": vals["due"]})
+    if "remind_at" in vals:
+        ops += _rule_ops(w, ctx, today, tid, "remind", {"fire_at": vals["remind_at"]})
+    return ops, [f for f in _FIELD_ORDER if back.get(f)]
+
+
+def edit_many(ctx, args, *, check=None, record=None) -> dict:
+    """assistant_edit (calendar edit and Talk, design §5.5): `edits` names tasks by number, each with its `changes`; `planned_on`
+    with `changes` takes every task open as applied whose plan as applied (a staged plan counts) is that day, read by
+    `dates.resolve_spoken` on the owner's day. At most EDIT_MANY_MAX tasks in all, each named once, each open as it will be after
+    Apply; every value checked as focus_edit checks it. All or nothing: a refusal stages nothing and answers one fixed sentence,
+    never a value it was sent ({"status": "refused", "said", "tasks": []}; `day` beside `many_none`). Values that are all as the
+    tasks are already stage nothing ({"status": "same", "said": edit_same}). Else ONE tray write of origin `ctx.source`, then
+    `record(w, act)` in the same write (the caller notes the session's own doing and its act for "undo"); `check(w)` runs first
+    inside the write, after the guard. Answers {"status": "staged", "said": the read-back, "tasks": the ids changed}."""
+    from .mcp_server import ToolError                                  # lazy: mcp_server imports this module at its end
+    _need_writer(ctx)
+    today = _today(ctx)
+    if not isinstance(args, dict) or set(args) - set(MANY_KEYS):
+        return _refused(SAID["many_bad"])
+    edits, on, common = args.get("edits"), args.get("planned_on"), args.get("changes")
+    edits = [] if edits is None else edits
+    if not isinstance(edits, list) or (common is not None and on is None) or (on is not None and not isinstance(on, str)):
+        return _refused(SAID["many_bad"])
+    if not edits and on is None:
+        return _refused(SAID["many_empty"])
+    for x in edits:
+        if not isinstance(x, dict) or set(x) - set(MANY_EDIT_KEYS) or type(x.get("task")) is not int or x["task"] < 1:
+            return _refused(SAID["many_bad"])
+    if any(not isinstance(x.get("changes"), dict) or not x["changes"] for x in edits) or \
+            (on is not None and (not isinstance(common, dict) or not common)):
+        return _refused(SAID["many_empty"])
+    if len(edits) > EDIT_MANY_MAX:
+        return _refused(SAID["many_max"])
+    ids = [x["task"] for x in edits]
+    if len(set(ids)) != len(ids):
+        return _refused(SAID["many_twice"])
+    try:
+        vals = {x["task"]: _edit_values(ctx, x["changes"], today, assist=True) for x in edits}
+        both = _edit_values(ctx, common, today, assist=True) if on is not None else None
+    except ToolError as e:
+        return _refused(str(e))
+    day = dates.resolve_spoken(on, today) if on is not None else None
+    if on is not None and day is None:
+        return _refused(SAID["unclear_day"])
+    try:
+        with _tx(ctx) as w:
+            if check is not None:
+                check(w)
+            T = {k: e for k, e, _ in tray.read(w)["entries"]}
+            rows = {}
+            for tid in ids:
+                r = get_task(w, tid)
+                if r is None or not _open_here(dict(r), T):
+                    raise _Refuse(_refused(SAID["many_closed"]))
+                rows[tid] = dict(r)
+            picked: list[int] = []
+            if day is not None:
+                from . import views                                    # lazy: views is the voice's reader, not Review's
+                applied = views.as_applied(w, plans.open_rows(w, ordered=True))
+                picked = [x["id"] for x in applied if x.get("status") == "open" and x.get(plans.FIELD) == day.isoformat()]
+                if not picked:
+                    raise _Refuse(_refused(SAID["many_none"].format(day=day_said(day, today)), day=day.isoformat()))
+                if set(picked) & set(ids):
+                    raise _Refuse(_refused(SAID["many_twice"]))
+                if len(ids) + len(picked) > EDIT_MANY_MAX:
+                    raise _Refuse(_refused(SAID["many_max"]))
+                for tid in picked:
+                    rows[tid] = dict(get_task(w, tid))
+                    vals[tid] = both
+            ops, backs, order = [], {}, ids + picked
+            for tid in order:
+                try:
+                    o, b = _task_ops(w, ctx, today, tid, rows[tid], vals[tid], T)
+                except ToolError as e:
+                    raise _Refuse(_refused(str(e))) from None
+                ops += o
+                if b:
+                    backs[str(tid)] = b
+            if not ops:
+                raise _Refuse({"status": "same", "said": SAID["edit_same"], "tasks": []})
+            changed = set(tray.write(w, ops, ctx.source))
+            puts = [o["put"] for o in ops if "put" in o and o["put"] in changed]
+            dels = [o["del"] for o in ops if "del" in o and o["del"] in changed]
+            if not puts and not dels:
+                raise _Refuse({"status": "same", "said": SAID["edit_same"], "tasks": []})
+            mine = {str(k) for k in puts + dels}
+            backs = {k: v for k, v in backs.items() if any(x.startswith(f"{k}:") for x in dels)}
+            act = {"tasks": [tid for tid in order if any(x.startswith(f"{tid}:") for x in mine)], "keys": puts, "dels": dels,
+                   "backs": backs, "rev": tray.rev(w)}
+            if record is not None:
+                record(w, act)
+            said, _ = many_said(w, act, today)
+    except _Refuse as r:
+        return r.answer
+    except (review_decide.Refused, review_decide.Gone, review_decide.Stale, ValueError):   # never the rule's words: they may
+        return _refused(SAID["cant_plain"])                                              # repeat a value
+    return {"status": "staged", "said": speakable(" ".join(said), SPEAK_CAP, today), "tasks": act["tasks"]}
+
+
+def _row_order(k: str) -> int:
+    """A staged row's place in a task's read-back: focus_edit's order of fields (EDIT_FIELDS, then waiting_on)."""
+    m = _KEY_FIELD.fullmatch(k)
+    if not m:
+        return len(_FIELD_ORDER)
+    f = m.group(1) or m.group(2) or ("remind_at" if m.group(3) else None) or m.group(4) or m.group(5)
+    f = "waiting_on" if f == "who" else f
+    return _FIELD_ORDER.index(f) if f in _FIELD_ORDER else len(_FIELD_ORDER)
+
+
+def _fit_parts(words: list[str], cap: int | None = None) -> str:
+    """A task's changes for its read-back: `_claude_words`' phrases, at most CLAUDE_PARTS (as `_claude_staged` says them) and,
+    with `cap`, only while they fit in `cap` characters; then "and more"."""
+    out = []
+    for i, x in enumerate(words):
+        last = i == len(words) - 1
+        if i >= CLAUDE_PARTS or (cap is not None and len(", ".join(out + [x] + ([] if last else [SAID["and_more"]]))) > cap):
+            return ", ".join(out + [SAID["and_more"]]) if out else SAID["and_more"]
+        out.append(x)
+    return ", ".join(out)
+
+
+def many_lines(conn, act: dict, today: date) -> tuple[list[tuple[str, list[str]]], bool]:
+    """Each task of one `edit_many` act with what it changes, in Factotum's own words: [(name, phrases)] in the act's order,
+    built from the tray's rows that act wrote (its keys, still at its revision, origin `assistant`) and the fields it took back
+    (`backs`), each task named as a list line names it (`spoken._task_name`, the stored name: a staged rename is never said as
+    the name), its changes `_claude_words`' phrases in focus_edit's order of fields (`_fit_parts` joins them). A task with
+    nothing left to say is left out. The flag: a named task came from someone else (its `source` is not the owner's own), so
+    the words hold others' text. Reads only."""
+    from .mcp_server import OWN_SOURCES
+    keys, rev = set(act.get("keys") or []), act.get("rev")
+    rows = [(k, e, m) for k, e, m in tray.read(conn)["entries"]
+            if k in keys and m.get("rev") == rev and m.get("origin") == "assistant"]
+    lines, others = [], False
+    for tid in act.get("tasks") or []:
+        if type(tid) is not int:
+            continue
+        mine = sorted((x for x in rows if x[1].get("task_id") == tid and x[0].split(":", 1)[0] == str(tid)), key=lambda x: _row_order(x[0]))
+        words = [speakable(x, 120, today) for k, e, m in mine for x in _claude_words(k, e, m, today)]
+        words += [EDIT_WORDS["back"].format(field=FIELD_SAID[f]) for f in (act.get("backs") or {}).get(str(tid)) or [] if f in FIELD_SAID]
+        words = [x for x in words if x]
+        t = get_task(conn, tid)
+        if not words or t is None:
+            continue
+        t = dict(t)
+        others = others or str(t.get("source") or "") not in OWN_SOURCES
+        lines.append((speakable(spoken._task_name(t, {}), MANY_NAME_CAP, today) or spoken.T["v_unnamed"], words))
+    return lines, others
+
+
+def many_said(conn, act: dict, today: date) -> tuple[list[str], bool]:
+    """The read-back of one `edit_many` act (`many_lines`), Factotum's sentences: one task "Staged for <name>: <changes>." (the
+    fast path's read-back, `aloud.assist.SAID["staged"]`); several `many_staged`, `many_one` for the first MANY_NAMED,
+    `many_more` beyond, `many_end`. ([], False) for nothing left to say; the flag is `many_lines`'."""
+    from .aloud import assist                                          # lazy: aloud.assist imports this module
+    lines, others = many_lines(conn, act, today)
+    if not lines:
+        return [], False
+    if len(lines) == 1:
+        return [assist.SAID["staged"].format(name=lines[0][0], what=_fit_parts(lines[0][1]))], others
+    out = [SAID["many_staged"].format(n=_n(len(lines)))]
+    out += [SAID["many_one"].format(name=spoken._cap(n), parts=_fit_parts(p, MANY_LINE_CAP - len(n) - 3)) for n, p in lines[:MANY_NAMED]]
+    if len(lines) > MANY_NAMED:
+        out.append(SAID["many_more"].format(n=_n(len(lines) - MANY_NAMED)))
+    out.append(SAID["many_end"])
+    return out, others
+
+
+def many_refusals(cfg) -> set[str]:
+    """Every sentence `edit_many` may answer with nothing staged, but `many_none` (it carries its day, said from it): the
+    server says one of these after the model's words and nothing else a result carried (`aloud.assistant`)."""
+    from . import config as C
+    out = {v for v in SAID.values() if "{" not in v} | set(plans.WORDS.values())
+    fields = set(FIELD_SAID.values()) | {"note"}
+    whys = [SAID["why_text"].format(field=f) for f in fields] + [SAID["why_name"], SAID["why_hard"], SAID["why_note"]]
+    out |= {SAID["edit_refused"].format(why=x) for x in whys}
+    out |= {SAID[k].format(field=f) for k in ("one_line", "cant_field") for f in fields}
+    efforts = [str(x) for x in (C.get(cfg, "taxonomy.efforts", []) or ["XS", "S", "M", "L"])]
+    out.add(SAID["bad_effort"].format(choices=", ".join(efforts[:-1]) + " or " + efforts[-1] if len(efforts) > 1 else efforts[0]))
+    return out
 
 
 # --- what mcp_server registers (one-line wrappers there) ------------------------------------------------------------

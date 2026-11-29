@@ -163,7 +163,9 @@ def test_the_assistant_said_sentences():
                                      "handoff_drafted", "handoff_refused", "handoffs_off", "handoff_folder", "handoff_status",
                                      "handoff_none", "handoff_revised",
                                      # task stats 1v (Task 4): assistant_stats's answer and refusal (moved on purpose: the brief's keys)
-                                     "stats_said", "not_a_stat"}
+                                     "stats_said", "not_a_stat",
+                                     # moved on purpose (calendar edit and Talk, 2026-11-28): assistant_edit's two refusals told to the model
+                                     "edit_review", "one_edit"}
     assert M.ASSISTANT_SAID["after_asking"] == ("The owner is being asked something, so nothing more can be staged or moved this turn. "
                                                 "Say nothing more.")
     assert M.ASSISTANT_SAID["no_extras"] == ("A decision here carries nothing else. Use focus_edit for a due date or a reminder, before deciding; "
@@ -763,7 +765,8 @@ ARGS = {"task_get": {"task_id": 1}, "task_neighbours": {"task_id": 1}, "goal_tre
         "focus_undo": {"ref": "t:1"}, "assistant_view": {"view": "all_open"}, "assistant_focus": {"refs": ["t:5"]},
         "add_task": {"name_words": "Order new toner"},
         "mail_thread": {"conversation_id": "c-1"}, "mail_message": {"message_id": 7}, "plaud_search": {"keyword": "x"},
-        "plaud_summary": {"recording_id": "of_abc"}, "assistant_stats": {"figure": "flow"}}     # task stats 1v (Task 4)
+        "plaud_summary": {"recording_id": "of_abc"}, "assistant_stats": {"figure": "flow"},     # task stats 1v (Task 4)
+        "assistant_edit": {"edits": [{"task": 2, "changes": {"note": "Bring the key."}}]}}     # calendar edit and Talk (2026-11-28)
 
 
 def _seen(a):
@@ -794,13 +797,16 @@ def test_every_aloud_tool_records_what_it_returned(a, tmp_path, monkeypatch):
     ctx = ctx_of(a, tmp_path)
     names = listed(ctx)
     # task stats 1v (Task 4), moved on purpose: a session with assist_ok 1 is also given assistant_stats, after the 31
-    assert names == list(M.ASSISTANT_TOOLS + M.STATS_TOOLS) and set(M.ALOUD_RECORDS) == set(names) | set(M.OUTSIDE_TOOLS) | set(M.HANDOFF_TOOLS)   # every tool listed has its
+    # moved on purpose (calendar edit and Talk, 2026-11-28): assistant_edit after the stats tool, in a session that may leave Review
+    assert names == list(M.ASSISTANT_TOOLS + M.STATS_TOOLS + M.EDIT_TOOLS) and set(M.ALOUD_RECORDS) == set(names) | set(M.OUTSIDE_TOOLS) | set(M.HANDOFF_TOOLS)   # every tool listed has its
     # record, and so has each gate tool (stage 4) a process is given only when `aloud_names` names it (web lookups are off here)
     for name, res in FAKES.items():
         monkeypatch.setitem(next(t for t in M.TOOLS if t["name"] == name), "fn", lambda ctx, args, _r=res: json.loads(json.dumps(_r)))
-    last = ("focus_edit", "focus_undo", "focus_decide", "assistant_view", "add_task", "assistant_stats", "assistant_focus")     # a decision moves the pass on;
+    last = ("focus_edit", "focus_undo", "focus_decide", "assistant_view", "add_task", "assistant_stats", "assistant_focus",
+            "assistant_edit")     # a decision moves the pass on;
     # add_task (stage 3, Task 4) in Assist mode, which the view makes (in Review mode it is refused); assistant_stats (task stats 1v)
-    # opens the next Claude turn (it shares the one view a turn with assistant_view), and assistant_focus follows it there
+    # opens the next Claude turn (it shares the one view a turn with assistant_view), and assistant_focus follows it there;
+    # moved on purpose (calendar edit and Talk, 2026-11-28): assistant_edit last, in that Assist-mode turn (refused in Review mode)
     order = [n for n in names if n not in last] + list(last)
     for name in order:
         if name == "assistant_stats":                            # the next Claude turn, in Assist mode on the list just made

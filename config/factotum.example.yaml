@@ -319,6 +319,7 @@ review:                         # spoken Review (design §6.12). Settings → Re
 
 assistant:                      # the assistant (stage 2): the voice on every task tab, beside Review aloud
   enabled: true                 # Settings (its control comes with the page that draws it). On = a page may start a session in Assist mode (needs Review aloud ready); off = Review aloud alone, as before. Free by itself: its model turns spend under review.aloud.sentences and that session's budget
+  edit_named: true              # file only. On (also when absent) = in Talk, Claude may stage changes on up to ten tasks named in one sentence; Factotum reads them back and nothing is saved until you apply; off = Claude changes only the task in focus
   cards: { keep_days: 90 }      # file only. Days a decided card (a task the assistant composed, accepted or discarded) is kept before the nightly job deletes it; a waiting card is discarded as expired after 30 days
   web:                          # stage 4. Web lookups: the owner's question, said and shown first, goes to one reader run (WebSearch only, or with WebFetch); OFF when absent
     enabled: false              # Settings (its control comes with the page that draws it). On = "look up …" in Assist mode can send the question (≈ 1 to 4 cents a lookup, at most claude.budgets_usd.lookup)

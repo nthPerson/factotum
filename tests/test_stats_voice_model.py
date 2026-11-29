@@ -171,11 +171,11 @@ def test_who_has_the_tool(db, cfg, pcfg, tmp_path):
     finally:
         ctx.conn.close()
     end_claude(only)
-    want = M.ASSISTANT_TOOLS + M.STATS_TOOLS + M.OUTSIDE_TOOLS + M.HANDOFF_TOOLS
+    want = M.ASSISTANT_TOOLS + M.STATS_TOOLS + M.EDIT_TOOLS + M.OUTSIDE_TOOLS + M.HANDOFF_TOOLS   # moved on purpose (calendar edit and Talk, 2026-11-28): + assistant_edit
     for mode in ("review", "assist"):                            # assist_ok 1, in Review mode and in Assist mode
         s = Sess(db, on, mode=mode)
         assert s.row()["assist_ok"] == 1 and s.row()["mode"] == mode
-        assert M.aloud_names(on, s.row(), connect(db)) == want and len(want) == 38
+        assert M.aloud_names(on, s.row(), connect(db)) == want and len(want) == 39             # moved on purpose (calendar edit and Talk, 2026-11-28): 38 became 39
         claude(s)
         ctx = ctx_of(s, tmp_path)
         try:

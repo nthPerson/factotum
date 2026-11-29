@@ -1247,9 +1247,14 @@ def test_the_prompt_ends_a_turn_with_no_text_after_a_view(cfg):
     scr = [ln for ln in lines if "`screen" in ln or ln.startswith(("\"This day\" and \"that day\"", "For what is on one day"))]
     # moved on purpose (calendar edit and Talk, 2026-11-28): the screen's four lines (+ 14 became + 18); they sit right after
     # the plan line (tests/test_screen_day_view.py::test_the_four_prompt_lines)
+    named = [ln for ln in lines if "`assistant_edit`" in ln or ln.startswith(("Find a task he names with the read tools first",
+                                                                              "The focus is still changed with `focus_edit` only"))]
+    # moved on purpose (calendar edit and Talk, 2026-11-28): the four lines of changes on named tasks (+ 18 became + 22); they sit
+    # right after the screen's four (tests/test_assistant_edit.py::test_the_four_prompt_lines)
     lines_ = [ln.replace(*card8) for ln in lines]
-    assert [ln for ln in lines_ if ln not in (NO_TEXT_AFTER_VIEW, PIN_SCOPE, *step, *add, *look, *s4, *ho, *st, *plan, *scr)] == old and len(step) == 1 and len(add) == 1
-    assert len(look) == 1 and len(s4) == 3 and len(ho) == 1 and len(st) == 4 and len(plan) == 1 and len(scr) == 4 and len(lines) == len(old) + 18
+    assert [ln for ln in lines_ if ln not in (NO_TEXT_AFTER_VIEW, PIN_SCOPE, *step, *add, *look, *s4, *ho, *st, *plan, *scr, *named)] == old and len(step) == 1 and len(add) == 1
+    assert len(look) == 1 and len(s4) == 3 and len(ho) == 1 and len(st) == 4 and len(plan) == 1 and len(scr) == 4 and len(named) == 4 \
+        and len(lines) == len(old) + 22
     _new_lines_only_say_what_they_may([NO_TEXT_AFTER_VIEW], cfg, keys=("candidates",))
     assert NO_TEXT_AFTER_VIEW in A.head(cfg).splitlines()
     import inspect                                                    # the statuses and the key it names are the tool's own

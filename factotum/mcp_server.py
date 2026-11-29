@@ -256,7 +256,7 @@ def _offered(ctx, t: dict) -> bool:
     return (ctx.allowed is None or t["name"] in ctx.allowed) and (not t.get("apply_only") or ctx.may_apply()) \
         and (not t.get("assistant_only") or ctx.source == "assistant") \
         and (ctx.source != "assistant" or t["name"] in ASSISTANT_TOOLS      # the aloud allowlist holds whatever `allowed` says;
-             or (ctx.allowed is not None and t["name"] in STATS_TOOLS + OUTSIDE_TOOLS + HANDOFF_TOOLS))   # a gate tool only when
+             or (ctx.allowed is not None and t["name"] in STATS_TOOLS + EDIT_TOOLS + OUTSIDE_TOOLS + HANDOFF_TOOLS))   # a gate tool only when
                                                                             # `aloud_names` named it (task stats 1v: the stats tool too)
 
 
@@ -1917,7 +1917,10 @@ ASSISTANT_SAID = {"asking": "The owner is being asked this on the screen and alo
                   "handoff_revised": "Factotum has said it. Say nothing more.",
                   # task stats 1v: assistant_stats's answer and its refusal (told to the model, never spoken)
                   "stats_said": "Factotum is saying the numbers to the owner now. Write nothing more this turn.",
-                  "not_a_stat": "That is not a statistics question Factotum can read. Nothing was said."}
+                  "not_a_stat": "That is not a statistics question Factotum can read. Nothing was said.",
+                  # calendar edit and Talk (2026-11-28): assistant_edit's refusals (told to the model, never spoken)
+                  "edit_review": "Tasks are changed by name outside Review only. Nothing was staged.",
+                  "one_edit": "One change of named tasks per turn, and this turn has made it. Nothing more was staged."}
 DECIDE_KEYS = ("ref", "decision", "day", "except")  # all the aloud focus_decide takes (Ruling 14): no extras, no note, no confirm
 NOT_BESIDE = ("pin", "longterm", "due", "remind_at", "note")      # sent beside an aloud decision: refused (`no_extras`), never dropped
 EXCEPT_KEYS = ("ref", "decision", "day")            # an exception of Keep all as the aloud mode takes it (no note: a note is focus_edit's)
@@ -2046,6 +2049,9 @@ def aloud_context(conn, cfg, session_id: int, *, db, run_dir, raw: dict | None =
         raise NotFront()
 
     def guard(w):
+        if ctx.calling in EDIT_TOOLS:                            # calendar edit and Talk: changes on named tasks need this turn,
+            aloud_session.named_guard(w, session_id, nonce=nonce)  # live and the newest, in Assist mode; never the focus heard
+            return
         bound = ctx.calling in FRONT_BOUND
         s = w.execute("SELECT mode, claude_focus, walk_id FROM aloud_sessions WHERE id = ?", (session_id,)).fetchone()
         if s is None or s[0] != "assist":                        # Review mode: today's guard, word for word
@@ -2165,7 +2171,8 @@ ASSIST_DECISIONS = {"done": "done", "drop": "drop", "later": "later", "pin": "pi
                                                        # path's (`aloud.assist.DECIDE`, and keep as its take-back of a close)
 ASSIST_ONLY = ("assistant_view", "assistant_focus", "add_task", "lookup_request", "finding_note",
                "handoff_folders", "handoff_draft", "handoff_revise", "handoff_status",    # stage 5: the hand-off tools
-               "assistant_stats")                                                         # task stats 1v: the stats tool
+               "assistant_stats",                                                         # task stats 1v: the stats tool
+               "assistant_edit")                                                          # calendar edit and Talk: changes on named tasks
 FOCUS_TOOLS = ("focus_more", "assistant_status", "walk_move", "focus_decide", "focus_undo", "focus_edit")
 
 _VIEW_DESC = ("Make a list for the owner from one of Factotum's views and say nothing more this turn: `view` is its name (most_important, ready, "
@@ -2432,6 +2439,85 @@ def assistant_stats(ctx: Context, args: dict) -> dict:
     return {"status": "said", "understood": stats_voice.understood(a), "say": ASSISTANT_SAID["stats_said"]}
 
 
+# ---- calendar edit and Talk (2026-11-28, design §5.5, O10, L9, L10): changes staged on named tasks --------------------------
+# `assistant_edit` stages the changes focus_edit takes, on up to ten tasks the model names by number or on every task planned for
+# a day, in Assist mode only (`review_mcp.edit_many`); NOT in ASSISTANT_TOOLS: a session that may leave Review gets it beside
+# STATS_TOOLS (`aloud_names`) while the file-only switch `assistant.edit_named` is on (on when absent). Its guard
+# (`aloud.session.named_guard`) needs the turn live and the newest in Assist mode, never the tasks heard nor the focus where it
+# was; one staged call a turn (the session's act, `last_act_json` kind `named`, for "undo" and focus_undo). focus_edit, its
+# guard and every Review-mode answer are unchanged. Factotum reads the changes back (`aloud.assistant`).
+EDIT_TOOLS = ("assistant_edit",)
+EDIT_NAMED_DEFAULT = True                              # file-only assistant.edit_named; the three YAML files say true
+
+
+def edit_named_on(cfg: dict) -> bool:
+    """The file-only switch `assistant.edit_named`: on when absent; only the boolean true is on when it is written."""
+    return C.get(cfg, "assistant.edit_named", True) is True
+
+
+def _edit_many_props() -> dict:
+    ch = _aloud_schema(_focus_edit_props()[0]["changes"])
+    return {"edits": {"type": "array", "maxItems": _rv.EDIT_MANY_MAX, "description": "each task to change, named once",
+                      "items": {"type": "object", "additionalProperties": False, "required": ["task", "changes"],
+                                "properties": {"task": {"type": "integer", "minimum": 1, "description": "the task's number, as Factotum "
+                                                        "or a read tool gave it"}, "changes": ch}}},
+            "planned_on": {"type": "string", "maxLength": VIEW_WORD_MAX, "description": "a day in the owner's words: every open task "
+                           "planned for that day gets `changes`"},
+            "changes": dict(ch, description="with planned_on only: the changes every task planned for that day gets")}
+
+
+_EDIT_DESC = ("Stage changes on tasks the owner names that are not the focus, or on several tasks at once, outside Review only. "
+              "`edits` lists the tasks, each by its number with its `changes`: the fields focus_edit takes outside Review. "
+              "`planned_on` with `changes` takes every open task planned for that day. Either or both, at most ten tasks in all, "
+              "each named once and each open. Nothing is applied: everything is staged in the tray, all or nothing, and the owner "
+              "applies or undoes it. One call per turn; the focus stays where it is, and is still changed with focus_edit. The "
+              "answer's `status` is staged, same (everything is so already) or refused, and Factotum itself says its `said` to the "
+              "owner: say nothing after it. " + _rv.DATA)
+
+
+def _named_this_turn(conn, session_id: int, seq: int) -> bool:
+    """This Claude turn staged its one call already: the session's newest act is `named` and of this turn (`seq`)."""
+    from .aloud import assist
+    la = assist._last_act(conn, session_id)
+    return isinstance(la, dict) and la.get("kind") == "named" and la.get("seq") == seq
+
+
+@tool("assistant_edit", _EDIT_DESC, _edit_many_props(), [], skill_only=True, assistant_only=True, annotations=WRITES)
+def assistant_edit(ctx: Context, args: dict) -> dict:
+    """Changes on named tasks (design §5.5): Review mode, or a session started for Review only, refused (`edit_review`) and
+    nothing written; with the switch off `many_off`; one staged call a turn (`one_edit`, read before and again inside the
+    write); a task named that Factotum never gave this session `not_seen` (as `assistant_focus`: F2); else
+    `review_mcp.edit_many` behind the aloud guard, whose one write also notes the rows as the session's own doing
+    and records the act (`aloud.assist.note_named`, `_act` kind `named` with this turn's seq) for "undo"."""
+    from .aloud import assist, session as aloud_session
+    s = _assist_row(ctx)
+    if s is None or not s["assist_ok"] or s["mode"] != "assist":
+        raise ToolError(ASSISTANT_SAID["edit_review"])
+    if not edit_named_on(ctx.cfg):
+        return {"status": "refused", "said": _rv.SAID["many_off"], "tasks": []}
+    t = aloud_session.claude_turn(ctx.conn, ctx.session_id)
+    if t is not None and _named_this_turn(ctx.conn, ctx.session_id, t["seq"]):
+        raise ToolError(ASSISTANT_SAID["one_edit"])
+    turn: dict = {}
+
+    def check(w):                                                # inside the write, after the guard (edit_many checked the shape)
+        from .aloud import focus as F
+        now = aloud_session.claude_turn(w, ctx.session_id)
+        if now is None:
+            raise aloud_session.Dropped("closed")
+        if _named_this_turn(w, ctx.session_id, now["seq"]):
+            raise ToolError(ASSISTANT_SAID["one_edit"])
+        named = [x["task"] for x in args.get("edits") or []]
+        if set(named) - F.seen_of(w, ctx.session_id, named):     # every task it names, Factotum gave it in this session (F2);
+            raise ToolError(ASSISTANT_SAID["not_seen"])          # a day's tasks are the server's own pick
+        turn["seq"] = now["seq"]
+
+    def record(w, act):
+        assist.note_named(w, ctx.session_id, act)
+        assist._act(w, ctx.session_id, dict(act, kind="named", seq=turn["seq"]))
+    return _rv.edit_many(ctx, args, check=check, record=record)
+
+
 # ---- the assistant, stage 4: the gate tool (design §5.11, §6.1 B4, B11; Planner's call 9) ---------------------------------
 # `lookup_request` passes WORDS only: Python decides what may leave (`outside.request`). No tool on any surface reaches
 # `outside.confirm` or the edit route: his yes is the say route's (a plain yes heard clearly, a tap) or the page's.
@@ -2487,6 +2573,8 @@ def aloud_names(cfg: dict, session_row: dict | None, conn=None) -> tuple[str, ..
     if not isinstance(session_row, dict) or not session_row.get("assist_ok"):
         return out
     out += STATS_TOOLS                                           # task stats 1v: every session that may leave Review, no switch
+    if edit_named_on(cfg):                                       # calendar edit and Talk: changes on named tasks, on when absent
+        out += EDIT_TOOLS
     if C.value(cfg, "assistant.web.enabled") is True:
         out += OUTSIDE_TOOLS
     if C.value(cfg, "handoff.enabled") is True:                 # stage 5: the hand-off tools, only with hand-offs on (the boolean true)
@@ -2719,7 +2807,8 @@ def _src_call(ctx: Context, name: str, args: dict) -> dict:
 ALOUD_DESC.update(assistant_view=_VIEW_DESC, assistant_focus=_FOCUS_DESC, add_task=_ADD_DESC, lookup_request=_LOOKUP_DESC,
                   finding_note=_NOTE_DESC, handoff_folders=_HO_FOLDERS_DESC, handoff_draft=_HO_DRAFT_DESC,
                   handoff_revise=_HO_REVISE_DESC, handoff_status=_HO_STATUS_DESC,     # registered with these: their listing is their own
-                  assistant_stats=_STATS_DESC)                                         # task stats 1v
+                  assistant_stats=_STATS_DESC,                                         # task stats 1v
+                  assistant_edit=_EDIT_DESC)                                           # calendar edit and Talk
 
 
 def _assist_row(ctx: Context) -> dict | None:
@@ -2809,7 +2898,11 @@ def _assist_undo(ctx: Context, args: dict) -> dict:
     if args.get("ref") != foc["key"]:
         raise ToolError(ASSISTANT_SAID["front_assist"])
     today = _rv._today(ctx)
+    from .aloud import assist
     with _rv._tx(ctx) as w:
+        named = assist.undo_named(w, ctx.session_id, today, origin=ctx.source)     # calendar edit and Talk: the session's newest
+        if named is not None:                                    # act, a call of assistant_edit still the tray's newest write,
+            return {"status": "undone", "say": named, "named": True}               # is taken back whole (never without one)
         if not any(m.get("decides") == foc["key"] for _, _, m in tray.read(w)["entries"]):
             return {"status": "nothing", "say": ASSISTANT_SAID["nothing_undone"]}
         try:
@@ -3116,8 +3209,12 @@ ALOUD_RECORDS: dict[str, Record] = {
     # task stats 1v: ids and configured names only, nothing others wrote; what was read is the figure's name
     "assistant_stats": Record(lambda r: [], False, "view", "statistics",
                               ref=lambda a, r: a.get("figure") if isinstance(a.get("figure"), str) else None),
+    # calendar edit and Talk: the tasks it changed (their numbers, from the result); its `said` names them, so a task of
+    # someone else's source marks it as others' words
+    "assistant_edit": Record(lambda r: _int_ids(r.get("tasks")) if isinstance(r, dict) and isinstance(r.get("tasks"), list) else [],
+                             False, "task", "tasks changed by name", by_source=True),
 }
-assert set(ALOUD_RECORDS) == set(ASSISTANT_TOOLS) | set(STATS_TOOLS) | set(OUTSIDE_TOOLS) | set(HANDOFF_TOOLS), \
+assert set(ALOUD_RECORDS) == set(ASSISTANT_TOOLS) | set(STATS_TOOLS) | set(EDIT_TOOLS) | set(OUTSIDE_TOOLS) | set(HANDOFF_TOOLS), \
     "every tool the aloud mode serves has its record"
 
 
@@ -3242,7 +3339,7 @@ def dispatch(ctx: Context, msg) -> dict | None:
     if method == "tools/list":
         if ctx.source == "assistant":                            # the aloud mode lists in ASSISTANT_TOOLS' order (the allowlist's),
             by = {t["name"]: t for t in TOOLS}                   # then the gate tools `aloud_names` gave this process, then its sources'
-            return _ok(id_, {"tools": [_listing(ctx, by[n]) for n in ASSISTANT_TOOLS + STATS_TOOLS + OUTSIDE_TOOLS + HANDOFF_TOOLS
+            return _ok(id_, {"tools": [_listing(ctx, by[n]) for n in ASSISTANT_TOOLS + STATS_TOOLS + EDIT_TOOLS + OUTSIDE_TOOLS + HANDOFF_TOOLS
                                        if n in by and _offered(ctx, by[n])]
                              + _src_tools(ctx)})
         return _ok(id_, {"tools": [_listing(ctx, t) for t in TOOLS if _offered(ctx, t)]})

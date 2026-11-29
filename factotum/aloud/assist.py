@@ -899,6 +899,9 @@ def _undo(T: _T) -> None:
     if (la0 or {}).get("kind") in ("batch", "card"):
         _undo_act(T, la0["kind"])
         return
+    if (la0 or {}).get("kind") == "named":                 # calendar edit and Talk: the model's changes on named tasks, one act
+        _undo_named(T)
+        return
     with T.write(front=None) as w:
         la = _last_act(w, T.sid)
         if (la or {}).get("kind") not in (None, "tray"):
@@ -918,6 +921,59 @@ def _undo(T: _T) -> None:
         w.execute("UPDATE aloud_sessions SET last_act_json = NULL WHERE id = ?", (T.sid,))
         out.wrote = True
     out.reply = [SAID["undone"].format(name=la.get("name") or spoken.T["this_task"], what=la.get("what") or review_mcp.SAID["s_other"])]
+
+
+def _undo_named(T: _T) -> None:
+    """"Undo" of a `named` act (`undo_named`), in one write that needs no focus (as an add's or a card's undo)."""
+    out = T.out
+    with T.write(front=None, any_focus=True) as w:
+        said = undo_named(w, T.sid, T.today, origin="said")
+    if said is not None:
+        out.wrote = True
+    out.reply = [said or SAID["nothing_to_undo"]]
+
+
+def note_named(w, sid: int, act: dict) -> None:
+    """The rows of a `named` act (`review_mcp.edit_many`: `keys` put, `dels` taken out) noted as the session's own doing
+    (`walk.note_own`) on each walk of the session that holds the task (its current walk and its working list), as focus_edit
+    notes the focus's. A task in neither walk keeps no record. Inside the caller's write."""
+    r = w.execute("SELECT walk_id, list_walk_id FROM aloud_sessions WHERE id = ?", (sid,)).fetchone()
+    wids = [x for x in dict.fromkeys(r or ()) if type(x) is int]
+    for tid in act.get("tasks") or []:
+        if type(tid) is not int:
+            continue
+        keys = [k for k in act.get("keys") or [] if isinstance(k, str) and k.split(":", 1)[0] == str(tid)]
+        gone = [k for k in act.get("dels") or [] if isinstance(k, str) and k.split(":", 1)[0] == str(tid)]
+        for wid in wids:
+            if (keys or gone) and w.execute("SELECT 1 FROM walk_items WHERE walk_id = ? AND key = ?", (wid, f"t:{tid}")).fetchone():
+                walk.note_own(w, wid, f"t:{tid}", keys=keys, removed=gone)
+
+
+def undo_named(w, sid: int, today: date, *, origin: str) -> str | None:
+    """The session's newest act when it is a `named` one (`mcp_server.assistant_edit`), taken back whole, inside the caller's
+    guarded write: every row it put deleted in one tray write, only while nothing was written to the tray since (its revision
+    is the tray's), each row still carries it, and no hand pressed since; the record cleared in that write whatever happens, so
+    it is taken back once. Answers Factotum's one sentence for it ("Taken back for <name>: <changes>.", or "Taken back the
+    changes to N tasks."), or None (nothing taken back: no such act, or something came since). A row it took out is not put
+    back. The fixed "undo" (`_undo_named`) and the model's focus_undo both call it."""
+    la = _last_act(w, sid)
+    if not la or la.get("kind") != "named":
+        return None
+    w.execute("UPDATE aloud_sessions SET last_act_json = NULL WHERE id = ?", (sid,))
+    r = w.execute("SELECT presses FROM aloud_sessions WHERE id = ?", (sid,)).fetchone()
+    keys = [k for k in la.get("keys") or [] if isinstance(k, str)]
+    now = tray.read(w)
+    mine = [k for k, _, m in now["entries"] if k in keys and m.get("rev") == la.get("rev") and m.get("origin") == "assistant"]
+    if r is None or r[0] != la.get("presses") or la.get("rev") != now["rev"] or not mine:
+        return None
+    lines, _ = review_mcp.many_lines(w, la, today)                 # read before the rows go
+    tray.write(w, [{"del": k} for k in mine], origin)
+    note_named(w, sid, {"tasks": la.get("tasks"), "keys": [], "dels": mine})
+    if len(lines) == 1:
+        return SAID["undone"].format(name=lines[0][0], what=review_mcp._fit_parts(lines[0][1]))
+    if len(lines) > 1:
+        return review_mcp.SAID["many_undone"].format(n=spoken.count_words(len(lines)))
+    return SAID["undone"].format(name=spoken.T["this_task"], what=review_mcp.SAID["s_other"])
 
 
 def changed_since(conn, task_id, batch_id) -> bool:

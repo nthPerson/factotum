@@ -805,6 +805,8 @@ class _Turn:
         self.reread: dict | None = None     # {key, entry, texts}: the item read again after `changed`
         self.changed = False                # focus_decide answered `changed`: the item is read again, not only its question
         self.undone: list[str] = []         # what this turn's focus_undo said it took back: said by the server (an undo deletes rows, so no read-back)
+        self.undone_named = False           # calendar edit and Talk: that focus_undo took back a call of assistant_edit whole
+        self.edit_said: tuple | None = None  # (said, day) of this turn's assistant_edit that staged nothing: said by the server if fixed
         self.asking = False                 # a tool answered `asking`: the owner is being asked; the model's words after it go to the card only
         self.dropped: set[str] = set()      # what the server answers at the end: claim, undo_claim, applied
         self.tools: list[dict] = []
@@ -1451,6 +1453,10 @@ class Assistant:
             t.changed = True                                     # the item changed since it was read: it is read again at the end
         if status == "undone" and name == "focus_undo" and isinstance(d, dict) and isinstance(d.get("say"), str):
             t.undone.append(d["say"])                            # said by the server; not a staged change for the claim tiers
+            if d.get("named") is True:
+                t.undone_named = True                            # calendar edit and Talk: its sentence names the whole call
+        if name == "assistant_edit" and status in ("refused", "same") and isinstance(d, dict) and isinstance(d.get("said"), str):
+            t.edit_said = (d["said"], d.get("day"))              # said by the server only when it is one of its own (`_edit_refusal`)
         if others_tool(name) or _has_data(d):
             t.others = True
             t.reply._set(others=True)
@@ -2185,6 +2191,11 @@ class Assistant:
         now = {k: (e, m) for k, e, m in tray.read(conn)["entries"]}
         mine = [(k, e, m) for k, (e, m) in t.snap.items() if turns.of_item(k, e, m, t.front)]
         gone = [(k, e, m) for k, e, m in mine if k not in now]
+        named = self._named_act(t, conn)                         # calendar edit and Talk: what a call of assistant_edit took out
+        if named is not None:                                    # is said in its own read-back, never again here
+            gone = [(k, e, m) for k, e, m in gone if k not in set(named["keys"]) | set(named.get("dels") or [])]
+        if t.undone_named:                                       # focus_undo's sentence names the call it took back whole
+            gone = [(k, e, m) for k, e, m in gone if not (m.get("origin") == "assistant" and not m.get("decides"))]
         if t.undone:                                             # focus_undo's sentence names the decision and what went with it
             revs = {int(m.get("rev") or 0) for _, _, m in gone if m.get("decides")}
             gone = [(k, e, m) for k, e, m in gone if not m.get("decides") and int(m.get("rev") or 0) not in revs]
@@ -2202,6 +2213,37 @@ class Assistant:
             return None, None
         ask = review_mcp.speakable(((e.get("spoken") or {}).get("question")) or "", clipmod.MAX_CHARS, t.today)
         return ask or None, e
+
+    def _named_act(self, t: _Turn, conn) -> dict | None:
+        """Calendar edit and Talk: the session's act recorded by THIS turn's call of assistant_edit (`last_act_json` kind
+        `named`, this seq), read from the database, never from a tool's result; None in Review mode or with none."""
+        if t.mode != "assist":
+            return None
+        try:
+            r = conn.execute("SELECT last_act_json FROM aloud_sessions WHERE id = ?", (t.sid,)).fetchone()
+            la = json.loads(r[0]) if r is not None and r[0] else None
+        except Exception:                                        # noqa: BLE001: unreadable: no read-back of its own (the rows
+            return None                                          # are then said by the generic read-back)
+        if not isinstance(la, dict) or la.get("kind") != "named" or la.get("seq") != t.seq or not isinstance(la.get("keys"), list):
+            return None
+        return la
+
+    @staticmethod
+    def _edit_refusal(t: _Turn, cfg) -> str:
+        """The sentence a call of assistant_edit that staged nothing answered, said by the server only when it is one of
+        `review_mcp.edit_many`'s own (`many_refusals`, or `many_none` said again from its day), else "That can't be staged
+        here." Nothing the result carried is said otherwise."""
+        said, day = t.edit_said
+        if said in review_mcp.many_refusals(cfg):
+            return said
+        if isinstance(day, str) and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", day):
+            try:
+                again = review_mcp.SAID["many_none"].format(day=review_mcp.day_said(date.fromisoformat(day), t.today))
+            except ValueError:
+                again = None
+            if again == said:
+                return said
+        return review_mcp.SAID["cant_plain"]
 
     def _read_back(self, t: _Turn, rows: list) -> str | None:
         words = [review_mcp.speakable(x, 120, t.today) for k, e, m in rows for x in review_mcp._claude_words(k, e, m, t.today)]
@@ -2296,9 +2338,22 @@ class Assistant:
         end_mode = mode_of(conn, t.sid)
         if t.more:
             out.append(SAID["more_on_card"] if end_mode != "assist" else SAID["more_assist"])
+        named = self._named_act(t, conn)                         # calendar edit and Talk: this turn's call of assistant_edit
+        if named is not None:                                    # (its rows are read back in their own words, task by task)
+            rows = [(k, e, m) for k, e, m in rows if not (k in set(named["keys"]) and m.get("rev") == named.get("rev"))]
         rb = self._read_back(t, rows)
         if rb:
             out.append(rb)
+        many: list[str] = []
+        if named is not None:
+            many, oth = review_mcp.many_said(conn, named, t.today)
+            many = [x for x in many if x]
+            out += many
+            if many and oth:
+                t.others = True
+                t.reply._set(others=True)
+        elif t.edit_said is not None and t.mode == "assist":
+            out.append(self._edit_refusal(t, cfg))
         # M3: a passed turn says nothing of what the tray lost or gained meanwhile (a press, an Apply on any device may have done it)
         took, yours = self._tray_diff(t, conn) if not t.reply.passed else ([], [])
         if yours:
@@ -2309,7 +2364,7 @@ class Assistant:
             out.append(SAID["took_back"].format(parts=_parts(took)))
         # A1 / A2: with nothing staged, a claim is corrected once ("Nothing new was staged."); a claim that something was taken
         # back is true when the server says "Taken back…", and is then not corrected.
-        if not rb and ("claim" in t.dropped or ("undo_claim" in t.dropped and not (undone or took))):
+        if not (rb or many) and ("claim" in t.dropped or ("undo_claim" in t.dropped and not (undone or took))):
             out.append(SAID["nothing_staged"])
         if "applied" in t.dropped:
             out.append(SAID["not_applied"])
