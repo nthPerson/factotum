@@ -181,8 +181,8 @@
   // `ws` (the week's first day, 0 Monday) are kept in this browser under `factotum.calendar`; `anchor` the day the span is built around (the tab opens at
   // today); `res` GET /api/calendar as last answered, `key` the span it answered, `seq` the newest ask (an older answer is dropped); `gen` moved by load()
   // after every Apply and Undo, `resGen` the `gen` the held answer was asked under (calNeeds asks again when they differ); `failed` the key whose ask
-  // failed (asked again only by Try again or a new key); `hours` the hour grid's scroll kept across redraws of one view ({key, top}); `sel`, `more`, `pop`, `tap`, `hoverT`, `leaveT` are Task 5's (the phone's day, Show more, the pop-up).
-  const cal = { zoom: 'month', anchor: '', pills: { due: true, planned: true, events: true, created: false, finished: false }, yearPills: { due: true, planned: true, created: true, finished: true, events: false }, fold: false, ws: 0, res: null, key: '', seq: 0, loading: false, error: '', failed: '', gen: 0, resGen: 0, hours: null, sel: null, more: false, pop: null, tap: { id: null, at: 0 }, hoverT: 0, leaveT: 0 };
+  // failed (asked again only by Try again or a new key); `hours` the hour grid's scroll kept across redraws of one view ({key, min}: the minute at its top); `dayMore` the day whose Day view shows every card; `sel`, `more`, `pop`, `tap`, `hoverT`, `leaveT` are Task 5's (the phone's day, Show more, the pop-up).
+  const cal = { zoom: 'month', anchor: '', pills: { due: true, planned: true, events: true, created: false, finished: false }, yearPills: { due: true, planned: true, created: true, finished: true, events: false }, fold: false, ws: 0, res: null, key: '', seq: 0, loading: false, error: '', failed: '', gen: 0, resGen: 0, hours: null, dayMore: '', sel: null, more: false, pop: null, tap: { id: null, at: 0 }, hoverT: 0, leaveT: 0 };
   try { Object.assign(cal, calClean(JSON.parse(localStorage.getItem('factotum.calendar') || '{}'))); } catch (_) {}
   // The hour grid of Week, 3 days and Day (Task 4): pixels per hour; app.css reads it as --cal-hour, set on the grid by the script.
   const CAL_HOUR_PX = 40;
@@ -9678,9 +9678,14 @@
   }
   // One named line (D10: the task's own name, cut by CSS). Every name and title through esc; data-cal-id, -kind and -day for Task 5's pop-up and drag.
   // A due date's time is the chip's `title`; it is drawn in the chip only with opts.times (Week, 3 days and Day), never in Month. opts.cls adds a class
-  // (`two`: the name on up to two lines, Week; `wide`: the whole name, 3 days) and opts.second a second line of plain text (3 days: calSecond).
+  // (`two`: the name on up to two lines, Week; `wide`: the whole name, 3 days) and opts.second a second line of plain text (3 days: calSecond). A
+  // `reminder` line (a strip's reminder outside the grid's hours) is the bell and its task's name with its time at the right, as the grid draws it.
   function calLineHtml(line, res, w, opts) {
     const o = opts || {}, it = line.item, day = esc(o.day || ''), extra = o.cls ? ' ' + o.cls : '', second = o.second ? `<span class="cal2">${esc(o.second)}</span>` : '';
+    if (line.kind === 'reminder') {
+      const rt = ((res && res.tasks) || {})[String(it.task)], rn = rt && rt.name ? rt.name : 'Task-' + it.task;
+      return `<div class="calln k-rm${extra}" data-cal-id="${esc(it.task)}" data-cal-kind="reminder" data-cal-rem="${esc(it.id)}" data-cal-day="${day}"><span class="calnm">${esc(w.bell)} ${esc(rn)}</span><small class="calt">${esc(it.time)}</small></div>`;
+    }
     if (line.kind === 'event') {
       const t = it.all_day || !it.start ? '' : `<b class="calt">${esc(it.start)}</b>`;
       return `<div class="calln k-ev${extra}" data-cal-id="${esc(it.id)}" data-cal-kind="event" data-cal-day="${day}">${t}<span class="calnm">${esc(it.title)}</span>${second}</div>`;
@@ -9733,13 +9738,12 @@
     const v = +m[1] * 60 + +m[2];
     return +m[2] < 60 && v <= 1440 ? v : null;
   }
-  // The hours an hour grid shows for these days (pure, D8): 07:00 to 21:00, widened for the whole view to the whole hour of the earliest timed event
-  // start, reminder or timed due date and to the latest event end (rounded up) or the hour after the latest reminder or timed due date; never outside
-  // 0 to 24. With pills given, events and due dates whose pill is off are not drawn in the grid and widen nothing; reminders always do.
+  // The hours an hour grid shows for these days (pure, D8): 07:00 to 21:00, widened for the whole view by EVENTS only, to the whole hour of the
+  // earliest timed event start and the latest event end (rounded up); never outside 0 to 24. With pills given, events whose pill is off widen nothing.
+  // A reminder or a timed due date never widens it: one outside the hours is drawn in the strip with its time (calStripHtml, the lead's ruling).
   function calHours(days, isos, pills) {
-    const p = pills || { events: true, due: true };
+    const p = pills || { events: true };
     let h0 = 7, h1 = 21;
-    const point = m => { if (m == null) return; h0 = Math.min(h0, Math.floor(m / 60)); h1 = Math.max(h1, Math.floor(m / 60) + 1); };
     for (const iso of isos || []) {
       const d = (days || {})[iso];
       if (!d) continue;
@@ -9750,16 +9754,17 @@
         h0 = Math.min(h0, Math.floor(s / 60));
         h1 = Math.max(h1, Math.ceil(end / 60));
       }
-      if (p.due) for (const it of d.due || []) point(calMin(it && it.time));
-      for (const r of d.reminders || []) point(calMin(r && r.time));
     }
     return { h0: Math.max(0, h0), h1: Math.min(24, h1) };
   }
   // An event's block in the hour grid (pure): its top and height in px from its start and end (CAL_HOUR_PX an hour, h0 the grid's first hour); an end
   // of "24:00" is midnight; no end, or one not after the start, is 30 minutes; at least 18 px tall. With h1 (the grid's last hour) the block stops at
-  // the grid's end, and a block too near the end to be 18 px tall is moved up to end there.
+  // the grid's end, and a block too near the end to be 18 px tall is moved up to end there. A start that is not a wall clock (an all-day event, a
+  // null) has no block: the answer is null, never a NaN geometry.
   function calBlock(start, end, h0, h1) {
-    const px = CAL_HOUR_PX / 60, s = calMin(start), e0 = calMin(end), e = e0 != null && e0 > s ? e0 : s + 30;
+    const px = CAL_HOUR_PX / 60, s = calMin(start);
+    if (s == null) return null;
+    const e0 = calMin(end), e = e0 != null && e0 > s ? e0 : s + 30;
     const stop = h1 == null ? e : Math.min(e, h1 * 60);
     let top = Math.round((s - h0 * 60) * px);
     const height = Math.max(18, Math.round((stop - s) * px));
@@ -9798,9 +9803,10 @@
     return out;
   }
   // 3 days' second line of a chip (pure, plain text drawn through esc by calLineHtml): the project, then the task's other date: on a planned line its
-  // due date with its flag, on a due line its planned day or "not planned"; on a finished or created line the project alone; nothing for an event.
+  // due date with its flag, on a due line its planned day or "not planned"; on a finished or created line the project alone; nothing for an event
+  // or a reminder.
   function calSecond(line, t, w) {
-    if (!t || !line || line.kind === 'event') return '';
+    if (!t || !line || line.kind === 'event' || line.kind === 'reminder') return '';
     let other = '';
     if (line.kind === 'planned') { if (t.due_day) other = calFill(t.hard ? w.dueHardOn : w.dueOn, { day: dayWords(t.due_day) }); }
     else if (line.kind === 'due') other = t.planned ? calFill(w.plannedOn, { day: dayWords(t.planned) }) : w.notPlanned;
@@ -9811,20 +9817,28 @@
     const n = ((day && day.planned) || []).filter(it => !it.gone).length;
     return n ? calFill(w.head, { day: dayWords(iso), n }) : calFill(w.headNone, { day: dayWords(iso) });
   }
-  // The "all day" strip of a day (D8): what has no hour: all-day events, due dates without a time, planned tasks (with the effort size), the named
-  // finished and created tasks, in calLines' order, cut at 8 lines (opts.cap) then "+N more" (the Day view of that day); then the counts of the kinds
-  // whose pill is off, timed ones included. Week: names on up to two lines; opts.wide (3 days): whole names and calSecond. opts.dayView (Day, whose
-  // tasks are cards): only the all-day events and the counts, and nothing at all when there is neither.
+  // Whether a timed item's minute lies inside the grid's hours (pure): h0 inclusive, h1 not (21:00 is outside a 07:00 to 21:00 grid); no hours given
+  // means every timed item is the grid's.
+  function calInGrid(m, h) { return m != null && (!h || (m >= h.h0 * 60 && m < h.h1 * 60)); }
+  // The "all day" strip of a day (D8): what the grid does not hold: all-day events, due dates without a time or with one outside the grid's hours
+  // (opts.hours; drawn with their time at the right), reminders outside those hours ("🔔 name" and the time), planned tasks (with the effort size), the
+  // named finished and created tasks, in calLines' order with the reminders after the due dates, cut at 8 lines (opts.cap) then "+N more" (the Day
+  // view of that day); then the counts of the kinds whose pill is off, timed ones included. Week: names on up to two lines; opts.wide (3 days): whole
+  // names and calSecond. opts.dayView (Day, whose tasks are cards that carry their times): only the all-day events, the reminders outside the hours
+  // and the counts, and nothing at all when there is none of them.
   function calStripHtml(day, res, w, opts) {
-    const o = opts || {}, d = day || {}, iso = o.day || '', tasks = (res && res.tasks) || {};
-    const strip = { events: (d.events || []).filter(e => e.all_day || calMin(e.start) == null), due: (d.due || []).filter(it => calMin(it.time) == null),
+    const o = opts || {}, d = day || {}, iso = o.day || '', tasks = (res && res.tasks) || {}, out = it => !calInGrid(calMin(it && it.time), o.hours);
+    const strip = { events: (d.events || []).filter(e => e.all_day || calMin(e.start) == null), due: (d.due || []).filter(out),
       planned: d.planned || [], finished: d.finished || [], created: d.created || [] };
     if (o.dayView) strip.due = strip.planned = strip.finished = strip.created = [];
-    const counts = calLines(d, o.pills, 0).counts, l = calLines(strip, o.pills, o.cap === undefined ? 8 : o.cap);
-    if (o.dayView && !l.named.length && !counts.length) return '';
-    const lines = l.named.map(line => calLineHtml(line, res, w, { day: iso, times: true, cls: o.wide ? 'wide' : 'two',
+    const rems = (d.reminders || []).filter(it => calMin(it.time) != null && out(it)).map(item => ({ kind: 'reminder', item }));
+    const counts = calLines(d, o.pills, 0).counts, all = calLines(strip, o.pills, null).named, at = all.findIndex(x => x.kind !== 'event' && x.kind !== 'due');
+    all.splice(at < 0 ? all.length : at, 0, ...rems);
+    const cap = o.cap === undefined ? 8 : o.cap, named = cap == null ? all : all.slice(0, cap), rest = all.length - named.length;
+    if (o.dayView && !named.length && !counts.length) return '';
+    const lines = named.map(line => calLineHtml(line, res, w, { day: iso, times: true, cls: o.wide ? 'wide' : 'two',
       second: o.wide ? calSecond(line, tasks[String(line.item && line.item.id)], w) : '' })).join('');
-    const more = l.more ? `<button type="button" class="calmore" data-cal-more="${esc(iso)}">${esc(calFill(w.more, { n: l.more }))}</button>` : '';
+    const more = rest ? `<button type="button" class="calmore" data-cal-more="${esc(iso)}">${esc(calFill(w.more, { n: rest }))}</button>` : '';
     return `<div class="calstrip${o.today && iso < o.today ? ' past' : ''}" data-cal-day="${esc(iso)}">${lines}${more}${calCountsHtml(counts, w, iso)}</div>`;
   }
   // One line in a day's column of the hour grid: a reminder (.calbell, a dashed line, the bell, its time and its task's name) or a timed due date
@@ -9843,9 +9857,9 @@
   }
   // The hour grid (D8): the gutter (HH:00 in the mono face) and one column per day (data-cal-day): the timed events whose pill is on as .calblk at
   // their hours (side by side where they overlap; a block under 34 px names its title before its time; an event past midnight drawn on its start day
-  // to the grid's end; all-day events are the strip's),
-  // the reminders and the timed due dates (pill on) as lines at their minute. opts.days the laid days, opts.hours calHours' answer. The box
-  // (data-cal-hours, the view's key) opens at its first hour; wireCalendar keeps its scroll while the same view is drawn again.
+  // to the grid's end; all-day events are the strip's), the reminders and the timed due dates (pill on) whose minute is inside the grid's hours as
+  // lines at their minute (the others are the strip's). opts.days the laid days, opts.hours calHours' answer. The box (data-cal-hours, the view's
+  // zoom, first day and length; data-cal-h0 its first hour) opens at its first hour; wireCalendar keeps its scroll while the same view is drawn again.
   function calGridHtml(isos, res, w, opts) {
     const o = opts || {}, days = o.days || {}, p = o.pills || {}, h = o.hours || calHours(days, isos, p), total = (h.h1 - h.h0) * CAL_HOUR_PX;
     let gut = '';
@@ -9861,21 +9875,21 @@
           + (short ? name + t : t + ' ' + name) + '</div>';
       }).join('');
       const pts = [];
-      if (p.due) (d.due || []).forEach(it => { const m = calMin(it.time); if (m != null) pts.push({ m, kind: 'due', it }); });
-      (d.reminders || []).forEach(it => { const m = calMin(it.time); if (m != null) pts.push({ m, kind: 'reminder', it }); });
+      if (p.due) (d.due || []).forEach(it => { const m = calMin(it.time); if (calInGrid(m, h)) pts.push({ m, kind: 'due', it }); });
+      (d.reminders || []).forEach(it => { const m = calMin(it.time); if (calInGrid(m, h)) pts.push({ m, kind: 'reminder', it }); });
       const lay = calPoints(pts.map(x => Math.round((x.m - h.h0 * 60) * CAL_HOUR_PX / 60)), total);
       const lines = pts.map((x, i) => calPointHtml(x, lay[i], iso, res, w)).join('');
       return `<div class="calcol${o.today && iso < o.today ? ' past' : ''}" data-cal-day="${esc(iso)}" style="height: ${total}px">${blocks}${lines}</div>`;
     }).join('');
-    const key = [o.zoom || '', isos[0] || '', isos.length, h.h0, h.h1].join('|');
-    return `<div class="calhours" data-cal-hours="${esc(key)}" style="--cal-hour: ${CAL_HOUR_PX}px"><div class="calgut" style="height: ${total}px">${gut}</div>${cols}</div>`;
+    const key = [o.zoom || '', isos[0] || '', isos.length].join('|');
+    return `<div class="calhours" data-cal-hours="${esc(key)}" data-cal-h0="${h.h0}" style="--cal-hour: ${CAL_HOUR_PX}px"><div class="calgut" style="height: ${total}px">${gut}</div>${cols}</div>`;
   }
   // Week (seven columns) and 3 days (three wide ones, opts.wide) (D8): a header per day (the day and how many tasks are planned, C10; today's marked;
   // a button to that day's Day view), the "all day" strips, the hour grid. Also the left part of Day (opts.dayView: no header, the strip only when
   // it holds something).
   function calWeekHtml(res, days, w, opts) {
     const o = opts || {}, n = Math.round((calDate(res.to) - calDate(res.from)) / 86400000) + 1, isos = Array.from({ length: n }, (_, i) => calAdd(res.from, i));
-    const hours = calHours(days, isos, o.pills), so = { pills: o.pills, today: o.today, wide: !!o.wide, dayView: !!o.dayView, cap: o.dayView ? null : undefined };
+    const hours = calHours(days, isos, o.pills), so = { pills: o.pills, today: o.today, wide: !!o.wide, dayView: !!o.dayView, cap: o.dayView ? null : undefined, hours };
     const heads = o.dayView ? '' : '<div class="calwh0"></div>' + isos.map(iso => `<button type="button" class="calwh${iso === o.today ? ' today' : ''}${o.today && iso < o.today ? ' past' : ''}" data-cal-goday="${esc(iso)}">`
       + `${esc(calHeadWords(iso, days[iso], w))}</button>`).join('');
     const strips = isos.map(iso => calStripHtml(days[iso], res, w, Object.assign({}, so, { day: iso })));
@@ -9925,8 +9939,10 @@
       + (links.length ? `<p class="ctx">${esc(links.join(' · '))}</p>` : '') + (rem ? `<p class="ctx">${esc(rem)}</p>` : '')
       + (t.head ? `<p class="calhd">${esc(t.head)}</p>` : '') + `<div class="calbtns" data-cal-btns="${esc(t.id)}"></div></article>`;
   }
-  // Day (D8, C14): the day's header as Week's, then the hour grid on the left (its strip holding the all-day events and the counts of the kinds
-  // whose pill is off) and on the right a card per task whose kind's pill is on, in the order due, planned, finished, created (on a phone, under).
+  // Day (D8, C14): the day's header as Week's, then the hour grid on the left (its strip holding the all-day events, the reminders outside the grid's
+  // hours and the counts of the kinds whose pill is off) and on the right a card per task whose kind's pill is on, in the order due, planned,
+  // finished, created (on a phone, under): the first 12, then one "+N more" (data-cal-cards) that shows the rest in place; every card when the day is
+  // opts.dayMore (the day revealed, kept in `cal.dayMore` while the page is open; nothing is fetched).
   function calDayHtml(res, days, w, opts) {
     const o = opts || {}, iso = res.from, d = days[iso] || {}, tasks = res.tasks || {};
     const by = new Map();
@@ -9935,7 +9951,9 @@
       if (!by.has(id)) by.set(id, []);
       by.get(id).push(line);
     }
-    const cards = [...by.entries()].map(([id, ls]) => calCardHtml(ls, tasks[id] || { id, name: 'Task-' + id }, w, { day: iso, today: o.today })).join('');
+    const every = [...by.entries()], shown = o.dayMore === iso ? every : every.slice(0, 12), rest = every.length - shown.length;
+    const cards = shown.map(([id, ls]) => calCardHtml(ls, tasks[id] || { id, name: 'Task-' + id }, w, { day: iso, today: o.today })).join('')
+      + (rest ? `<button type="button" class="calmore calcardsmore" data-cal-cards="${esc(iso)}">${esc(calFill(w.more, { n: rest }))}</button>` : '');
     return `<div class="calday"><div class="calwh${iso === o.today ? ' today' : ''}">${esc(calHeadWords(iso, d, w))}</div>`
       + `<div class="caldayh">${calWeekHtml(res, days, w, Object.assign({}, o, { dayView: true, wide: false }))}</div>`
       + `<div class="calcards">${cards || `<p class="hint">${esc(w.noCards)}</p>`}</div></div>`;
@@ -9984,7 +10002,7 @@
     let body;
     if (!res) body = failed ? err : `<div class="empty">${esc(w.loading)}</div>`;
     else {
-      const opts = { today: data.today, pills: cal.pills, ws: cal.ws };
+      const opts = { today: data.today, pills: cal.pills, ws: cal.ws, dayMore: cal.dayMore };
       if (cal.zoom === 'year') body = err + calYearHtml(res, w, Object.assign({}, opts, { pills: cal.yearPills }));
       else {
         const days = calLay(res, staged, data.today);
@@ -9995,8 +10013,10 @@
     return `<div class="cal" data-cal-zoomed="${cal.zoom}">${calBarHtml(cal.res, w, q)}${body}</div>`;
   }
   // The tab's controls (wire() calls it beside wireStats): the arrows and Today, a zoom, a pill (Year's own set while the zoom is Year), Try again, a
-  // day's number, a Week or 3 days header or a "+N more" (Day view of that day), a month's name (Month at its first day); the hour grid opens at its
-  // first hour and keeps its scroll while the same view is drawn again (an answer, an Apply). A look sends nothing but GET /api/calendar. Task 5
+  // day's number, a Week or 3 days header or a "+N more" (Day view of that day), a month's name (Month at its first day), Day's "+N more" under its
+  // cards (every card of that day, in place). The hour grid keeps the minute at its top while the same view (zoom, first day, length) is drawn again
+  // (an answer, an Apply, a pill), and opens at its first hour when the view changed: a draw with no grid (Month, Year, reading) or another span
+  // forgets it, so a zoom or a span changed away and back opens at the first hour. A look sends nothing but GET /api/calendar. Task 5
   // wires the chips, the counts, the panel and the drag here.
   function wireCalendar(panel) {
     const on = (sel, f) => panel.querySelectorAll(sel).forEach(b => b.onclick = () => f(b.dataset));
@@ -10007,10 +10027,14 @@
     on('[data-cal-goday]', ds => { cal.zoom = 'day'; cal.anchor = ds.calGoday; calSave(); render(); });
     on('[data-cal-more]', ds => { cal.zoom = 'day'; cal.anchor = ds.calMore; calSave(); render(); });
     on('[data-cal-month]', ds => { cal.zoom = 'month'; cal.anchor = ds.calMonth + '-01'; calSave(); render(); });
-    panel.querySelectorAll('[data-cal-hours]').forEach(box => {
-      const k = box.dataset.calHours;
-      box.scrollTop = cal.hours && cal.hours.key === k ? cal.hours.top : 0;
-      box.onscroll = () => { cal.hours = { key: k, top: box.scrollTop }; };
+    on('[data-cal-cards]', ds => { cal.dayMore = ds.calCards; render(); });
+    const boxes = panel.querySelectorAll('[data-cal-hours]');
+    if (!boxes.length) cal.hours = null;
+    boxes.forEach(box => {
+      const k = box.dataset.calHours, h0 = +box.dataset.calH0 || 0, px = CAL_HOUR_PX / 60;
+      if (!cal.hours || cal.hours.key !== k) cal.hours = { key: k, min: h0 * 60 };
+      box.scrollTop = Math.max(0, Math.round((cal.hours.min - h0 * 60) * px));
+      box.onscroll = () => { cal.hours = { key: k, min: h0 * 60 + box.scrollTop / px }; };
     });
   }
   // The tab's keys, a document keydown registered at load: only on the Calendar tab with no page or sheet over it, no modifier and not in a box:

@@ -37,7 +37,7 @@ TRY = re.search(r"\n  try \{ Object\.assign\(cal, calClean\(.*", JS).group(0)
 CONSTS = ("CAL_WORD", "cal", "CAL_HOUR_PX", "dayWords", "TABS")
 FUNCS = ("calClean", "calSave", "calDate", "calIso", "calAdd", "calFill", "calLongDay", "calSpan", "calMove", "calSpanWords", "calQuery",
          "calNeeds", "calLoad", "calRedraw", "calLay", "calLines", "calCountsHtml", "calLineHtml", "calBarHtml", "calCellHtml",
-         "calMonthHtml", "calMin", "calHours", "calBlock", "calLanes", "calPoints", "calSecond", "calHeadWords", "calStripHtml", "calPointHtml",
+         "calMonthHtml", "calMin", "calInGrid", "calHours", "calBlock", "calLanes", "calPoints", "calSecond", "calHeadWords", "calStripHtml", "calPointHtml",
          "calGridHtml", "calWeekHtml", "calLinkWords", "calCardHtml", "calDayHtml", "calShade", "calYearCount", "calMonthTotal", "calYearHtml", "renderCalendar", "wireCalendar",
          "calKey", "parseAddress", "load")
 
@@ -643,16 +643,15 @@ out.offRem = one({ reminders: [{ id: 1, task: 5, time: '05:10' }] }, { events: f
 """)
     assert r["none"] == {"h0": 7, "h1": 21}
     assert r["early"] == {"h0": 6, "h1": 21}
-    assert r["rem"] == {"h0": 7, "h1": 23}
-    assert r["due"] == {"h0": 7, "h1": 24}
+    assert r["rem"] == {"h0": 7, "h1": 21} and r["due"] == {"h0": 7, "h1": 21}
     assert r["to24"] == {"h0": 7, "h1": 24}
     assert r["midnight"] == {"h0": 0, "h1": 21}
     assert r["allDay"] == {"h0": 7, "h1": 21}
     assert r["noEnd"] == {"h0": 7, "h1": 22}
     assert r["other"] == {"h0": 7, "h1": 21}
-    assert r["span"] == {"h0": 6, "h1": 23}
+    assert r["span"] == {"h0": 6, "h1": 21}
     assert r["off"] == {"h0": 7, "h1": 21}
-    assert r["offRem"] == {"h0": 5, "h1": 21}
+    assert r["offRem"] == {"h0": 7, "h1": 21}
 
 
 def test_a_block_sits_at_its_time():
@@ -666,6 +665,9 @@ out.lanes = [calLanes([{ top: 120, height: 50 }, { top: 140, height: 20 }, { top
   calLanes([{ top: 10, height: 30 }, { top: 10, height: 30 }, { top: 10, height: 30 }])];
 out.points = [calPoints([100, 105, 679], 680), calPoints([679, 679], 680), calPoints([0], 560)];
 out.min = ['07:00', '24:00', '9:00', '25:00', '', null, '12:60'].map(calMin);
+out.nostart = [calBlock(null, '10:00', 7), calBlock(undefined, null, 7, 21), calBlock('all day', '11:00', 7)];
+out.inGrid = [calInGrid(420, { h0: 7, h1: 21 }), calInGrid(1259, { h0: 7, h1: 21 }), calInGrid(1260, { h0: 7, h1: 21 }), calInGrid(419, { h0: 7, h1: 21 }),
+  calInGrid(1439, { h0: 7, h1: 24 }), calInGrid(null, { h0: 7, h1: 21 }), calInGrid(1439)];
 """)
     assert r["px"] == 40
     assert r["b"] == [{"top": 120, "height": 50}, {"top": 120, "height": 18}, {"top": 640, "height": 40}, {"top": 120, "height": 20},
@@ -678,6 +680,8 @@ out.min = ['07:00', '24:00', '9:00', '25:00', '', null, '12:60'].map(calMin);
     assert r["points"][1] == [{"top": 679, "up": True, "shift": 15}, {"top": 679, "up": True, "shift": 0}]
     assert r["points"][2] == [{"top": 0, "up": False, "shift": 0}]
     assert r["min"] == [420, 1440, None, None, None, None, None]
+    assert r["nostart"] == [None, None, None]
+    assert r["inGrid"] == [True, True, False, False, True, False, True]
 
 
 def test_the_week_strip_and_grid(wk):
@@ -686,13 +690,15 @@ def test_the_week_strip_and_grid(wk):
 const all = { due: true, planned: true, created: true, finished: true, events: true };
 cal.res = DATA.week; cal.key = calQuery('week', '2026-12-01', 0).key; tray.rev = DATA.week.rev; cal.anchor = '2026-12-01'; cal.zoom = 'week';
 render(); out.def = html;
-const hb = panel.els.filter(e => 'data-cal-hours' in e.attrs);
-out.scroll0 = hb.map(e => e.scrollTop);
-hb[0].scrollTop = 120; hb[0].onscroll();
-render(); out.scrollKept = panel.els.filter(e => 'data-cal-hours' in e.attrs).map(e => e.scrollTop);
-cal.pills = Object.assign({}, cal.pills, { events: false }); render(); out.evOff = html;
-cal.pills = Object.assign({}, cal.pills, { events: true, due: false }); render(); out.dueOff = html;
+const hb = () => panel.els.filter(e => 'data-cal-hours' in e.attrs);
+out.scroll0 = hb().map(e => e.scrollTop);
+hb()[0].scrollTop = 120; hb()[0].onscroll();
+render(); out.scrollKept = hb().map(e => e.scrollTop);
+cal.pills = Object.assign({}, cal.pills, { events: false }); render(); out.evOff = html; out.scrollPill = hb().map(e => e.scrollTop);
+cal.pills = Object.assign({}, cal.pills, { events: true, due: false }); render(); out.dueOff = html; out.scrollPillBack = hb().map(e => e.scrollTop);
 cal.pills = { due: true, planned: true, events: true, created: false, finished: false };
+render(); hb()[0].scrollTop = 200; hb()[0].onscroll();
+cal.zoom = 'month'; render(); out.monthHours = cal.hours; cal.zoom = 'week'; render(); out.scrollZoomBack = hb().map(e => e.scrollTop);
 const many = { events: [], due: [], planned: [], finished: [{ id: 91, gone: false }], created: Array.from({ length: 8 }, (_, i) => ({ id: 100 + i, gone: false })), reminders: [] };
 const tasks = { 91: { id: 91, name: 'Made-up finished thing', status: 'done' } };
 for (let i = 0; i < 8; i++) tasks[100 + i] = { id: 100 + i, name: 'Made-up arrival ' + i, status: 'open' };
@@ -705,7 +711,10 @@ out.goday = [cal.zoom, cal.anchor];
 cal.zoom = 'week'; cal.anchor = '2026-12-01'; cal.res = DATA.week; cal.key = calQuery('week', '2026-12-01', 0).key;
 out.nineMore = (() => { html = calStripHtml(many, { tasks }, CAL_WORD, { day: '2026-12-02', pills: all }); panel = panelOf(html); wireCalendar(panel); panel.click('data-cal-more', '2026-12-02'); return [cal.zoom, cal.anchor]; })();
 cal.zoom = 'week'; cal.anchor = '2026-12-08'; cal.res = Object.assign({}, DATA.week, { from: '2026-12-07', to: '2026-12-13', days: {} }); cal.key = calQuery('week', '2026-12-08', 0).key;
-render(); out.scrollNew = panel.els.filter(e => 'data-cal-hours' in e.attrs).map(e => e.scrollTop);
+render(); out.scrollNew = hb().map(e => e.scrollTop);
+hb()[0].scrollTop = 100; hb()[0].onscroll();
+cal.anchor = '2026-12-01'; cal.res = DATA.week; cal.key = calQuery('week', '2026-12-01', 0).key;
+render(); out.scrollSpanBack = hb().map(e => e.scrollTop);
 """, {"week": wk["week"]}, env={"LANG": "en_US.UTF-8"})
     d = r["def"]
     assert 'class="calwk" style="--cal-n: 7"' in d
@@ -737,12 +746,18 @@ render(); out.scrollNew = panel.els.filter(e => 'data-cal-hours' in e.attrs).map
     assert 'data-cal-id="m1" data-cal-kind="event" data-cal-day="2026-12-03" style="top: 20px; height: 30px;' in c3
     assert 'style="height: 720px"' in c1
     assert r["scroll0"] == [0] and r["scrollKept"] == [120] and r["scrollNew"] == [0]
+    assert r["scrollPill"] == [80] and r["scrollPillBack"] == [120]
+    assert r["monthHours"] is None and r["scrollZoomBack"] == [0] and r["scrollSpanBack"] == [0]
+    assert re.search(r'data-cal-hours="week\|2026-11-30\|7" data-cal-h0="6"', d)
     eo = r["evOff"]
-    assert "calblk" not in eo and 'data-cal-id="r1"' not in eo and ">06:00</span>" not in eo and ">07:00</span>" in eo and ">23:00</span>" in eo
+    assert "calblk" not in eo and 'data-cal-id="r1"' not in eo and ">06:00</span>" not in eo and ">07:00</span>" in eo and ">20:00</span>" in eo
+    assert ">21:00</span>" not in eo and "calduel" not in eo and 'data-cal-h0="7"' in eo
+    assert re.search(rf'class="calln k-dh two" data-cal-id="{ids["quiz"]}" data-cal-kind="due" data-cal-day="2026-12-01" title="23:59">'
+                     r'<span class="calnm">⚑ Made-up quiz[^<]*</span><small class="calt">23:59</small></div>', _box(eo, "calstrip", "2026-12-01"))
     assert '<span class="calcount c-ev" data-cal-count="events:2026-12-01">2 events</span>' in _box(eo, "calstrip", "2026-12-01")
     assert ">2 events</span>" in _box(eo, "calstrip", "2026-12-02") and ">1 event</span>" in _box(eo, "calstrip", "2026-12-04")
     do = r["dueOff"]
-    assert "calduel" not in do and ">23:00</span>" in do and "calbell" in do
+    assert "calduel" not in do and ">23:00</span>" in do and "calbell" in do and f'data-cal-id="{ids["quiz"]}" data-cal-kind="due"' not in do
     assert '<span class="calcount c-dh" data-cal-count="due:2026-12-01">⚑ 2 due</span>' in _box(do, "calstrip", "2026-12-01")
     assert f'data-cal-id="{ids["soft"]}"' not in _box(do, "calstrip", "2026-12-01")
     nine = r["nine"]
@@ -812,7 +827,8 @@ out.empty = calDayHtml(Object.assign({}, res, { tasks: {} }), {}, CAL_WORD, { to
     assert "⚑ due Sat Nov 28, 23:59" in hard and "not planned" in hard
     assert ">✓ 3 finished</span>" in d and ">＋44 made</span>" in d and '<div class="calch">Finished</div>' not in d
     assert '<div class="calblk" data-cal-id="e1" data-cal-kind="event" data-cal-day="2026-11-28" style="top: 80px; height: 40px; left: 0%; width: calc(100% - 2px)">' in d
-    assert 'class="calduel up"' in d and "calbell" in d and 'style="height: 680px"' in d
+    assert "calduel" not in d and "calbell" in d and 'style="height: 560px"' in d and ">20:00</span>" in d and ">21:00</span>" not in d
+    assert f'data-cal-id="{ids["hard"]}" data-cal-kind="due"' not in d
     f = r["fin"]
     fins = [card(f, i) for i in ids["fin"]]
     assert all('<div class="calch">Finished</div>' in c and "✓ finished Sat Nov 28" in c and 'class="calcard e-fi"' in c for c in fins)
@@ -825,6 +841,78 @@ out.empty = calDayHtml(Object.assign({}, res, { tasks: {} }), {}, CAL_WORD, { to
     assert "<span>from a mail</span>" in b and "No task is named on this day." in r["empty"]
     css = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "factotum", "web", "app.css"), encoding="utf-8").read()
     assert re.search(r"\.calch \{[^}]*text-transform: uppercase", css)
+
+
+def test_a_timed_due_or_reminder_outside_the_hours_is_in_the_strip():
+    """The lead's ruling after the look: only an event grows the grid; a timed due date or a reminder outside 07:00 to 21:00 is a strip line with its
+    time at the right (cut with the strip's other lines), and a line at its minute when an event has grown the grid over it."""
+    r = _run(r"""
+const all = { due: true, planned: true, created: true, finished: true, events: true };
+const res = (dd, ev, rem) => ({ from: '2026-12-01', to: '2026-12-01', tasks: { 5: { id: 5, name: 'Made-up quiz', status: 'open', project: 'Lab', due_day: '2026-12-01', due_time: dd && dd.time, hard: true, staged_fields: [], links: [], reminders: [] }, 6: { id: 6, name: 'Made-up permit', status: 'open', staged_fields: [], links: [], reminders: [] } },
+  days: { '2026-12-01': { events: ev || [], due: dd ? [Object.assign({ id: 5, hard: true, staged: false, gone: false }, dd)] : [], planned: [], finished: [], created: [], reminders: rem || [] } } });
+const week = (x, pills) => calWeekHtml(x, calLay(x, new Map(), '2026-11-28'), CAL_WORD, { today: '2026-11-28', pills: pills || all });
+out.late = week(res({ time: '23:59' }));
+out.grown = week(res({ time: '23:59' }, [{ id: 'e', title: 'Made-up evening', all_day: false, start: '22:00', end: '23:30' }]));
+out.early = week(res(null, [], [{ id: 9, task: 6, time: '06:30' }]));
+out.r2059 = week(res({ time: '20:59' })); out.r2100 = week(res({ time: '21:00' })); out.r0700 = week(res({ time: '07:00' }));
+out.off = week(res({ time: '23:59' }), Object.assign({}, all, { due: false }));
+out.wide = calWeekHtml(res({ time: '23:59' }), calLay(res({ time: '23:59' }), new Map(), '2026-11-28'), CAL_WORD, { today: '2026-11-28', pills: all, wide: true });
+const x = res({ time: '23:59' }, [], [{ id: 9, task: 6, time: '06:30' }]);
+out.day = calDayHtml(x, calLay(x, new Map(), '2026-11-28'), CAL_WORD, { today: '2026-11-28', pills: all });
+const many = res(null, [], [{ id: 9, task: 6, time: '22:00' }]);
+many.days['2026-12-01'].due = Array.from({ length: 8 }, (_, i) => ({ id: 100 + i, time: null, hard: false, staged: false, gone: false }));
+out.capped = calStripHtml(many.days['2026-12-01'], many, CAL_WORD, { day: '2026-12-01', pills: all, hours: { h0: 7, h1: 21 } });
+many.days['2026-12-01'].due = many.days['2026-12-01'].due.slice(0, 2);
+out.order = calStripHtml(many.days['2026-12-01'], many, CAL_WORD, { day: '2026-12-01', pills: all, hours: { h0: 7, h1: 21 } });
+""")
+    late = r["late"]
+    assert ">07:00</span>" in late and ">20:00</span>" in late and ">21:00</span>" not in late and 'style="height: 560px"' in late
+    assert "calduel" not in late
+    assert ('<div class="calln k-dh two" data-cal-id="5" data-cal-kind="due" data-cal-day="2026-12-01" title="23:59"><span class="calnm">⚑ Made-up quiz</span>'
+            '<small class="calt">23:59</small></div>') in _box(late, "calstrip", "2026-12-01")
+    g = r["grown"]
+    assert ">23:00</span>" in g and 'style="height: 680px"' in g and 'data-cal-id="5" data-cal-kind="due"' not in _box(g, "calstrip", "2026-12-01")
+    assert '<div class="calduel up" data-cal-id="5" data-cal-kind="due" data-cal-day="2026-12-01" style="top: 679px">' in g
+    e = r["early"]
+    assert ">07:00</span>" in e and ">06:00</span>" not in e and "calbell" not in e
+    assert ('<div class="calln k-rm two" data-cal-id="6" data-cal-kind="reminder" data-cal-rem="9" data-cal-day="2026-12-01"><span class="calnm">🔔 Made-up permit</span>'
+            '<small class="calt">06:30</small></div>') in _box(e, "calstrip", "2026-12-01")
+    assert '<div class="calduel up" data-cal-id="5" data-cal-kind="due" data-cal-day="2026-12-01" style="top: 559px">' in r["r2059"]
+    assert 'data-cal-id="5" data-cal-kind="due"' not in _box(r["r2059"], "calstrip", "2026-12-01")
+    assert "calduel" not in r["r2100"] and '<small class="calt">21:00</small>' in _box(r["r2100"], "calstrip", "2026-12-01")
+    assert '<div class="calduel" data-cal-id="5" data-cal-kind="due" data-cal-day="2026-12-01" style="top: 0px">' in r["r0700"]
+    off = r["off"]
+    assert "calduel" not in off and 'data-cal-id="5"' not in off and '<span class="calcount c-dh" data-cal-count="due:2026-12-01">⚑ 1 due</span>' in off
+    assert '<small class="calt">23:59</small><span class="cal2">Lab · not planned</span>' in r["wide"]
+    day = r["day"]
+    assert "calduel" not in day and 'style="height: 560px"' in day and '<div class="calch">Hard due date · 23:59</div>' in day
+    assert 'data-cal-kind="reminder" data-cal-rem="9"' in _box(day, "calstrip", "2026-12-01") and 'data-cal-kind="due"' not in _box(day, "calstrip", "2026-12-01")
+    assert r["capped"].count('class="calln') == 8 and 'data-cal-more="2026-12-01">+1 more</button>' in r["capped"] and "calln k-rm" not in r["capped"]
+    assert re.findall(r'data-cal-kind="(\w+)"', r["order"]) == ["due", "due", "reminder"]
+
+
+def test_day_draws_twelve_cards_then_more_in_place(world):
+    ids = world["ids"]
+    r = _run(r"""
+cal.res = DATA.day; cal.key = calQuery('day', '2026-11-28', 0).key; cal.zoom = 'day'; cal.anchor = '2026-11-28'; tray.rev = DATA.day.rev;
+cal.pills = { due: true, planned: true, events: true, created: true, finished: true };
+render(); out.capped = html;
+const n = calls.length;
+panel.click('data-cal-cards', '2026-11-28');
+out.all = html; out.dayMore = cal.dayMore; out.calls = calls.length - n; out.zoom = [cal.zoom, cal.anchor];
+const days = calLay(DATA.day, new Map(), '2026-11-28');
+out.other = calDayHtml(DATA.day, days, CAL_WORD, { today: '2026-11-28', pills: cal.pills, dayMore: '2026-11-27' });
+cal.pills = { due: true, planned: true, events: true, created: false, finished: false }; render(); out.few = html;
+""", {"day": world["day"]}, env={"LANG": "en_US.UTF-8"})
+    cards = lambda h: re.findall(r'<article class="calcard[^"]*" data-cal-card="(\d+)"', h)
+    c = r["capped"]
+    assert len(cards(c)) == 12 and cards(c)[0] == str(ids["hard"]) and set(cards(c)[1:3]) == {str(ids["p1"]), str(ids["p2"])}
+    assert set(cards(c)[3:6]) == {str(i) for i in ids["fin"]}
+    assert '<button type="button" class="calmore calcardsmore" data-cal-cards="2026-11-28">+38 more</button>' in c
+    assert len(cards(r["all"])) == 50 and "data-cal-cards" not in r["all"] and cards(r["all"])[:12] == cards(c)
+    assert r["dayMore"] == "2026-11-28" and r["calls"] == 0 and r["zoom"] == ["day", "2026-11-28"]
+    assert len(cards(r["other"])) == 12 and "+38 more" in r["other"]
+    assert len(cards(r["few"])) == 3 and "data-cal-cards" not in r["few"]
 
 
 def test_others_text_is_drawn_as_text_in_week_and_day():

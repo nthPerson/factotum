@@ -2094,6 +2094,8 @@ button.calwh:hover { background: var(--surface-2); }
 .calln.wide .calnm { flex: 1 1 0; white-space: normal; overflow-wrap: anywhere; }
 .cal2 { flex: 1 0 100%; font-size: 10.5px; font-weight: 400; color: var(--muted); white-space: normal; overflow-wrap: anywhere; }
 .calln.staged .cal2 { color: var(--on-accent); }
+/* A reminder outside the grid's hours, in the strip: plain, as the grid draws one (the bell, the name, the time at the right). */
+.calln.k-rm { color: var(--muted); padding-left: 1px; }
 .calhours { display: grid; grid-template-columns: var(--cal-cols); max-height: 560px; overflow-y: auto; overflow-x: hidden; scrollbar-gutter: stable; }
 .calgut { position: relative; font-family: var(--mono); font-size: 9.5px; color: var(--muted); }
 .calgut span { position: absolute; left: 0; right: 5px; text-align: right; padding-top: 1px; line-height: 1; }
@@ -2141,6 +2143,7 @@ button.calwh:hover { background: var(--surface-2); }
 .calcard .ctx { color: var(--muted); font-size: 12px; margin: 4px 0 0; max-width: 100ch; overflow-wrap: anywhere; }
 .calhd { font-size: 12px; margin: 6px 0 0; max-width: 100ch; white-space: pre-line; overflow-wrap: anywhere; }
 .calbtns:empty { display: none; }
+.calcardsmore { font-size: 12px; padding: 2px 4px; margin: 0; }
 @media (max-width: 1100px) { .calyear { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 @media (max-width: 700px) {
   .calbar { gap: 8px; }
