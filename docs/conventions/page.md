@@ -261,10 +261,21 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
   `::test_the_mark_is_drawn_after_the_due_chip_and_is_not_wired`, `::test_the_picker_stages_a_day_and_the_opener_only_opens`, `::test_a_past_or_far_day_is_refused_with_the_servers_sentence`,
   `::test_the_editors_planned_field_and_clear_plan`, `::test_every_plan_word_passes_the_forbidden_words`.
 - **Soft / Hard sits beside every date the page sets, and a press never re-renders an open form** (2026-11-28; `softHardHtml`, `softHardShow`, `stageDue(id, due, quiet, hard)`, `dueForm`, `edDue`, `edHard`): the press sets
-  `ui.dueHard` (or `ui.bulkHard`) and flips `aria-pressed` in place, so a date typed in the box survives. `stageDue` without a `hard` sends the date alone as before. A Soft / Hard choice staged with a date survives the editor
+  `ui.dueHard` (or `ui.bulkHard`) and flips `aria-pressed` in place, so a date typed in the box survives. **The quick due form sends `hard` only when Soft or Hard was pressed in that open form** (pressing the one already
+  shown counts); with neither pressed its Set stages `{due}` alone, so a page open since morning never writes a flag the server has changed since (the buttons show the task's value pressed, which is display only;
+  fix pass, 2026-11-28). `stageDue` with `hard` left out (undefined) **carries the choice an `<id>:due` entry already holds** to the new date (the due chip's cycle, Tomorrow, the bulk bar with neither pressed), except when
+  the new date is null (removing the date removes the choice); `null` sends the date alone whatever was staged (`edHard`, when the choice is the server's again). A Soft / Hard choice staged with a date survives the editor
   (`edDue` keeps it, and when the date goes back to the server's the choice stays staged as `<id>:edit-hard`), the editor's Hard deadline box rewrites an `<id>:due` entry that carries one, and whichever control was touched
   last is what Apply writes. `editRefresh` redraws Clear plan's slot only when the plan comes or goes, so a press is not lost. Tests: `tests/test_planned_page.py::test_the_due_form_has_soft_and_hard_with_the_tasks_value_pressed`,
+  `::test_the_due_form_sends_soft_or_hard_only_when_pressed_in_it`, `::test_stage_due_without_hard_carries_a_staged_choice_and_removing_the_date_drops_it`,
   `::test_the_editor_keeps_a_soft_or_hard_staged_with_the_date`, `::test_the_last_choice_wins_between_the_editor_and_the_due_form`, `::test_a_refresh_with_the_plan_unchanged_keeps_clear_plans_button`.
+- **A plan proposed in Chat is staged through `stagePlan` under `<id>:plan`** (2026-11-28, fix pass; `PLACE_OPS`, `stageProposalAs` → `stagePlanProposal`, `chatStagedSaid`, `stagePlace`, `proposalsHtml`): `plan` is in
+  `PLACE_OPS`, so a conversation in place (the Today box, a task, a Review card) draws it with its checkbox, and on the Chat tab "Stage selected" stages it; a null day clears. Its line is the page's words through
+  `changeWords` ("Task-N: planned for Thu Dec 3", "its plan cleared"), drawn through `esc` / `linkTasks`, never Claude's label. A day the page cannot take (not a real `YYYY-MM-DD` date: `PLAN_WORD.notDay`; past or far:
+  the server's sentences) stages nothing and its sentence goes into the stage toast after the count ("1 proposal staged · press Apply in the tray · A plan is for today or a later day.", or "Nothing staged · …").
+  A plan for a task the page does not hold is staged as a `set` for one is, and Apply says why. Tests: `tests/test_planned_page.py::test_a_plan_chat_proposes_is_drawn_in_place_with_its_checkbox_and_the_pages_words`,
+  `::test_stage_selected_stages_a_plan_under_its_plan_key_a_clear_and_says_a_refused_day`, `::test_a_plan_for_a_task_the_page_does_not_hold_is_staged_as_a_set_for_one_is`,
+  `::test_stage_place_says_a_refused_plan_after_its_count`.
 - **A Review card's Plan for… is wired like the due form, outside `data-opt`** (2026-11-28; `taskItemHtml`'s extras row, `wirePlan(panel)` beside `wireDue(panel)`): it is a row beside the decision, not an option, and the
   frozen voice controller, its glue and `RV_FREE` are untouched (`tests/test_aloud_page.py`, `tests/test_aloud_page_parity.py` unedited and green; the new code names no controller name:
   `tests/test_planned_page.py::test_the_new_code_names_nothing_of_the_voice_controller`). The settle guard does not hold it, as it does not hold its neighbours (OPEN_POINTS). The two Today groups draw nothing when

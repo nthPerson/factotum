@@ -111,6 +111,23 @@ def test_a_chat_proposal_takes_a_plan_and_refuses_a_past_day(conn, cfg):
     assert [r.split(": ", 1)[1] for r in rej] == [plans.PAST, "plan needs fields.day", "Task-2 is not open", plans.SHAPE]
 
 
+def test_chats_attached_tasks_carry_an_open_tasks_plan_and_are_as_before_without_one(conn, cfg, monkeypatch):
+    for i in (1, 2, 3):
+        mk(conn, i)
+    batches.apply(conn, [_p(1, "2026-11-03"), _p(3, "2026-11-03")], "ui", TODAY)
+    batches.apply(conn, [{"op": "done", "task_id": 3, "fields": {}}], "ui", TODAY)
+    conn.commit()
+    now = {r["id"]: r for r in chat.attached_rows(conn, cfg, [1, 2, 3], TODAY)}
+    prompt_now = chat.build_prompt(cfg, conn, "What next?", [2, 3], TODAY)
+    assert now[1][plans.FIELD] == "2026-11-03"
+    assert plans.FIELD not in now[2] and plans.FIELD not in now[3]
+    monkeypatch.setattr(plans, "attach", lambda conn, rows_: rows_)      # the context before the planned day: no plan read
+    before = {r["id"]: r for r in chat.attached_rows(conn, cfg, [1, 2, 3], TODAY)}
+    assert json.dumps(now[2]) == json.dumps(before[2]) and json.dumps(now[3]) == json.dumps(before[3])
+    assert chat.build_prompt(cfg, conn, "What next?", [2, 3], TODAY) == prompt_now
+    assert {k: v for k, v in now[1].items() if k != plans.FIELD} == before[1]
+
+
 def test_the_read_tools_carry_planned_only_for_a_planned_open_task(cfg, tmp_path):
     c = _db(tmp_path, 3)
     mk(c, 4, name="Made-up closed planned")

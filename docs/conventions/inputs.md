@@ -209,4 +209,5 @@ public page; nothing is shown until the owner approves it.
   `::test_plan_fri_at_the_end_still_means_due`, `::test_a_past_day_and_a_second_plan_are_refused_and_kept`, `::test_an_add_with_a_plan_is_one_batch_and_one_undo`, `::test_plan_command_sets_and_clears`.
 - **The brief names the plans** (2026-11-28; `brief.PLAN_WORDS`, `earlier_line`): a section "Planned today" after Top and one line "{n} planned earlier and still open." counted and never listed; with no plans the
   brief is byte for byte as before and its Review count reads `plans.open_rows`. Tests: `tests/test_planned_brief.py::test_with_no_plans_the_brief_is_byte_for_byte_as_before`,
-  `::test_planned_today_follows_top_with_the_earlier_line`, `::test_every_plan_word_passes_the_forbidden_words` (the file loads the base brief from commit 8e9a256, which the checkout must hold).
+  `::test_planned_today_follows_top_with_the_earlier_line`, `::test_every_plan_word_passes_the_forbidden_words` (the file loads the base brief from commit 866f23c on `main`, where `factotum/brief.py` is the stage's base, and skips with a reason where that commit is missing:
+  `::test_the_old_brief_is_skipped_not_an_error_where_its_commit_is_missing`).

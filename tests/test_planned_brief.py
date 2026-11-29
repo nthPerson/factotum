@@ -1,6 +1,7 @@
 """The planned day's stage 1, Task 3: the morning brief's "Planned today" section and its one line about passed plans."""
 import importlib.util
 import re
+import shutil
 import subprocess
 import sys
 from datetime import date, timedelta
@@ -12,7 +13,7 @@ from factotum import batches, brief, config as C, lifecycle, plans, review_queue
 from factotum.db import connect, init_db, rows, upsert_task
 
 ROOT = Path(__file__).resolve().parent.parent
-BASE = "8e9a256"
+BASE = "866f23c"      # on main; factotum/brief.py there is byte for byte the planned day's base (8e9a256)
 TODAY = date(2026, 11, 1)
 
 
@@ -42,8 +43,14 @@ def plan(conn, tid, day, today=TODAY):
 
 
 def _before():
-    """factotum/brief.py as the planned day's base commit left it, loaded beside today's."""
-    src = subprocess.run(["git", "show", f"{BASE}:factotum/brief.py"], cwd=ROOT, capture_output=True, text=True, check=True).stdout
+    """factotum/brief.py as the planned day's base commit left it, loaded beside today's; a skip where git or that commit is
+    missing (a shallow clone, a history rewritten at release)."""
+    if shutil.which("git") is None:
+        pytest.skip("no git")
+    got = subprocess.run(["git", "show", f"{BASE}:factotum/brief.py"], cwd=ROOT, capture_output=True, text=True)
+    if got.returncode != 0:
+        pytest.skip(f"{BASE} is not in this repository: the brief before the planned day cannot be read")
+    src = got.stdout
     name = "factotum._brief_before_planned"
     spec = importlib.util.spec_from_loader(name, loader=None)
     mod = importlib.util.module_from_spec(spec)
@@ -73,6 +80,12 @@ def test_with_no_plans_the_brief_is_byte_for_byte_as_before(conn, cfg):
     new = brief.build(conn, cfg, TODAY)
     assert (new["subject"], new["text"], new["html"]) == (old["subject"], old["text"], old["html"])
     assert "Planned today" not in new["text"]
+
+
+def test_the_old_brief_is_skipped_not_an_error_where_its_commit_is_missing(monkeypatch):
+    monkeypatch.setattr(sys.modules[__name__], "BASE", "0" * 40)
+    with pytest.raises(pytest.skip.Exception, match="is not in this repository"):
+        _before()
 
 
 def test_planned_today_follows_top_with_the_earlier_line(conn, cfg):

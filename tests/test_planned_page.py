@@ -300,7 +300,9 @@ out.present = staged.get('6:due');
     assert r["flipped"] == ["true", "false"] and r["noRender"] and r["kept"] == "2026-12-04" and r["dueHard"] == 0
     assert r["entry"] == {"task_id": 5, "op": "set", "fields": {"due": "2026-12-04", "hard": 0}, "label": "due Fri Dec 4 · soft date"}
     assert r["after"] == [None, None]
-    assert r["present"]["fields"] == {"due": "2026-12-02", "hard": 0} and r["present"]["label"] == "due Wed Dec 2 · soft date"
+    # The fix pass (finding 2): the undated task's Soft is shown pressed, but nothing was pressed in the form, so the date goes
+    # alone (the server keeps the task soft); before, the shown value was sent as `hard: 0`.
+    assert r["present"]["fields"] == {"due": "2026-12-02"} and r["present"]["label"] == "due Wed Dec 2"
     assert "${dueForm(x.id, x.due, x.hard)}${planFormHtml(x.id, x.planned)}${reminderForm(x.id)}" in _fn("taskItemHtml")
     assert "${dueForm(x.id, x.due, x.hard)}${planFormHtml(x.id, x.planned)}" in _fn("actionsHtml")
 
@@ -424,7 +426,8 @@ def test_every_plan_word_passes_the_forbidden_words():
                  "tomorrow": "Tomorrow", "past": plans.PAST, "far": plans.FAR,
                  "staged": "Plan staged · press Apply in the tray to save it", "cleared": "its plan cleared",
                  "plannedFor": "planned for {day}", "earlier": "planned {day}", "soft": "Soft", "hard": "Hard",
-                 "softDate": "Soft date", "hardDeadline": "Hard deadline", "keepEach": "each keeps its own"}
+                 "softDate": "Soft date", "hardDeadline": "Hard deadline", "keepEach": "each keeps its own",
+                 "notDay": "A plan needs a date."}
     for bad in ("overdue", "slipped", "late", "blocked", "dependency"):      # as words: plans.PAST says "a later day"
         assert not re.search(rf"\b{bad}\b", line, re.I)
         assert not any(re.search(rf"\b{bad}\b", v, re.I) for v in w.values())
@@ -548,3 +551,145 @@ out.plain = toasts.slice();
 """)
     assert r["last"] == "Staged 1 change · " + plans.PAST and r["keys"] == ["212:done"]
     assert r["plain"] == ["Staged 1 change"]
+
+
+# --- the fix pass: the quick due form sends only a press, stageDue carries a staged choice, a plan Chat proposes --------
+
+def test_the_due_form_sends_soft_or_hard_only_when_pressed_in_it():
+    r = _run(r"""
+const setVia = (id, due, hard, press) => {
+  ui.dueOpen = id; ui.dueHard = null; const root = holder(dueForm(id, due, hard)); wireDue(root);
+  root.querySelector(`[data-due-form="${id}"] input`).value = '2026-12-04';
+  if (press !== undefined) root.querySelectorAll(`[data-due-hard="${id}"]`).find(b => b.dataset.v === String(press)).onclick();
+  root.querySelector(`[data-due-set="${id}"]`).onclick();
+  return staged.get(id + ':due');
+};
+out.hardTask = setVia(5, '2026-12-01', 1);
+out.softTask = setVia(6, '2026-12-01', 0);
+out.hardAgain = setVia(7, '2026-12-01', 1, 1);
+out.softAgain = setVia(8, '2026-12-01', 0, 0);
+ui.dueOpen = 9; ui.dueHard = null; out.shown = (dueForm(9, '2026-12-01', 1).match(/data-v="(\d)" aria-pressed="true"/) || [])[1];
+""")
+    assert r["hardTask"]["fields"] == {"due": "2026-12-04"} and r["hardTask"]["label"] == "due Fri Dec 4"
+    assert r["softTask"]["fields"] == {"due": "2026-12-04"} and r["softTask"]["label"] == "due Fri Dec 4"
+    assert r["hardAgain"]["fields"] == {"due": "2026-12-04", "hard": 1} and r["hardAgain"]["label"] == "due Fri Dec 4 · hard deadline"
+    assert r["softAgain"]["fields"] == {"due": "2026-12-04", "hard": 0} and r["softAgain"]["label"] == "due Fri Dec 4 · soft date"
+    assert r["shown"] == "1"
+    assert "data-hard-now" not in _fn("dueForm") and "hardNow" not in _fn("wireDue")
+
+
+def test_stage_due_without_hard_carries_a_staged_choice_and_removing_the_date_drops_it():
+    r = _run(r"""
+data.tasks = [{ id: 5, status: 'open', name: 'n', due: '2026-12-01', hard: 0 }, { id: 6, status: 'open', name: 'm', due: '2026-12-01', hard: 0 },
+  { id: 7, status: 'open', name: 'o', due: '2026-12-01', hard: 0 }];
+stageDue(5, '2026-12-04', true, 1);
+act(5, 'due', '2026-11-26'); out.chip = staged.get('5:due');
+stageDue(6, '2026-12-04', true, 1);
+ui.bulkHard = null; act(6, 'setdue', '2026-12-07'); out.bulk = staged.get('6:due');
+stageDue(7, '2026-12-04', true, 1);
+act(7, 'cleardue'); out.removed = staged.get('7:due');
+act(7, 'due', '2026-11-26'); out.afterRemoved = staged.get('7:due');
+""", funcs=FUNCS + ("act", "stage", "unstage"))
+    assert r["chip"]["fields"] == {"due": "2026-11-26", "hard": 1} and r["chip"]["label"] == "due Thu Nov 26 · hard deadline"
+    assert r["bulk"]["fields"] == {"due": "2026-12-07", "hard": 1} and r["bulk"]["label"] == "due Mon Dec 7 · hard deadline"
+    assert r["removed"]["fields"] == {"due": None} and r["removed"]["label"] == "due date removed"
+    assert r["afterRemoved"]["fields"] == {"due": "2026-11-26"}
+
+
+PROP_HARNESS = r"""
+let data = { today: '2026-11-25', tasks: [{ id: 5, status: 'open', name: 'n', due: null, hard: 0 }] };
+const staged = new Map(), places = new Map(), chat = { messages: [], busy: false };
+let renders = 0; const toasts = [], decided = [];
+const render = () => { renders++; }, syncTray = () => {}, persistStaged = () => {}, chipLeft = () => {}, toast = m => { toasts.push(m); };
+const byId = id => data.tasks.find(t => t.id === id), view = t => t, tref = n => 'Task-' + n, PHONE = () => false;
+const md = s => '<p>' + esc(s) + '</p>', textExpect = () => undefined, decideOn = (...a) => { decided.push(a); };
+let ui = { planOpen: null };
+"""
+PROP_CONSTS = ("TODAY", "esc", "isoPlus", "dayWords", "PLAN_WORD", "PLAN_AHEAD", "PLAN_DAY", "appliedProps", "propApplied", "linkTasks",
+               "propKey", "threadWords", "cut40", "PLACE_OPS", "REL_OPS", "propStaged", "cardDecision", "cardDecisionKey", "propNoop",
+               "placeOpen", "cardDraft", "andList", "placeTicked")
+PROP_FUNCS = ("planRefusal", "stagePlan", "stageExtra", "stageKey", "relKey", "cut60", "changeWords", "stageChange", "stage", "setWords",
+              "proposalsOf", "siblingOf", "placeKey", "stageProposal", "stageProposalAs", "stagePlanProposal", "chatStagedSaid",
+              "proposalsHtml", "proposalText", "placeMsgHtml", "placeLeftOut", "stagePlace", "cardDecisionEntry")
+
+
+def _prop(body):
+    """_run with every name cut to its closing bracket (screen_helpers.cut): _fn would take the const lines after some of them."""
+    if NODE is None:
+        pytest.skip("node is not installed")
+    code = "\n".join(cut(JS, n) for n in PROP_CONSTS + PROP_FUNCS)
+    script = (PROP_HARNESS + code + "\n(async () => {\nconst out = {};\n" + body
+              + "\nconsole.log(JSON.stringify(out));\n})().then(() => process.exit(0), e => { console.error(e && e.stack || e); process.exit(1); });\n")
+    got = subprocess.run([NODE, "-"], input=script, capture_output=True, text=True, timeout=30, env={"PATH": "", "TZ": "UTC"})
+    assert got.returncode == 0, got.stderr[-3000:]
+    return json.loads(got.stdout.strip().splitlines()[-1])
+
+
+def test_a_plan_chat_proposes_is_drawn_in_place_with_its_checkbox_and_the_pages_words():
+    r = _prop(r"""
+const pl = { key: 'task:5', task_id: 5, origin: 'task', off: new Set(), opts: {}, more: false, messages: [] };
+const m = { id: 7, role: 'assistant', text: 'Sure.', proposals: [
+  { op: 'plan', task_id: 5, fields: { day: '2026-12-03' }, label: '<b>Claude says</b>' },
+  { op: 'plan', task_id: 5, fields: { day: null }, label: 'clear' }] };
+out.html = placeMsgHtml(pl, m, true);
+out.bad = placeMsgHtml(pl, { id: 8, role: 'assistant', text: '', proposals: [{ op: 'plan', task_id: 5, fields: { day: '<img src=x>' } }] }, true);
+out.chat = proposalsHtml(m);
+""")
+    h = r["html"]
+    assert '<input type="checkbox" data-pprop="task:5|7|0" checked aria-label="Stage this">' in h
+    assert '<input type="checkbox" data-pprop="task:5|7|1" checked aria-label="Stage this">' in h
+    assert "Task-5: planned for Thu Dec 3" in h and "Task-5: its plan cleared" in h
+    assert "<b>Claude says</b>" not in h and 'data-place-stage="task:5|7"' in h and "Stage 2" in h
+    assert "<img" not in r["bad"] and "&lt;img src=x&gt;" in r["bad"]
+    c = r["chat"]
+    assert '<input type="checkbox" data-chat-prop="7" data-i="0" checked>' in c and "planned for Thu Dec 3" in c and "its plan cleared" in c
+    assert "<b>Claude says</b>" not in c and "Stage selected" in c
+
+
+def test_stage_selected_stages_a_plan_under_its_plan_key_a_clear_and_says_a_refused_day():
+    r = _prop(r"""
+const said = [];
+out.ok = stageProposal({ op: 'plan', task_id: 5, fields: { day: '2026-12-03' } }, 7, 0, said);
+out.entry = staged.get('5:plan');
+out.toastOk = chatStagedSaid(1, said);
+out.clear = stageProposal({ op: 'plan', task_id: 6, fields: { day: null } }, 7, 1, said);
+out.cleared = staged.get('6:plan');
+const before = staged.size;
+out.refused = ['2026-11-20', '2027-12-01', 'fri', '2026-02-31', undefined].map(d => stageProposal({ op: 'plan', task_id: 5, fields: d === undefined ? {} : { day: d } }, 7, 2, said));
+out.size = staged.size - before; out.said = said.slice(); out.toasts = toasts.slice();
+out.mixed = chatStagedSaid(1, [PLAN_WORD.past]);
+out.none = chatStagedSaid(0, [PLAN_WORD.past, PLAN_WORD.past]);
+out.nothing = chatStagedSaid(0, []);
+""")
+    assert r["ok"] is True and r["entry"] == {"task_id": 5, "op": "plan", "fields": {"day": "2026-12-03"}, "label": "planned for Thu Dec 3", "prop": "7-0"}
+    assert r["toastOk"] == "1 proposal staged · press Apply in the tray"
+    assert r["clear"] is True and r["cleared"]["fields"] == {"day": None} and r["cleared"]["label"] == "its plan cleared"
+    assert r["refused"] == [False] * 5 and r["size"] == 0 and r["toasts"] == []
+    assert r["said"] == [plans.PAST, plans.FAR, "A plan needs a date.", "A plan needs a date.", "A plan needs a date."]
+    assert r["mixed"] == "1 proposal staged · press Apply in the tray · " + plans.PAST
+    assert r["none"] == "Nothing staged · " + plans.PAST and r["nothing"] == "Nothing selected"
+    wire = _fn("wire")
+    assert "stageProposal(m.proposals[+ck.dataset.i], mid, +ck.dataset.i, said)" in wire and "toast(chatStagedSaid(n, said))" in wire
+
+
+def test_a_plan_for_a_task_the_page_does_not_hold_is_staged_as_a_set_for_one_is():
+    r = _prop(r"""
+out.plan = stageProposal({ op: 'plan', task_id: 99, fields: { day: '2026-12-03' } }, 7, 0, []);
+out.set = stageProposal({ op: 'set', task_id: 99, fields: { due: '2026-12-03' } }, 7, 1, []);
+out.keys = [...staged.keys()];
+""")
+    assert r["plan"] is True and r["set"] is True and r["keys"] == ["99:plan", "99:c7-1"]
+
+
+def test_stage_place_says_a_refused_plan_after_its_count():
+    r = _prop(r"""
+const pl = { key: 'task:5', task_id: 5, origin: 'task', off: new Set(), opts: {}, more: false, messages: [] };
+pl.messages.push({ id: 7, role: 'assistant', text: '', proposals: [{ op: 'plan', task_id: 5, fields: { day: '2026-11-20' } }, { op: 'set', task_id: 5, fields: { effort: 'S' } }] });
+places.set(pl.key, pl);
+stagePlace(pl, 7, false); out.mixed = toasts.pop(); out.keys = [...staged.keys()];
+const p2 = { key: 'today', task_id: null, origin: 'today', off: new Set(), opts: {}, more: false, messages: [{ id: 9, role: 'assistant', text: '', proposals: [{ op: 'plan', task_id: 5, fields: { day: '2026-11-20' } }] }] };
+places.set(p2.key, p2);
+stagePlace(p2, 9, false); out.only = toasts.pop();
+""")
+    assert r["mixed"] == "1 staged · press Apply in the tray · " + plans.PAST and r["keys"] == ["5:c7-1"]
+    assert r["only"] == "Nothing staged · " + plans.PAST

@@ -211,7 +211,7 @@
   const PLAN_WORD = { planFor: 'Plan for…', move: 'Move plan…', clear: 'Clear plan', planned: 'Planned', today: 'Today', tomorrow: 'Tomorrow',
     past: 'A plan is for today or a later day.', far: 'A plan is at most a year ahead.', staged: 'Plan staged · press Apply in the tray to save it',
     cleared: 'its plan cleared', plannedFor: 'planned for {day}', earlier: 'planned {day}', soft: 'Soft', hard: 'Hard',
-    softDate: 'Soft date', hardDeadline: 'Hard deadline', keepEach: 'each keeps its own' };
+    softDate: 'Soft date', hardDeadline: 'Hard deadline', keepEach: 'each keeps its own', notDay: 'A plan needs a date.' };
   const PLAN_AHEAD = 366;      // plans.MAX_AHEAD: the last day a plan may be is today plus this many days
   const PLAN_DAY = /^\d{4}-\d{2}-\d{2}$/;      // a plan's day as views.overlay reads it (`_PLAN_DAY`, ASCII digits)
   const PLAN_TAP_MS = 400;      // a day pressed this soon after Plan for… opened the picker is the second tap of that press: not taken
@@ -1026,8 +1026,11 @@
   }
   // `quiet` (the editor, stage 6): no render and no toast; the editor redraws what is around its fields itself.
   // `hard` (the planned day, §5.7: Soft / Hard beside the date), when given with a date, is sent with it and said in the label
-  // ("due Fri Nov 14 · hard deadline"); without it only the date is sent, as before.
+  // ("due Fri Nov 14 · hard deadline"). Left out (undefined), a choice "<id>:due" already carries stays with the new date (the due
+  // chip's cycle, Tomorrow, the bulk bar with neither pressed), else only the date is sent, as before; `null` sends the date alone
+  // whatever was staged (edHard, when the choice is the server's again). Removing the date removes the choice.
   function stageDue(id, due, quiet = false, hard) {
+    if (hard === undefined && due) { const prev = staged.get(id + ':due'); if (prev && prev.fields && 'hard' in prev.fields) hard = prev.fields.hard; }
     const withHard = !!due && hard !== undefined && hard !== null;
     const fields = withHard ? { due, hard: hard ? 1 : 0 } : { due: due || null };
     const label = due ? 'due ' + dayWords(due) + (withHard ? ' · ' + (hard ? PLAN_WORD.hardDeadline : PLAN_WORD.softDate).toLowerCase() : '') : 'due date removed';      // the page's own words: "due Fri Nov 14"
@@ -1044,20 +1047,21 @@
   function softHardShow(root, sel, on) {
     root.querySelectorAll(sel).forEach(x => x.setAttribute('aria-pressed', String(on !== null && on !== undefined && +x.dataset.v === on)));
   }
-  // `hard`: the task's own flag; open, the form presses it (an undated task starts Soft) until Soft or Hard is pressed (ui.dueHard).
+  // `hard`: the task's own flag; open, the form shows it pressed (an undated task starts Soft) until Soft or Hard is pressed (ui.dueHard).
+  // Only a press is sent: Set with neither pressed stages the date alone, so a page open since morning never writes a stale flag.
   function dueForm(id, current, hard) {
     const st = staged.get(id + ':due');
     if (st) return `<span class="chip staged">${esc(st.label)}</span><button class="btn small" data-due-clear="${id}">Undo</button>`;
     if (ui.dueOpen !== id) return `<button class="btn small" data-due-open="${id}">📅 ${current ? 'Change due' : 'Set due'}</button>${current ? `<button class="btn small" data-due-none="${id}" title="The task keeps everything else and becomes undated">✕ Remove due date</button>` : ''}`;
     const present = current && hard ? 1 : 0, on = ui.dueHard === null || ui.dueHard === undefined ? present : ui.dueHard;
-    return `<span class="remform" data-due-form="${id}" data-hard-now="${present}"><input type="date" value="${esc((current || '').slice(0, 10))}" aria-label="Due date">${softHardHtml(`data-due-hard="${id}"`, on)}<button class="btn small" data-due-set="${id}">Set</button>${current ? `<button class="btn small" data-due-none="${id}">Remove due date</button>` : ''}<button class="btn small" data-due-cancel="${id}">Cancel</button></span>`;
+    return `<span class="remform" data-due-form="${id}"><input type="date" value="${esc((current || '').slice(0, 10))}" aria-label="Due date">${softHardHtml(`data-due-hard="${id}"`, on)}<button class="btn small" data-due-set="${id}">Set</button>${current ? `<button class="btn small" data-due-none="${id}">Remove due date</button>` : ''}<button class="btn small" data-due-cancel="${id}">Cancel</button></span>`;
   }
   function wireDue(root) {
     root.querySelectorAll('[data-due-open]').forEach(b => b.onclick = () => { ui.dueOpen = +b.dataset.dueOpen; ui.dueHard = null; render(); });
     root.querySelectorAll('[data-due-cancel]').forEach(b => b.onclick = () => { ui.dueOpen = null; ui.dueHard = null; render(); });
     root.querySelectorAll('[data-due-set]').forEach(b => b.onclick = () => {
       const id = +b.dataset.dueSet; const v = root.querySelector(`[data-due-form="${id}"] input`).value; if (!v) { toast('Pick a date'); return; }
-      const f = root.querySelector(`[data-due-form="${id}"]`), hard = ui.dueHard === null || ui.dueHard === undefined ? +((f && f.dataset.hardNow) || 0) : ui.dueHard;
+      const hard = ui.dueHard === null || ui.dueHard === undefined ? null : ui.dueHard;      // neither pressed in this form: the date alone, the server keeps its own
       ui.dueOpen = null; ui.dueHard = null; stageDue(id, v, false, hard);
     });
     root.querySelectorAll('[data-due-none]').forEach(b => b.onclick = () => { ui.dueOpen = null; ui.dueHard = null; stageDue(+b.dataset.dueNone, null); });
@@ -7566,15 +7570,17 @@
   // A new task is staged as `from_chat` (the server makes the stored proposal); a link to a new task of the
   // same reply names it by its tray ref, `m<message>-<index>`, and is labelled with its name.
   // The tray entry carries `prop` ("<message>-<index>", never sent), so Apply can remember it as applied.
-  function stageProposal(p, mid, i) {
-    if (!stageProposalAs(p, mid, i)) return false;
+  // `said` (optional): a list the caller's toast reads, given the sentence of a proposal refused here (a plan's day).
+  function stageProposal(p, mid, i, said) {
+    if (!stageProposalAs(p, mid, i, said)) return false;
     const e = staged.get(placeKey(p, mid, i)); if (e) { e.prop = mid + '-' + i; persistStaged(); }
     return true;
   }
   // A mail thread a reply proposes to follow (`link_thread`) is a `follow_thread` change, written by Apply and taken
   // back by Undo like the rest; a thread the task follows already (`applied`) has nothing to stage.
   const threadWords = f => (f || {}).subject ? `follow the mail thread “${cut60(f.subject)}”` : 'follow a mail thread';
-  function stageProposalAs(p, mid, i) {
+  function stageProposalAs(p, mid, i, said) {
+    if (p.op === 'plan') return stagePlanProposal(p, said);
     if (p.op === 'link_thread') {
       if (p.applied) return false;
       const f = p.fields || {};
@@ -7603,6 +7609,21 @@
     else return false;
     return true;
   }
+  // A plan Chat proposes (the planned day, §5.6): staged through stagePlan under "<id>:plan", a null day clearing it. A day the
+  // page cannot take (not a real YYYY-MM-DD date, before today, more than PLAN_AHEAD days ahead) stages nothing and its sentence
+  // goes to `said`, so the caller's toast says it. A task the page does not hold is staged like a `set` for one: Apply says why.
+  function stagePlanProposal(p, said) {
+    const day = (p.fields || {}).day;
+    const real = typeof day === 'string' && PLAN_DAY.test(day) && !isNaN(new Date(day + 'T00:00:00Z')) && new Date(day + 'T00:00:00Z').toISOString().slice(0, 10) === day;
+    const why = day === null ? '' : !real ? PLAN_WORD.notDay : planRefusal(day);
+    if (why) { if (said) said.push(why); return false; }
+    return stagePlan(p.task_id, day, true);
+  }
+  // The Chat tab's Stage selected toast: how many were staged, then the sentence of each plan's day the page could not take.
+  function chatStagedSaid(n, said) {
+    const refused = [...new Set(said || [])].map(x => ' · ' + x).join('');
+    return n ? `${n} proposal${n === 1 ? '' : 's'} staged · press Apply in the tray${refused}` : refused ? 'Nothing staged' + refused : 'Nothing selected';
+  }
   function proposalsHtml(m) {
     if (!m.proposals || !m.proposals.length) return '';
     const items = m.proposals.map((p, i) => {
@@ -7615,7 +7636,7 @@
       else if (done) ctl = `<span class="chip staged">applied</span>`;
       else if (isStaged) ctl = `<span class="chip staged">staged</span>`;
       else ctl = `<label><input type="checkbox" data-chat-prop="${m.id}" data-i="${i}" checked> stage</label>`;
-      return `<div class="prop">${ctl}<span class="plabel">${p.task_id != null ? `<span class="code">Task-${p.task_id}</span> ` : ''}${esc(p.op === 'link_thread' ? threadWords(p.fields) : p.label || p.op)}</span>${fields}${ev}</div>`;
+      return `<div class="prop">${ctl}<span class="plabel">${p.task_id != null ? `<span class="code">Task-${p.task_id}</span> ` : ''}${esc(p.op === 'link_thread' ? threadWords(p.fields) : p.op === 'plan' ? changeWords(p) : p.label || p.op)}</span>${fields}${ev}</div>`;
     }).join('');
     const stageable = m.proposals.some((p, i) => p.op !== 'create' && !(p.op === 'link_thread' && p.applied) && !propApplied(m.id, i) && !(staged.has(propKey(p, m.id, i))));
     return `<div class="props"><div class="phead">Proposals${stageable ? `<button class="btn small primary" data-chat-stage="${m.id}">Stage selected</button>` : ''}</div>${items}</div>`;
@@ -7835,7 +7856,7 @@
   }
   // The words of a proposal: `main` (what it does), `sub` (where it hangs, and whether it is another task).
   const cut40 = s => { s = String(s == null ? '' : s); return s.length > 40 ? s.slice(0, 40) + '…' : s; };
-  const PLACE_OPS = new Set(['create', 'set', 'done', 'drop', 'reopen', 'pin_top', 'longterm', 'add_reminder', 'add_note', 'link', 'unlink', 'merge', 'link_thread']);      // what stageProposal stages
+  const PLACE_OPS = new Set(['create', 'set', 'done', 'drop', 'reopen', 'pin_top', 'longterm', 'add_reminder', 'add_note', 'link', 'unlink', 'merge', 'link_thread', 'plan']);      // what stageProposal stages
   function proposalsOf(mid) {
     for (const pl of places.values()) { const m = pl.messages.find(x => x.id === mid); if (m) return m.proposals || []; }
     const m = chat.messages.find(x => x.id === mid); return (m && m.proposals) || [];
@@ -8068,7 +8089,7 @@
   }
   function stagePlace(pl, mid, decision) {
     const props = proposalsOf(mid);
-    let n = 0, decided = false; const left = [];
+    let n = 0, decided = false; const left = [], said = [];
     props.forEach((p, i) => {
       if (propNoop(p) || !placeTicked(pl, p, mid, i)) return;      // already so: not staged and not counted
       const out = placeLeftOut(pl, props, p, mid);
@@ -8080,10 +8101,11 @@
           fallback: () => stageProposal(p, mid, i) });
         n++; if (cardDecisionKey(p) === pl.task_id) decided = true; return;
       }
-      if (stageProposal(p, mid, i)) n++;
+      if (stageProposal(p, mid, i, said)) n++;
     });
     const why = left.length ? ` · ${left.length} left out: ${left.length === 1 ? 'it links to' : 'they link to'} ${andList(left.map(x => `“${cut40(x)}”`))}, not ticked` : '';
-    toast((decided ? `${n} staged · that decides this card · Apply in the tray` : decision ? `${n} staged with this decision · decide on the card, then Apply` : `${n} staged · press Apply in the tray`) + why);
+    const refused = [...new Set(said)].map(x => ' · ' + x).join('');      // a plan's day the page could not take (stagePlanProposal)
+    toast((!n && said.length ? 'Nothing staged' : decided ? `${n} staged · that decides this card · Apply in the tray` : decision ? `${n} staged with this decision · decide on the card, then Apply` : `${n} staged · press Apply in the tray`) + why + refused);
     render();
   }
   async function placeCreate(mid, i) {
@@ -10828,7 +10850,7 @@
     const prev = staged.get(id + ':due');
     if (prev && prev.fields && 'hard' in prev.fields && prev.fields.due) {
       staged.delete(editKey(id, 'hard'));
-      stageDue(id, prev.fields.due, true, edNorm(on) === edNorm(t.hard) ? undefined : on);
+      stageDue(id, prev.fields.due, true, edNorm(on) === edNorm(t.hard) ? null : on);
       editRefresh(id);
       return;
     }
@@ -11216,8 +11238,8 @@
     wireDetail(panel);
     panel.querySelectorAll('[data-chat-stage]').forEach(b => b.onclick = () => {
       const mid = +b.dataset.chatStage; const m = chat.messages.find(x => x.id === mid); if (!m) return;
-      let n = 0; panel.querySelectorAll(`[data-chat-prop="${mid}"]`).forEach(ck => { if (ck.checked && stageProposal(m.proposals[+ck.dataset.i], mid, +ck.dataset.i)) n++; });
-      toast(n ? `${n} proposal${n === 1 ? '' : 's'} staged · press Apply in the tray` : 'Nothing selected'); render();
+      let n = 0; const said = []; panel.querySelectorAll(`[data-chat-prop="${mid}"]`).forEach(ck => { if (ck.checked && stageProposal(m.proposals[+ck.dataset.i], mid, +ck.dataset.i, said)) n++; });
+      toast(chatStagedSaid(n, said)); render();
     });
     panel.querySelectorAll('[data-chat-create]').forEach(b => b.onclick = async () => {
       try { const r = await api('/api/chat/create', { method: 'POST', body: JSON.stringify({ message_id: +b.dataset.chatCreate, index: +b.dataset.i }) }); toast(`Created Task-${r.task_id}`); await load(); if (chat.current !== null) await loadChatThread(chat.current); }

@@ -2099,7 +2099,7 @@ he means to work on it, set from Review, the editor, a row, the add line, a comm
   (`tests/test_planned_today.py::test_with_no_plans_every_reader_answers_as_before`, `tests/test_plans_op.py::test_with_no_plans_review_reads_as_before`). It is attached only through `plans.open_rows` (ONE statement: the plan read
   is folded into the open-tasks read, so Review's statement counts do not move) and `plans.attach` / `plans.of`, called as module attributes so one monkeypatch reaches every call, and never in
   `relations.annotate`: for `GET /api/tasks`, `GET /api/lists`, `GET /api/tasks/{id}`; Review's items, hence `/api/review`, the pass and the review tools; `task_get`, `tasks_query` and `tasks_search`
-  (open tasks only); the brief; the nightly expire and the review push; the nightly snapshot; the `review` and `expire` commands. It is not given to the planner run, the Today summary's fingerprint or the
+  (open tasks only); Chat's attached tasks (`chat.attached_rows`: a task's or a Review card's conversation); the brief; the nightly expire and the review push; the nightly snapshot; the `review` and `expire` commands. It is not given to the planner run, the Today summary's fingerprint or the
   Notion mirror (C17).
 - **The fade rule (C6).** `lifecycle.fade_at` returns None for a row that has `planned`: a planned open task neither fades nor is offered as fading, for as long as the plan stands, passed or not; clearing the plan
   restores both (`tests/test_plans_op.py::test_a_planned_task_neither_fades_nor_is_warned_and_clearing_restores_both`). `last_call_at` and lapsing do not read the plan. This is the one way a plan changes what
@@ -2118,13 +2118,16 @@ he means to work on it, set from Review, the editor, a row, the add line, a comm
   the opened task's editor (a Planned date box in the row with Due, and **Clear plan**, the one control that clears by a button; emptying the box clears nothing); "Plan for…" (or "Move plan…") on an opened row and on a
   Review card's extras row, opening one picker (Today, Tomorrow, five day names, a date box with its Set button); the add line's `@day` anywhere `#project` is read (`@thu`, `@2026-12-01`, `@next fri`, `@next week`, `@dec 10`; a bare
   `@`, an address or any other word stays in the name; a past day or a second plan is refused in the add line's usual way, and the add with a plan is one batch with one undo); the command `plan 212 fri` and
-  `plan 212 none` (an ISO day after the ids is read as ids, so `plan 212 2026-12-03` is not a command); and Chat's proposals, `stage_changes` and `apply_changes` (the validator says the op's own sentences, names any
+  `plan 212 none` (an ISO day after the ids is read as ids, so `plan 212 2026-12-03` is not a command); and Chat's proposals (staged on the page, on the Chat tab and in a conversation in place, through `stagePlan` under `<id>:plan`; a day the
+  page cannot take is said in the stage toast), `stage_changes` and `apply_changes` (the validator says the op's own sentences, names any
   field other than `day` as ignored, and takes a create's ref), with `plan` listed in `OPS_HELP` (`mcp_server.PLAN_HELP`), the chat prompt and the planner skill (version 2026-11-28). `task_get`, `tasks_query` and
   `tasks_search` carry `planned` for a planned open task only. The connectors' `tools/list` changes only in the `stage_changes` and `apply_changes` entries (the description and the `op` enum), pinned as a whole entry
   (`tests/test_assist_schema.py`).
 - **Soft or hard beside every date.** Every form on the page that sets a due date shows two buttons, Soft and Hard, with the task's present value pressed (an undated task starts Soft): the quick due form on a row and on a Review
   card, the bulk bar and its short phone bar (neither pressed, "each keeps its own"), the phone's New task sheet once a day is chosen; in the editor and a suggested task's form the Hard deadline box moves into the row with the
-  date. A press only flips the button (a typed date survives), and the choice is sent with the date as `hard`. A choice staged with a date survives the editor, and whichever control was touched last is what Apply writes.
+  date. A press only flips the button (a typed date survives), and only a press is sent with the date as `hard`: the quick due form with neither pressed in it sends the date alone, so the server keeps its own
+  value (an undated task stays soft) and a page open since morning never writes a stale one. A choice staged with a date survives the editor, a later date set with no choice (the due chip's cycle, the bulk bar with
+  neither pressed) keeps it, removing the date removes it, and whichever control was touched last is what Apply writes.
   Nothing about what hard and soft mean changes; the voice and the connectors are unchanged.
 - **Words in the tray, History and the Log**: "Task-N planned for Mon Nov 30" staged; History "Planned for Mon Nov 30." and "Its plan cleared."; the Log "planned for Mon Nov 30" and "its plan cleared".
 - **What nothing does.** A plan does not ping (a reminder is how to be pinged at an hour), is not in the Notion mirror, the planner's input, Search's index or Stats, and no paid run reads or writes it.

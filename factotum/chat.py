@@ -211,10 +211,13 @@ def mcp_servers(cfg: dict, run_dir: Path | str) -> dict:
 def attached_rows(conn: sqlite3.Connection, cfg: dict, ids: list[int], today: date) -> list[dict]:
     out = []
     ts = relations.scored(conn, [t for t in (get_task(conn, tid) for tid in ids) if t], today, cfg)
+    plans.attach(conn, ts)      # C17: an open task's live plan, as `planned`; a task without one carries no key (its row as before)
     for t in ts:
         tid = t["id"]
         row = {"task": f"Task-{tid}", "id": tid, **{k: t.get(k) for k in ("name", "project", "status", "due", "hard", "effort", "counterpart", "waiting_on", "why_now", "top_rank", "longterm", "source")},
                "context": (t.get("context") or "")[:1500] or None, "created_at": (t.get("created_at") or "")[:10]}
+        if plans.FIELD in t:
+            row[plans.FIELD] = t[plans.FIELD]
         if t.get("status") == "open":
             row["score"] = t["score"]
         row["rel"] = relations.words(t)
