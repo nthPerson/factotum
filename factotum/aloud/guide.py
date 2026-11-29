@@ -20,7 +20,7 @@ import re
 from dataclasses import dataclass, replace
 from datetime import date
 
-from .. import config as C, definitions, followups, spoken, tags
+from .. import config as C, dates, definitions, followups, spoken, tags
 from . import assist as A, match as M, state as S
 
 GROUPS: tuple[str, ...] = ("review", "lists", "stats", "stepping", "changes", "adding", "cards", "lookups", "sources", "handoff", "session", "ask")
@@ -86,6 +86,9 @@ WORDS: dict[str, str] = {
     "d_all_open": "Counts your open tasks.",
     "d_due": "Lists what is due in that span of days.",
     "d_planned": "Lists what you planned for that span of days.",
+    # calendar edit and Talk (2026-11-28): a slot said in the calendar's screen words, on the Calendar tab
+    "d_screen_day": "Lists that for the day you selected on the calendar.",
+    "d_screen_span": "Lists that for the days the calendar shows.",
     "d_planned_today": "Lists what you planned for today.",
     "d_fits": "Picks a task that fits that much time.",
     "d_project_list": "Lists the tasks of that project.",
@@ -138,6 +141,7 @@ WORDS: dict[str, str] = {
     "d_c_plan": "Stages the day you mean to work on it. It is never a due date.",
     "d_c_clear_plan": "Takes its planned day away.",
     "d_c_nth_plan": "Plans that one of the list for that day. It asks first.",
+    "d_c_plan_screen": "Plans it for the day you selected on the calendar.",
     "d_m_plan": "Claude stages the day you mean to work on it, also while Review aloud reads.",
     "d_add": "Adds the task you said, at once.",
     "d_add_remind": "Adds the task with a reminder at the time you said.",
@@ -324,6 +328,12 @@ def build_entries() -> tuple[Entry, ...]:
         view, _shape = M.VIEW_ASKS[pattern]
         slot = {"window": _SLOT["window_b"]} if pattern == "whats on <window>" else {"project": "{project}"}
         E(Entry("lists", _fill(pattern, **slot), d, "assist start", ("view", "view"), ("VIEW_ASKS", pattern)))
+    # calendar edit and Talk (2026-11-28): a window said in the calendar's screen words (dates.SCREEN_DAY / SCREEN_SPAN, their
+    # first word each), on rows listed above: one more entry each, the row's own pattern with the slot so filled
+    for pattern, d, word in (("whats due <window>", "d_screen_day", dates.SCREEN_DAY[0]),
+                             ("whats planned <window>", "d_screen_span", dates.SCREEN_SPAN[0])):
+        if pattern in M.VIEW_ASKS:
+            E(Entry("lists", _fill(pattern, window=word), d, "assist start", ("view", "view"), ("VIEW_ASKS", pattern)))
     refs = (("the <nth> one", "d_nth", "list heard"), ("number <num>", "d_nth", "list heard"), ("that one", "d_that", "focus heard"),
             ("which one was that", "d_which", "focus heard"), ("whats its number", "d_number", "focus heard"),
             ("whats next", "d_ref_next", "list heard"), ("and after that", "d_ref_next", "list heard"),
@@ -363,6 +373,9 @@ def build_entries() -> tuple[Entry, ...]:
         if pattern in M.CHANGES:
             st = "list heard" if "<nth>" in pattern else "focus heard"
             E(Entry("changes", _fill(pattern, project="{project}"), d, st, ("change", M.CHANGES[pattern]), ("CHANGES", pattern)))
+    if "plan it for <day>" in M.CHANGES:                    # the plan for the day selected on the calendar (2026-11-28)
+        E(Entry("changes", _fill("plan it for <day>", day=dates.SCREEN_DAY[0]), "d_c_plan_screen", "focus heard",
+                ("change", M.CHANGES["plan it for <day>"]), ("CHANGES", "plan it for <day>")))
     # --- adding (CAPTURES: the lead from the table, the rest written here once)
     for lead in M.CAPTURES:
         rest = _CAPTURE_EXAMPLE.get(lead, _CAPTURE_DEFAULT)

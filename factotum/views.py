@@ -475,8 +475,10 @@ VIEW_CAP = 500
 NAMES = ("most_important", "ready", "overdue", "due", "project", "fits", "waiting", "owed", "top", "slipped", "later",
          "freed", "added", "planned", "all_open", "search", "review", "quick")
 PROBLEMS = ("unknown_view", "no_window", "no_project", "which_project", "no_person", "which_person", "no_minutes", "no_words",
-            "past_only", "no_list")          # past_only: a window that only looks forward, asked of a view that looks back;
+            "past_only", "no_list",          # past_only: a window that only looks forward, asked of a view that looks back;
                                              # no_list: `quick` asked with no list to pick from (no `within_ids`)
+            "no_screen", "no_screen_day", "day_passed")   # calendar edit and Talk (2026-11-28): a screen word with no screen, no
+                                             # day selected, or a day or span that has passed (`dates.screen_window`)
 FREED_DAYS = 7                       # `freed`: a task whose last waited-on task closed within this many days (0 to 6 back)
 LOOSE = 0.8                          # `search.closeness` a heard word needs with a word of a name, for a loose match
 _SET_ASIDE = ("later", "waits_person", "waits_task")
@@ -694,13 +696,17 @@ def _window_params(w) -> dict:
     return {"key": w.key, "start": w.start.isoformat(), "end": w.end.isoformat(), "starts_today": bool(w.starts_today)}
 
 
-def resolve(conn: sqlite3.Connection, cfg: dict, name: str, words: dict, *, today: date | None = None) -> Resolved:
+def resolve(conn: sqlite3.Connection, cfg: dict, name: str, words: dict, *, today: date | None = None, screen=None) -> Resolved:
     """The words a person said (`words`: window, project, person, minutes, q; strings or ints, never ids) → the view's
     parameters, or the problem (one of PROBLEMS). Only the parameters the view needs or takes are read; a needed one
     missing is its problem; an optional one given but not understood is its problem too (never dropped silently). A
     project or a person is taken on an exact match (normalised: lower case, `-` `/` `.` as spaces) of a configured name,
     a `heard_as` alias or a person's name, else as the one candidate whose words every heard word is close to (said
-    `loose`); two or more are `which_…` with the first two. `added` and `planned` with no window are today's. Reads only."""
+    `loose`); two or more are `which_…` with the first two. `added` and `planned` with no window are today's. A forward
+    window said in the calendar's screen words ("this day", "on screen": `dates.screen_word`) is read from `screen` (the turn's
+    {from, to, day}, None for none) by `dates.screen_window` before `dates.resolve_window`: a day as "on <day>" reads it, a span
+    from today on; with no screen, no day selected or a day passed, its problem (`no_screen`, `no_screen_day`, `day_passed`).
+    A view that looks back takes no screen word (`no_window`, as before). Reads only."""
     from . import dates, definitions as Df
     if name not in VIEWS:
         return Resolved(name, {}, {}, None, "unknown_view")
@@ -735,7 +741,12 @@ def resolve(conn: sqlite3.Connection, cfg: dict, name: str, words: dict, *, toda
             params["window"] = back
             said["window"] = back["key"]
         elif k == "window":
-            w = dates.resolve_window(v, today or Df.today(cfg)) if isinstance(v, str) else None
+            day = today or Df.today(cfg)
+            w = dates.screen_window(v, screen, day)
+            if isinstance(w, str):
+                return Resolved(name, {}, {}, None, w)
+            if w is None:
+                w = dates.resolve_window(v, day) if isinstance(v, str) else None
             if w is None:
                 return Resolved(name, {}, {}, None, "no_window")
             params["window"] = _window_params(w)

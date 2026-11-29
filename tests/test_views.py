@@ -113,8 +113,9 @@ def test_resolve_minutes_windows_and_names(conn, cfg, owners_day):
     # a view reads only what it needs or takes
     assert views.resolve(conn, cfg, "overdue", {"window": "whenever", "minutes": "lots"}) == views.Resolved("overdue", {}, {}, None, None)
     assert set(views.NAMES) == set(views.VIEWS) and len(views.NAMES) == 18          # the plan by voice added `planned`
+    # moved on purpose (calendar edit and Talk, 2026-11-28): a window in the calendar's screen words has three problems of its own
     assert set(views.PROBLEMS) == {"unknown_view", "no_window", "no_project", "which_project", "no_person", "which_person", "no_minutes", "no_words",
-                                   "past_only", "no_list"}
+                                   "past_only", "no_list", "no_screen", "no_screen_day", "day_passed"}
 
 
 def test_resolve_people_never_by_address(conn, cfg):

@@ -435,5 +435,6 @@ def test_the_new_words_pass_the_checks():
     for x in filled:
         assert RM.speakable(x.lstrip(", ")) == x.lstrip(", "), x
     shown = {e.say: e for e in G.ENTRIES if e.src and e.src[0] == "VIEW_ASKS" and e.src[1].startswith("whats planned")}
-    assert set(shown) == {"what's planned", "what's planned this week"}
+    # moved on purpose (calendar edit and Talk, 2026-11-28): the guide also lists the row with the calendar's screen words
+    assert set(shown) == {"what's planned", "what's planned this week", "what's planned on screen"}
     assert G.NOT_LISTED["VIEW_ASKS:whats planned for <window>"] == "the same as what's planned, with for"

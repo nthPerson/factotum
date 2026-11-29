@@ -461,7 +461,12 @@ MIGRATIONS = {"reminders": {"repeat": "TEXT", "sent_at": "TEXT"}, "tasks": {"las
                            "approved_by": "TEXT"},      # the label of the key that approved
               "aloud_turns": {"claude_ms": "INTEGER", "first_ms": "INTEGER", "run_id": "INTEGER", "cost_usd": "REAL", "said": "TEXT",
                               "said_others": "INTEGER",
-                              "presses": "INTEGER"}}     # presses: the session's presses when a Claude turn opened
+                              "presses": "INTEGER",      # presses: the session's presses when a Claude turn opened
+                              # calendar edit and Talk (2026-11-28): the calendar's {from, to, day} a sentence handed to Claude
+                              # in Assist mode was said from (assist.hand_off), read by that turn's tools (assist.screen_of);
+                              # NULL for every other turn. On the turn's row, not the session's: a column of aloud_sessions
+                              # would change the session row a start returns (the golden walk's step "aloud start")
+                              "screen_json": "TEXT"}}
 
 
 def init_db(conn: sqlite3.Connection) -> None:

@@ -82,7 +82,7 @@ def _left_over(out: dict) -> bool:
 def turn(db: str, cfg: dict, today: date, *, session_id: int, seq: int, presses: int, front, by: str, heard: Heard | None = None,
          text: str | None = None, answer: str | None = None, question_seq: int | None = None, showing: int | None = None,
          after_ms: int | None = None, tail: str | None = None, t0: float | None = None, wake=None, sentences: bool = False,
-         assistant=None, told=None, review_only: bool = False, with_strip: bool = True) -> TurnOut:
+         assistant=None, told=None, review_only: bool = False, with_strip: bool = True, screen: dict | None = None) -> TurnOut:
     """One turn (the module's docstring). `front` is what the page drew when the line was said: Review's item key in Review
     mode, the focus token in Assist mode. `sentences` is the switch (review.aloud.sentences); the model is asked only with
     an `assistant` (an `aloud.assistant.Assistant`). `told(session_id) -> bool` answers whether the session was told why the
@@ -90,7 +90,9 @@ def turn(db: str, cfg: dict, today: date, *, session_id: int, seq: int, presses:
     been opened (`session.open_turn`). Raises what `turns.take` / `assist.take` raise (they record the turn failed first).
     `review_only` (Task 10, fix round 1): the caller read the session row when it opened the turn and found `assist_ok` 0,
     so the mode is Review's for the session's life and is not read again (a Review-only turn pays nothing for Assist
-    mode); `with_strip` False: the caller sends no strip, so none is read (`TurnOut.strip` is None)."""
+    mode); `with_strip` False: the caller sends no strip, so none is read (`TurnOut.strip` is None). `screen` (calendar edit
+    and Talk, 2026-11-28): the calendar's {from, to, day} the line was said from (`api.say_body`), or None; kept only for a
+    turn taken in Assist mode (`assist.take`, and `assist.hand_off` for a sentence to Claude); Review mode never sees it."""
     mode, assist_ok = ("review", False) if review_only else _mode(db, session_id)
     if _other_modes_front(mode, front):
         return _moved(db, cfg, today, session_id, seq, presses, mode, by=by, heard=heard, text=text, answer=answer)
@@ -121,10 +123,10 @@ def turn(db: str, cfg: dict, today: date, *, session_id: int, seq: int, presses:
                     c.close()
         out = assist.take(db, cfg, today, session_id=session_id, seq=seq, presses=presses, token=front, by=by, heard=heard,
                           text=text, answer=answer, question_seq=question_seq, showing=showing, after_ms=after_ms, tail=tail,
-                          t0=t0, sentences=bool(sentences and assistant is not None), why_not=why, wake=wake)
+                          t0=t0, sentences=bool(sentences and assistant is not None), why_not=why, wake=wake, screen=screen)
         if out.get("sentence"):
             out, claude = _assist_sentence(db, cfg, today, out, assistant, session_id=session_id, seq=seq, presses=presses,
-                                           token=front, by=by, t0=t0)
+                                           token=front, by=by, t0=t0, screen=screen)
     strip = None
     if with_strip:
         c = connect(db)
@@ -231,11 +233,12 @@ def _review_sentence(db, cfg, today, out: dict, a, told, *, session_id, seq, pre
     return dict(out, how="claude", what=None, reply=[], question=None), {"seq": seq}
 
 
-def _assist_sentence(db, cfg, today, out: dict, a, *, session_id, seq, presses, token, by, t0) -> tuple[dict, dict | None]:
-    """A sentence in Assist mode: `assist.hand_off` (the turn's focus token on the Claude turn), the busy rule of Review's,
-    then `Assistant.begin` with the focus key as its front (none: "none"). The model's tools in Assist mode are Task 8's;
-    this is the seam."""
-    hand = lambda: assist.hand_off(db, cfg, today, session_id=session_id, seq=seq, presses=presses, token=token, t0=t0)   # noqa: E731
+def _assist_sentence(db, cfg, today, out: dict, a, *, session_id, seq, presses, token, by, t0, screen=None) -> tuple[dict, dict | None]:
+    """A sentence in Assist mode: `assist.hand_off` (the turn's focus token on the Claude turn, and the screen it was said
+    from on the turn's row), the busy rule of Review's, then `Assistant.begin` with the focus key as its front (none: "none").
+    The model's tools in Assist mode are Task 8's; this is the seam."""
+    hand = lambda: assist.hand_off(db, cfg, today, session_id=session_id, seq=seq, presses=presses, token=token, t0=t0,   # noqa: E731
+                                   screen=screen)
     h = hand()
     if not h and h.why == "busy":
         h = _busy_again(db, a, session_id, hand) or h

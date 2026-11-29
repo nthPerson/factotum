@@ -37,6 +37,9 @@ class MatchState:
                                    # (`stats_voice.just_answered`), read ONLY for a session with assist_ok 1, in both modes
     week_start: int = 0            # definitions.week_start(cfg), for the span reader (no SQL)
     spans: tuple = ()              # definitions.named_spans(cfg), for the span reader (no SQL)
+    screen: dict | None = None     # calendar edit and Talk (2026-11-28): the screen the turn was said from ({from, to, day},
+                                   # `api.say_body`), put on by `assist._turn` in Assist mode only; never read by `state_of`.
+                                   # The matcher takes a screen word whether or not one was sent (the turn answers it)
 
 
 def projects_of(cfg: dict) -> dict[str, str]:

@@ -66,7 +66,7 @@ from .claude import runner as claude_runner
 from . import followups, handoff, handoff_machines, highlights, tagging, tags, task_records
 from . import stats as stats_engine, stats_words   # task stats 1s; `stats` would be hidden by the route function of that name below
 from . import egress, stats_publish                # task stats 2, Task 4: what leaves the machine (the public bundle)
-from . import app_push, batches, by_hand, cards, commands, config as C, definitions, filing, lifecycle, oauth, outside, plans, relations, reminders, review_cards, review_decide, review_pass, review_queue, ripple, search, session_walks, speech, spoken, summary, tray, views, walk
+from . import app_push, batches, by_hand, cards, commands, config as C, dates, definitions, filing, lifecycle, oauth, outside, plans, relations, reminders, review_cards, review_decide, review_pass, review_queue, ripple, search, session_walks, speech, spoken, summary, tray, views, walk
 from .aloud import assist as aloud_assist, assistant as aloud_assistant, clips as aloud_clips, convo as aloud_convo, core as aloud_core, detector as aloud_detector, focus as aloud_focus, guide as aloud_guide, keep as aloud_keep, session as aloud_session, tune as aloud_tune, turns as aloud_turns
 from . import kinds  # noqa: F401  (registers every walk kind: review, list, one)
 from .db import begin_write, connect, get_settings, get_task, init_db, log_run, now_iso, rows, seed_accounts, set_setting
@@ -606,13 +606,33 @@ def _token_hash(page_token: str) -> str:
     return hashlib.sha256(page_token.encode("utf-8")).hexdigest()
 
 
+def _say_screen(v) -> dict | None:
+    """The say body's optional `screen` (calendar edit and Talk, 2026-11-28, design §5.1): None when absent or null; else an
+    object of exactly `from` and `to` (ISO days, `from` <= `to`, at most dates.SCREEN_MAX_DAYS apart) and `day` (null or
+    absent, or an ISO day from `from` to `to`), kept as {from, to, day}. Anything else is ValueError(SAY_ONE)."""
+    if v is None:
+        return None
+    if not isinstance(v, dict) or not {"from", "to"} <= set(v) <= {"from", "to", "day"}:
+        raise ValueError(SAY_ONE)
+    frm, to = dates.iso_day(v["from"]), dates.iso_day(v["to"])
+    if frm is None or to is None or frm > to or (to - frm).days > dates.SCREEN_MAX_DAYS:
+        raise ValueError(SAY_ONE)
+    day = v.get("day")
+    if day is not None:
+        d = dates.iso_day(day)
+        if d is None or not frm <= d <= to:
+            raise ValueError(SAY_ONE)
+    return {"from": frm.isoformat(), "to": to.isoformat(), "day": day}
+
+
 def say_body(b: Any) -> dict:
     """POST /api/aloud/say's body, checked: {session_id, seq, front, by, and text | answer, question | pcm (bytes), audio_ms}.
     Optional: `released` (the seq of a Claude reply the page let go, with any kind of say); `showing` (the seq of the
     question the page's bar draws now) with pcm or text; `after_ms` (0 to SAY_AFTER_MAX)
-    and `tail` (the text of the app's last clip, cut at SAY_TAIL_CAP) with pcm. Each is checked whenever it is sent (a
-    wrong type or range is SAY_ONE) and kept only where it means something. ValueError with one of the SAY_ sentences
-    otherwise (never the value that was sent)."""
+    and `tail` (the text of the app's last clip, cut at SAY_TAIL_CAP) with pcm; `screen` (calendar edit and Talk,
+    2026-11-28: the days the Calendar tab shows and the day selected, {from, to, day}, `_say_screen`) with pcm or text. Each
+    is checked whenever it is sent (a wrong type or range is SAY_ONE) and kept only where it means something. ValueError
+    with one of the SAY_ sentences otherwise (never the value that was sent)."""
     if not isinstance(b, dict):
         raise ValueError(SAY_ONE)
     sid, seq, front = b.get("session_id"), b.get("seq"), b.get("front")
@@ -628,6 +648,7 @@ def say_body(b: Any) -> dict:
         raise ValueError(SAY_ONE)
     if tail is not None and not isinstance(tail, str):
         raise ValueError(SAY_ONE)
+    screen = _say_screen(b.get("screen"))
     out = {"session_id": sid, "seq": seq, "front": front}
     if showing is not None:
         out["showing"] = showing
@@ -642,6 +663,8 @@ def say_body(b: Any) -> dict:
             raise ValueError(SAY_ONE)
         if len(t) > SAY_TEXT_CAP:
             raise ValueError(SAY_TYPED_LONG)
+        if screen is not None:
+            out["screen"] = screen
         return dict(out, by="typed", text=t)
     if sent[0] == "answer":
         if not isinstance(b["answer"], str) or b["answer"] not in ("yes", "no"):
@@ -655,6 +678,8 @@ def say_body(b: Any) -> dict:
         out["after_ms"] = after
     if tail is not None:
         out["tail"] = tail[-SAY_TAIL_CAP:]         # the clip's last words: an echo is its end
+    if screen is not None:
+        out["screen"] = screen
     pcm = b["pcm"]
     if not isinstance(pcm, str):
         raise ValueError(SAY_NOT_AUDIO)
@@ -2235,7 +2260,9 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
         carries {focus: token} and a list page's clips {row, list}; a Review-only session's answer is today's, key for key.
         Such a session's answer also carries `mode` (the row's mode after the turn), and a turn answered without Claude that
         moved the focus itself (the token read just before it is not the one after it) drops an open Claude turn of an earlier
-        seq (`_eager_drop`)."""
+        seq (`_eager_drop`). Calendar edit and Talk (2026-11-28): the optional `screen` ({from, to, day}, sent only from the
+        Calendar tab) is passed to `core.turn` only when sent, which keeps it for an Assist-mode turn alone; a say without it
+        calls `core.turn` exactly as before."""
         t0 = aloud_turns.clock()                     # when the say arrived (monotonic): a turn past turns.SAY_LATE_S writes nothing
         try:
             s = say_body(body)
@@ -2299,7 +2326,7 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
                                  question_seq=s.get("question"), showing=s.get("showing"), after_ms=s.get("after_ms"),
                                  tail=s.get("tail"), t0=t0, wake=sch.wake if sch is not None else None, sentences=sentences,
                                  assistant=_LazyAssistant() if sentences else None, told=_told, review_only=not staged,
-                                 with_strip=False)
+                                 with_strip=False, **({"screen": s["screen"]} if s.get("screen") is not None else {}))
         except Exception as x:                       # noqa: BLE001 - the turn is recorded failed where it could be; a Claude
             print(f"factotum: Review aloud turn failed: {type(x).__name__}", file=sys.stderr)   # turn that opened is closed first
             _turn_failed(sid, seq, type(x).__name__[:60])
