@@ -1453,7 +1453,7 @@ class Assistant:
             t.changed = True                                     # the item changed since it was read: it is read again at the end
         if status == "undone" and name == "focus_undo" and isinstance(d, dict) and isinstance(d.get("say"), str):
             t.undone.append(d["say"])                            # said by the server; not a staged change for the claim tiers
-            if d.get("named") is True:
+            if d.get("whole") is True:
                 t.undone_named = True                            # calendar edit and Talk: its sentence names the whole call
         if name == "assistant_edit" and status in ("refused", "same") and isinstance(d, dict) and isinstance(d.get("said"), str):
             t.edit_said = (d["said"], d.get("day"))              # said by the server only when it is one of its own (`_edit_refusal`)
@@ -2200,8 +2200,9 @@ class Assistant:
             revs = {int(m.get("rev") or 0) for _, _, m in gone if m.get("decides")}
             gone = [(k, e, m) for k, e, m in gone if not m.get("decides") and int(m.get("rev") or 0) not in revs]
         took = [w for k, e, m in gone for w in _back_words(k, e, m, t.today)]
-        yours = [w for k, e, m in mine if k in now and m.get("origin") in ("page", "carry", "said") and now[k][1].get("origin") == "assistant"
-                 and int(now[k][1].get("rev") or 0) > t.rev0 for w in _yours_words(k, e, m, t.today)]
+        calls = set(named["keys"]) if named is not None else set()  # its replacing a row of his is said in its own read-back
+        yours = [w for k, e, m in mine if k in now and k not in calls and m.get("origin") in ("page", "carry", "said")
+                 and now[k][1].get("origin") == "assistant" and int(now[k][1].get("rev") or 0) > t.rev0 for w in _yours_words(k, e, m, t.today)]
         clean = lambda ws: [x for x in (review_mcp.speakable(w, 120, t.today) for w in ws) if x]       # noqa: E731
         return clean(took), clean(yours)
 
@@ -2215,16 +2216,16 @@ class Assistant:
         return ask or None, e
 
     def _named_act(self, t: _Turn, conn) -> dict | None:
-        """Calendar edit and Talk: the session's act recorded by THIS turn's call of assistant_edit (`last_act_json` kind
-        `named`, this seq), read from the database, never from a tool's result; None in Review mode or with none."""
-        if t.mode != "assist":
-            return None
+        """Calendar edit and Talk: the record of THIS turn's one call of assistant_edit, on the turn's own row
+        (`aloud_turns.named_json`, written in the call's write; V3's fix round: never the session's newest act, which an add
+        could replace), read from the database, never from a tool's result; None with none (always so for a turn that opened
+        in Review mode: the tool refuses it)."""
         try:
-            r = conn.execute("SELECT last_act_json FROM aloud_sessions WHERE id = ?", (t.sid,)).fetchone()
+            r = conn.execute("SELECT named_json FROM aloud_turns WHERE session_id = ? AND seq = ?", (t.sid, t.seq)).fetchone()
             la = json.loads(r[0]) if r is not None and r[0] else None
         except Exception:                                        # noqa: BLE001: unreadable: no read-back of its own (the rows
             return None                                          # are then said by the generic read-back)
-        if not isinstance(la, dict) or la.get("kind") != "named" or la.get("seq") != t.seq or not isinstance(la.get("keys"), list):
+        if not isinstance(la, dict) or not isinstance(la.get("keys"), list):
             return None
         return la
 

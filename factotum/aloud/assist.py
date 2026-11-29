@@ -933,6 +933,25 @@ def _undo_named(T: _T) -> None:
     out.reply = [said or SAID["nothing_to_undo"]]
 
 
+def named_of(conn, sid, seq) -> dict | None:
+    """The record of the Claude turn `seq`'s one call of assistant_edit (`aloud_turns.named_json`, written in that call's
+    write), or None. Reads only."""
+    if type(sid) is not int or type(seq) is not int:
+        return None
+    r = conn.execute("SELECT named_json FROM aloud_turns WHERE session_id = ? AND seq = ?", (sid, seq)).fetchone()
+    try:
+        v = json.loads(r[0]) if r is not None and r[0] else None
+    except ValueError:
+        return None
+    return v if isinstance(v, dict) and isinstance(v.get("keys"), list) else None
+
+
+def added_this_turn(conn, sid: int, seq: int) -> bool:
+    """The model's add_task made a task or a card in the Claude turn `seq` (`model_add`'s own one-add test). Reads only."""
+    return conn.execute("SELECT 1 FROM tasks WHERE source_key = ?", (f"add:{_key(sid, seq)}",)).fetchone() is not None or \
+        conn.execute("SELECT 1 FROM cards WHERE session_id = ? AND turn_seq = ?", (sid, seq)).fetchone() is not None
+
+
 def note_named(w, sid: int, act: dict) -> None:
     """The rows of a `named` act (`review_mcp.edit_many`: `keys` put, `dels` taken out) noted as the session's own doing
     (`walk.note_own`) on each walk of the session that holds the task (its current walk and its working list), as focus_edit
@@ -950,12 +969,14 @@ def note_named(w, sid: int, act: dict) -> None:
 
 
 def undo_named(w, sid: int, today: date, *, origin: str) -> str | None:
-    """The session's newest act when it is a `named` one (`mcp_server.assistant_edit`), taken back whole, inside the caller's
-    guarded write: every row it put deleted in one tray write, only while nothing was written to the tray since (its revision
-    is the tray's), each row still carries it, and no hand pressed since; the record cleared in that write whatever happens, so
-    it is taken back once. Answers Factotum's one sentence for it ("Taken back for <name>: <changes>.", or "Taken back the
-    changes to N tasks."), or None (nothing taken back: no such act, or something came since). A row it took out is not put
-    back. The fixed "undo" (`_undo_named`) and the model's focus_undo both call it."""
+    """The session's newest act when it is a `named` one (`mcp_server.assistant_edit`), taken back, inside the caller's guarded
+    write: every row it put that still carries it (its revision, origin `assistant`: a row written again since, by the model's
+    focus_edit say, is no longer the call's and stays) deleted in one tray write, only while no hand pressed since (a tap on
+    the page, an Apply on the screen: the newest act is then his); the record cleared in that write whatever happens, so it is
+    taken back once. Answers Factotum's one sentence for exactly what it took back ("Taken back for <name>: <changes>.", or
+    "Taken back the changes to N tasks."), or None (nothing taken back). A row it took out is not put back. The fixed "undo"
+    (`_undo_named`) and the model's focus_undo both call it. (V3's fix round: an act stands while its rows do, so the model's
+    own focus_edit later in the turn no longer leaves it untakeable.)"""
     la = _last_act(w, sid)
     if not la or la.get("kind") != "named":
         return None
@@ -964,13 +985,13 @@ def undo_named(w, sid: int, today: date, *, origin: str) -> str | None:
     keys = [k for k in la.get("keys") or [] if isinstance(k, str)]
     now = tray.read(w)
     mine = [k for k, _, m in now["entries"] if k in keys and m.get("rev") == la.get("rev") and m.get("origin") == "assistant"]
-    if r is None or r[0] != la.get("presses") or la.get("rev") != now["rev"] or not mine:
+    if r is None or r[0] != la.get("presses") or not mine:
         return None
-    lines, _ = review_mcp.many_lines(w, la, today)                 # read before the rows go
+    lines, _ = review_mcp.many_lines(w, dict(la, keys=mine, backs={}), today)    # what it takes back, read before the rows go
     tray.write(w, [{"del": k} for k in mine], origin)
     note_named(w, sid, {"tasks": la.get("tasks"), "keys": [], "dels": mine})
     if len(lines) == 1:
-        return SAID["undone"].format(name=lines[0][0], what=review_mcp._fit_parts(lines[0][1]))
+        return SAID["undone"].format(name=lines[0][0], what=review_mcp._fit_parts(lines[0][1], review_mcp.MANY_ONE_CAP))
     if len(lines) > 1:
         return review_mcp.SAID["many_undone"].format(n=spoken.count_words(len(lines)))
     return SAID["undone"].format(name=spoken.T["this_task"], what=review_mcp.SAID["s_other"])
@@ -2190,6 +2211,8 @@ def model_add(ctx, args: dict) -> dict:
             if w.execute("SELECT 1 FROM tasks WHERE source_key = ?", (f"add:{_key(sid, seq)}",)).fetchone() or \
                     w.execute("SELECT 1 FROM cards WHERE session_id = ? AND turn_seq = ?", (sid, seq)).fetchone():
                 raise Err(MS["one_add"])
+            if named_of(w, sid, seq) is not None:          # calendar edit and Talk (V3's fix round): a turn that staged changes on
+                raise Err(MS["add_after_edit"])            # named tasks adds nothing, so the call keeps its read-back and "undo"
             h = w.execute("SELECT heard FROM aloud_turns WHERE session_id = ? AND seq = ?", (sid, seq)).fetchone()
             heard = h[0] if h is not None else None
             name = capture.dictated(name_w, heard)
@@ -2405,8 +2428,9 @@ def hand_off(db: str, cfg: dict, today: date, *, session_id: int, seq: int, pres
                 if session.claude_turn(w, session_id) is not None:
                     raise session.Dropped("busy")
                 session.open_claude(w, session_id, seq, presses, T.front_key or "none", focus=T.token)
-                w.execute("UPDATE aloud_turns SET how = 'claude', what = NULL, presses = ?, front = ? WHERE session_id = ? AND seq = ?",
-                          (presses, T.front_key, session_id, seq))
+                w.execute("UPDATE aloud_turns SET how = 'claude', what = NULL, presses = ?, front = ?, "
+                          "claude_mode = (SELECT mode FROM aloud_sessions WHERE id = ?) WHERE session_id = ? AND seq = ?",
+                          (presses, T.front_key, session_id, session_id, seq))     # claude_mode: the mode it opened in (V3's fix round)
                 if isinstance(screen, dict):
                     w.execute("UPDATE aloud_turns SET screen_json = ? WHERE session_id = ? AND seq = ?",
                               (json.dumps(screen, sort_keys=True, separators=(",", ":")), session_id, seq))
