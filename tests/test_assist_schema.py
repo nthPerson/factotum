@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tarfile
 import io
+import copy
 from pathlib import Path
 
 import pytest
@@ -489,6 +490,11 @@ def test_the_connectors_and_the_skills_tools_list_is_bb3ab54s_byte_for_byte(old_
             o_en, n_en = ot[name]["inputSchema"]["properties"]["changes"]["items"]["properties"]["op"]["enum"], nt[name]["inputSchema"]["properties"]["changes"]["items"]["properties"]["op"]["enum"]
             assert n_en == sorted(o_en + ["plan"]), (k, name)
             assert nt[name]["description"].replace(M.PLAN_HELP, "", 1) == ot[name]["description"], (k, name)
+            back = copy.deepcopy(nt[name])                     # the new entry with the two named differences put back is the old entry as a whole
+            back["description"] = ot[name]["description"]
+            back["inputSchema"]["properties"]["changes"]["items"]["properties"]["op"]["enum"] = o_en
+            assert back == ot[name], (k, name)
+            assert [t["name"] for t in json.loads(new[k])["result"]["tools"]].index(name) == olds.index(name), (k, name)
         a, b = _without_tool(_without_tool(new[k], "tasks_stats"), "stats_resume"), old[k]
         for name in cut:
             a, b = _without_tool(a, name), _without_tool(b, name)

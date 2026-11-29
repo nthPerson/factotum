@@ -62,6 +62,11 @@ def test_the_validator_takes_a_plan_and_refuses_what_the_op_would(cfg, tmp_path)
     assert rej == [] and ok[1] == _p("n", today)
     ok, rej, _ = M._validate_changes(ctx, [_p("n", today)])
     assert ok == [] and "must be an integer" in rej[0]
+    before = [_p("n", today), {"op": "create", "fields": {"name": "Made-up later task", "ref": "n"}}]
+    ok, rej, _ = M._validate_changes(ctx, before)
+    assert [c["op"] for c in ok] == ["create"] and "must be an integer" in rej[0]
+    ok, rej, _ = M._validate_changes(ctx, [_p(1.0, today)])
+    assert ok == [] and "must be an integer" in rej[0]
     ok, rej, _ = M._validate_changes(ctx, [_p(1, past), _p(1, far), _p(1, "fri"), {"op": "plan", "task_id": 1, "fields": {}},
                                            _p(4, today), _p(True, today), _p(99, today)])
     assert ok == []
@@ -128,3 +133,13 @@ def test_plan_help_passes_the_forbidden_words():
     assert not [w for w in FORBIDDEN if w in text]
     assert M.PLAN_HELP in M.OPS_HELP and M.OPS_HELP.count(M.PLAN_HELP) == 1
     assert "plan" in M.STAGE_OPS and "plan" in M.CHANGES_SCHEMA["items"]["properties"]["op"]["enum"] and "plan" in chat.CHAT_OPS
+
+
+def test_one_apply_changes_call_creates_a_task_and_plans_it_by_its_ref(cfg, tmp_path):
+    c = _db(tmp_path, 1)
+    day = (definitions.today(cfg) + timedelta(days=3)).isoformat()
+    ctx = _wctx(cfg, tmp_path, apply_writes=True, source="connector")
+    ctx.today = definitions.today(cfg)
+    res = _call(ctx, "apply_changes", changes=[{"op": "create", "fields": {"name": "Made-up planned create", "ref": "n"}}, _p("n", day)])
+    assert res["applied"] == 2 and res["rejected"] == [] and len(res["created"]) == 1
+    assert plans.of(c) == {res["created"][0]["task_id"]: day}
