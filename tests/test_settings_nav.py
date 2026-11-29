@@ -53,8 +53,9 @@ def test_the_tab_row_is_in_the_new_order_everywhere():
     assert list(api.PAGE_TABS) == ORDER
     # Talk stays on the same tabs (stats since task stats 1v: Talk and the stack on the Stats tab), and the selected tab is
     # still scrolled into view on a phone, however it was opened
+    # moved on purpose (calendar edit and Talk, 2026-11-28): Talk and the stack are drawn on the Calendar tab too
     talk = re.search(r"\n  const ALOUD_TALK_TABS = \[([^\]]*)\];", JS).group(1)
-    assert set(re.findall(r"'(\w+)'", talk)) == {"today", "timeline", "projects", "search", "review", "stats"}
+    assert set(re.findall(r"'(\w+)'", talk)) == {"today", "calendar", "timeline", "projects", "search", "review", "stats"}
     assert "if (b.dataset.tab === ui.tab && PHONE() && b.scrollIntoView) b.scrollIntoView({ block: 'nearest', inline: 'center' })" in _fn("render")
 
 

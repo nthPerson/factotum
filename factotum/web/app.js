@@ -116,7 +116,7 @@
   const ALOUD_ASSIST = { talk: 'Talk', talkTitle: 'Talk to Factotum: ask what is overdue or what to do next, then answer by voice or by typing', unsaid: '(not said yet)', remote: 'Talking on {device}', takeOver: 'Take over', close: 'Close', review: 'Review aloud', reviewTitle: 'Back to Review: the item in front is read', typed: 'Ask or answer: what\'s overdue, the second one, done…', choice: 'Say or type: the first, or the second.', status: { none: 'That task is not there any more.', closed: 'That task is closed already.', merged: 'That task was merged into Task-{into}.' }, why: { moved: 'That row moved before the tap: nothing changed.', review_only: 'This session reads Review only: stop it and tap Talk.', not_holder: 'Another device holds the voice.', none: 'Nothing is talking now.' }, moved: 'The assistant moved to {device}', stopped: 'The assistant stopped. Tap Talk to start again.', notStarted: 'Could not start the assistant: ', media: 'Factotum' };
   const ALOUD_FOLLOW = { liveMs: 3000, idleMs: 15000 };
   const ALOUD_OFF_KEYS = ['d', 'x', 's', 't', 'l', 'e'];      // off Review, the keys that act on the focused row (Today's d x s t l and e opening it)
-  const ALOUD_TALK_TABS = ['today', 'timeline', 'projects', 'search', 'review', 'stats'];
+  const ALOUD_TALK_TABS = ['today', 'calendar', 'timeline', 'projects', 'search', 'review', 'stats'];
   // The stack (Task 7): a row's state, a row's date class, and the strip's words, each as the page draws them.
   const ALOUD_ROW = { closed: 'closed since', changed: 'changed since', gone: 'gone', read: 'read', decided: 'staged' };
   const ALOUD_FACT = { overdue: 'overdue', slipped: 'date passed', today: 'today', tomorrow: 'tomorrow' };
@@ -176,13 +176,13 @@
   // Stats stage 3: the resume context's fixed words (Stats tab, "Resume context"); the text itself is the server's, drawn as text.
   const RESUME_WORD = { open: 'Resume context', hide: 'Hide the resume context', head: 'Resume context for {span}', sub: 'Private: built from your own records for the period above. Check it before pasting it anywhere.', loading: 'Building the resume context…', failed: 'The resume context could not be read: {why}', retry: 'Try again', copy: 'Copy', copied: 'Copied.', copyFailed: 'Copying did not work here. Select the text and copy it.', download: 'Download', refused: 'The resume context cannot be built until this is put right in your config file:', conflicts: 'These names would have named a project you do not name in the resume: give the entry a public_name in your tag lists, or retire it.', highlights: 'Highlights for the resume are approved on the public page\'s preview.', previewLink: 'Open the preview' };
   // The Calendar tab (stage 2, design 2026-11-28 §6): every fixed word of the tab; names, titles and labels drawn beside them are others' text, through esc.
-  const CAL_WORD = { title: 'Calendar', today: 'Today', prev: 'Back', next: 'Forward', legend: '✓ named · # counted', legendYear: '✓ shaded · # left out', hardDay: 'hard due date', zooms: { day: 'Day', three: '3 days', week: 'Week', month: 'Month', year: 'Year' }, pills: { due: 'Due', planned: 'Planned', created: 'Created', finished: 'Finished', events: 'Events' }, counts: { dueHard: '⚑ {n} due', dueSoft: '⚐ {n} due', planned: '▸ {n} planned', created: '＋{n} made', finished: '✓ {n} finished', events: '{n} events', event: '1 event' }, more: '+{n} more', moreDue: '+{n} due', morePlanned: '+{n} planned', moreEvents: '+{n} events', moreEvent: '+1 event', kept: 'Events are kept from {from} to {to}.', loading: 'Reading the calendar…', failed: 'The calendar could not be read: {why}', retry: 'Try again', behind: '{n} behind', ahead: '{n} ahead', allDay: 'all day', head: '{day} · {n} planned', headNone: '{day}', notPlanned: 'not planned', dueOn: '⚐ due {day}', dueHardOn: '⚑ due {day}', plannedOn: '▸ planned {day}', kinds: { dueHard: 'Hard due date', dueSoft: 'Soft due date', planned: 'Planned', earlier: 'Planned earlier', plannedToday: 'Planned today', created: 'Created', finished: 'Finished', event: 'Event' }, origin: { recording: 'from a recording', canvas: 'from Canvas', mail: 'from a mail', hand: 'by hand', chat: 'from Chat', claude: 'by Claude', calendar: 'from the calendar', planner: 'by the planner' }, bell: '🔔', made: 'made {day}', finishedOn: '✓ finished {day}', took: 'took {took}', whyNow: 'Why now: {x}', links: { stepAt: 'step {n} of {of} of “{name}”', stepOf: 'a step of “{name}”', steps: '{open} of {total} steps open', waitsOn: 'waits on “{name}”', frees: 'frees “{name}”' }, reminderAt: '{bell} {day}, {time}', noCards: 'No task is named on this day.', rows: { project: 'Project', due: 'Due', created: 'Created', whyNow: 'Why now', planned: 'Planned', linked: 'Linked', reminder: 'Reminder', finished: 'Finished' }, soft: 'soft date', hard: 'hard date', effort: 'effort {e}', noPlan: 'Not on a day yet', earlierPlan: 'planned earlier', open: 'More ▾', less: 'Less ▴', otherLink: 'and 1 other link', otherLinks: 'and {n} other links', otherRem: 'and 1 other reminder', otherRems: 'and {n} other reminders', link: { stepOf: 'Step {n} of {of} of “{name}”', stepAny: 'A step of “{name}”', steps: '{done} of {total} steps done', waitsOn: 'Waits on “{name}”', waitedOn: 'Waited on “{name}”, now closed', frees: 'Frees “{name}”', mergedInto: 'Merged into “{name}”', mergedFrom: 'Merged from “{name}”' }, done: '✓ Done', openTask: 'Open', inGoogle: 'Open in Google Calendar', eventAllDay: 'All day', side: 'Not on a day yet · {n}', sideSub: 'Open tasks with no planned day, most pressing first. Drag one onto a day.', sideSubPhone: 'Tap one to plan it.', showMore: 'Show more', noDate: 'no date', fold: 'Hide', unfold: 'Not on a day yet', bottom: '{n} not on a day yet', planSome: 'Plan some ›', close: 'Close', back: '‹ Back', listHead: '{day} · {kind}', eventLabel: 'Calendar event', selPlanned: '{n} planned', selDue: '{n} due', untilAt: 'until {t}', eventSpan: '{d1}, {t1} – {d2}, {t2}', noHours: 'Nothing at a set hour.', edit: 'Edit ▾', mDue: 'Due date…', mRem: 'Reminder…', mPin: 'Pin to Top', mUnpin: 'Unpin', mSnooze: 'Snooze to tomorrow', mDrop: 'Drop', addDue: 'Add a due date', addRem: 'Add a reminder', changeDue: 'Change the due date', remStaged: 'staged: {label}', dueRemoved: 'due date removed', stPin: 'Pin to Top · staged', stUnpin: 'Unpin · staged', stSnooze: 'Snoozed until {day} · staged', fDue: 'Due date', fSet: 'Set', fRemoveDue: 'Remove due date', fCancel: 'Cancel', fWhen: 'When', fRepeat: 'Repeat', fLabel: 'Label (optional)', fLabelName: 'Label', fAdd: 'Add' };
+  const CAL_WORD = { title: 'Calendar', today: 'Today', prev: 'Back', next: 'Forward', legend: '✓ named · # counted', legendYear: '✓ shaded · # left out', hardDay: 'hard due date', zooms: { day: 'Day', three: '3 days', week: 'Week', month: 'Month', year: 'Year' }, pills: { due: 'Due', planned: 'Planned', created: 'Created', finished: 'Finished', events: 'Events' }, counts: { dueHard: '⚑ {n} due', dueSoft: '⚐ {n} due', planned: '▸ {n} planned', created: '＋{n} made', finished: '✓ {n} finished', events: '{n} events', event: '1 event' }, more: '+{n} more', moreDue: '+{n} due', morePlanned: '+{n} planned', moreEvents: '+{n} events', moreEvent: '+1 event', kept: 'Events are kept from {from} to {to}.', loading: 'Reading the calendar…', failed: 'The calendar could not be read: {why}', retry: 'Try again', behind: '{n} behind', ahead: '{n} ahead', allDay: 'all day', head: '{day} · {n} planned', headNone: '{day}', notPlanned: 'not planned', dueOn: '⚐ due {day}', dueHardOn: '⚑ due {day}', plannedOn: '▸ planned {day}', kinds: { dueHard: 'Hard due date', dueSoft: 'Soft due date', planned: 'Planned', earlier: 'Planned earlier', plannedToday: 'Planned today', created: 'Created', finished: 'Finished', event: 'Event' }, origin: { recording: 'from a recording', canvas: 'from Canvas', mail: 'from a mail', hand: 'by hand', chat: 'from Chat', claude: 'by Claude', calendar: 'from the calendar', planner: 'by the planner' }, bell: '🔔', made: 'made {day}', finishedOn: '✓ finished {day}', took: 'took {took}', whyNow: 'Why now: {x}', links: { stepAt: 'step {n} of {of} of “{name}”', stepOf: 'a step of “{name}”', steps: '{open} of {total} steps open', waitsOn: 'waits on “{name}”', frees: 'frees “{name}”' }, reminderAt: '{bell} {day}, {time}', noCards: 'No task is named on this day.', rows: { project: 'Project', due: 'Due', created: 'Created', whyNow: 'Why now', planned: 'Planned', linked: 'Linked', reminder: 'Reminder', finished: 'Finished' }, soft: 'soft date', hard: 'hard date', effort: 'effort {e}', noPlan: 'Not on a day yet', earlierPlan: 'planned earlier', open: 'More ▾', less: 'Less ▴', otherLink: 'and 1 other link', otherLinks: 'and {n} other links', otherRem: 'and 1 other reminder', otherRems: 'and {n} other reminders', link: { stepOf: 'Step {n} of {of} of “{name}”', stepAny: 'A step of “{name}”', steps: '{done} of {total} steps done', waitsOn: 'Waits on “{name}”', waitedOn: 'Waited on “{name}”, now closed', frees: 'Frees “{name}”', mergedInto: 'Merged into “{name}”', mergedFrom: 'Merged from “{name}”' }, done: '✓ Done', openTask: 'Open', inGoogle: 'Open in Google Calendar', eventAllDay: 'All day', side: 'Not on a day yet · {n}', sideSub: 'Open tasks with no planned day, most pressing first. Drag one onto a day.', sideSubPhone: 'Tap one to plan it.', showMore: 'Show more', noDate: 'no date', fold: 'Hide', unfold: 'Not on a day yet', bottom: '{n} not on a day yet', planSome: 'Plan some ›', close: 'Close', back: '‹ Back', listHead: '{day} · {kind}', eventLabel: 'Calendar event', selPlanned: '{n} planned', selDue: '{n} due', untilAt: 'until {t}', eventSpan: '{d1}, {t1} – {d2}, {t2}', noHours: 'Nothing at a set hour.', edit: 'Edit ▾', mDue: 'Due date…', mRem: 'Reminder…', mPin: 'Pin to Top', mUnpin: 'Unpin', mSnooze: 'Snooze to tomorrow', mDrop: 'Drop', addDue: 'Add a due date', addRem: 'Add a reminder', changeDue: 'Change the due date', remStaged: 'staged: {label}', dueRemoved: 'due date removed', stPin: 'Pin to Top · staged', stUnpin: 'Unpin · staged', stSnooze: 'Snoozed until {day} · staged', fDue: 'Due date', fSet: 'Set', fRemoveDue: 'Remove due date', fCancel: 'Cancel', fWhen: 'When', fRepeat: 'Repeat', fLabel: 'Label (optional)', fLabelName: 'Label', fAdd: 'Add', pickDay: 'Select {day}' };
   // The Calendar tab's state: `zoom`, `pills` (on: named, off: counted; D7), `yearPills` (Year's own: on: shaded, off: left out), `fold` (Task 5's panel) and
   // `ws` (the week's first day, 0 Monday) are kept in this browser under `factotum.calendar`; `anchor` the day the span is built around (the tab opens at
   // today); `res` GET /api/calendar as last answered, `key` the span it answered, `seq` the newest ask (an older answer is dropped); `gen` moved by load()
   // after every Apply and Undo, `resGen` the `gen` the held answer was asked under (calNeeds asks again when they differ); `failed` the key whose ask
   // failed (asked again only by Try again or a new key); `hours` the hour grid's scroll kept across redraws of one view ({key, min}: the minute at its top); `dayMore` the day whose Day view shows every card; `sel` the phone's selected day, `more` the panel's Show more, `pop` the pop-up in front ({kind, id, day, listKind, pinned, more, rect, sel, back}) and `popHtml` its markup as last drawn, `tap` the last click on a chip (the hand-rolled double-click), `hoverT` / `leaveT` the hover's timers, `drag` the drag in progress ({id, from}), `owed` an answer held while a box inside the tab has the focus.
-  const cal = { zoom: 'month', anchor: '', pills: { due: true, planned: true, events: true, created: false, finished: false }, yearPills: { due: true, planned: true, created: true, finished: true, events: false }, fold: false, ws: 0, res: null, key: '', seq: 0, loading: false, error: '', failed: '', gen: 0, resGen: 0, hours: null, dayMore: '', sel: null, more: false, pop: null, popHtml: '', tap: { id: null, at: 0 }, hoverT: 0, leaveT: 0, drag: null, owed: false };
+  const cal = { zoom: 'month', anchor: '', pills: { due: true, planned: true, events: true, created: false, finished: false }, yearPills: { due: true, planned: true, created: true, finished: true, events: false }, fold: false, ws: 0, res: null, key: '', seq: 0, loading: false, error: '', failed: '', gen: 0, resGen: 0, hours: null, dayMore: '', sel: null, more: false, pop: null, popHtml: '', tap: { id: null, at: 0 }, hoverT: 0, leaveT: 0, drag: null, owed: false, pick: null, talkFold: false, talkOn: false };
   try { Object.assign(cal, calClean(JSON.parse(localStorage.getItem('factotum.calendar') || '{}'))); } catch (_) {}
   // The hour grid of Week, 3 days and Day (Task 4): pixels per hour; app.css reads it as --cal-hour, set on the grid by the script.
   const CAL_HOUR_PX = 40;
@@ -4249,7 +4249,8 @@
     if (aloud.state !== 'off' || !(aloud.info && aloud.info.assist)) return;
     const w = aloudWhere();
     let task = Number.isInteger(w.page) ? w.page : null;
-    if (task === null && w.tab !== 'stats' && ui.open && ui.open.size === 1) { const one = [...ui.open][0]; if (Number.isInteger(one)) task = one; }
+    if (task === null && w.tab === 'calendar') task = calTalkTask();
+    else if (task === null && w.tab !== 'stats' && ui.open && ui.open.size === 1) { const one = [...ui.open][0]; if (Number.isInteger(one)) task = one; }
     const opts = { mode: 'assist', tab: w.tab };
     if (task !== null) opts.task_id = task;
     return aloudStart(opts);
@@ -6539,6 +6540,7 @@
     if (body.answer == null && aloud.question && aloud.question.seq != null) body = Object.assign({}, body, { showing: aloud.question.seq });
     const released = aloud.released;      // A8: a reply this page let go rides on the next say of the session, whatever its kind
     if (released != null) body = Object.assign({}, body, { released });
+    if (aloudMode() === 'assist' && aloudWhere().tab === 'calendar') body = Object.assign({}, body, { screen: calScreen() });
     const seq = ++aloud.turnSeq;
     aloud.turn = seq;
     aloudDeaf();
@@ -9758,14 +9760,15 @@
       + `<div class="calzoom" role="group">${zooms}</div><div class="calpills"><span class="callegend">${esc(year ? w.legendYear : w.legend)}</span>${pills}</div></div>${note}`;
   }
   // One day's cell (Month): its number (today's ringed), up to `cap` named lines, "+N more", the counts. On a phone (opts.phone, D15) the cell is a
-  // button that selects the day (data-cal-sel): its number and calMarks, never names.
+  // button that selects the day (data-cal-sel): its number and calMarks, never names. On a desktop (opts.pickable) the cell's own space is the button
+  // that selects it (calPickHtml, under its lines), and the selected day (opts.picked) is ringed.
   function calCellHtml(iso, day, w, opts) {
     const o = opts || {}, d = calDate(iso), num = o.label || d.getDate() === 1 ? d.toLocaleDateString([], { month: 'short', day: 'numeric' }) : String(d.getDate());
     if (o.phone) return `<button type="button" class="calcell calpc${iso < o.today ? ' past' : ''}${iso === o.sel ? ' sel' : ''}" data-cal-sel="${esc(iso)}" aria-label="${esc(dayWords(iso))}">`
       + `<span class="caldn${iso === o.today ? ' today' : ''}">${esc(num)}</span>${calMarks(day)}</button>`;
     const l = calLines(day, o.pills, o.cap === undefined ? 5 : o.cap);
     const more = calOverflowHtml(l.hidden, l.hiddenHard, w, iso);
-    return `<div class="calcell${iso < o.today ? ' past' : ''}" data-cal-day="${esc(iso)}"><button type="button" class="caldn${iso === o.today ? ' today' : ''}" data-cal-goday="${esc(iso)}">${esc(num)}</button>`
+    return `<div class="calcell${iso < o.today ? ' past' : ''}${o.pickable && iso === o.picked ? ' picked' : ''}" data-cal-day="${esc(iso)}">${o.pickable ? calPickHtml(iso, o.picked, w) : ''}<button type="button" class="caldn${iso === o.today ? ' today' : ''}" data-cal-goday="${esc(iso)}">${esc(num)}</button>`
       + l.named.map(line => calLineHtml(line, o.res, w, { day: iso, drag: o.drag })).join('') + more + calCountsHtml(l.counts, w, iso) + '</div>';
   }
   // Month (C4): five rows of seven days from the span's first day (the week's first day), with the weekday names above.
@@ -9878,7 +9881,7 @@
   // named finished and created tasks, in calLines' order with the reminders after the due dates, cut at 8 lines (opts.cap) then the typed overflow (calOverflowHtml; a cut reminder is in "+N more", the Day
   // view of that day); then the counts of the kinds whose pill is off, timed ones included. Week: names on up to two lines; opts.wide (3 days): whole
   // names and calSecond. opts.dayView (Day, whose tasks are cards that carry their times): only the all-day events, the reminders outside the hours
-  // and the counts, and nothing at all when there is none of them.
+  // and the counts, and nothing at all when there is none of them. opts.pickable: the strip's own space selects the day (calPickHtml), ringed when picked.
   function calStripHtml(day, res, w, opts) {
     const o = opts || {}, d = day || {}, iso = o.day || '', tasks = (res && res.tasks) || {}, out = it => !calInGrid(calMin(it && it.time), o.hours);
     const strip = { events: (d.events || []).filter(e => !calTimed(e)), due: (d.due || []).filter(out),
@@ -9892,7 +9895,7 @@
     const lines = named.map(line => calLineHtml(line, res, w, { day: iso, times: true, cls: o.wide ? 'wide' : 'two', drag: o.drag,
       second: o.wide ? calSecond(line, tasks[String(line.item && line.item.id)], w) : '' })).join('');
     const more = calOverflowHtml(cut.hidden, cut.hiddenHard, w, iso);
-    return `<div class="calstrip${o.today && iso < o.today ? ' past' : ''}" data-cal-day="${esc(iso)}">${lines}${more}${calCountsHtml(counts, w, iso)}</div>`;
+    return `<div class="calstrip${o.today && iso < o.today ? ' past' : ''}${o.pickable && iso === o.picked ? ' picked' : ''}" data-cal-day="${esc(iso)}">${o.pickable ? calPickHtml(iso, o.picked, w) : ''}${lines}${more}${calCountsHtml(counts, w, iso)}</div>`;
   }
   // One line in a day's column of the hour grid: a reminder (.calbell, a dashed line, the bell, its time and its task's name) or a timed due date
   // (.calduel, a --crit line, or --warn for a soft date, its flag, time and name), marked staged or gone as a chip is; the label placed by calPoints.
@@ -9939,12 +9942,13 @@
   }
   // Week (seven columns) and 3 days (three wide ones, opts.wide) (D8): a header per day (the day and how many tasks are planned, C10; today's marked;
   // a button to that day's Day view), the "all day" strips, the hour grid. Also the left part of Day (opts.dayView: no header, the strip only when
-  // it holds something; on a phone, opts.phone, a day with nothing in the grid (calGridItems) draws "Nothing at a set hour." in its place).
+  // it holds something; on a phone, opts.phone, a day with nothing in the grid (calGridItems) draws "Nothing at a set hour." in its place). On a
+  // desktop (opts.pickable) the header's space beside its Day button and the strip's own space select the day (calPickHtml); the selected one is ringed.
   function calWeekHtml(res, days, w, opts) {
     const o = opts || {}, n = Math.round((calDate(res.to) - calDate(res.from)) / 86400000) + 1, isos = Array.from({ length: n }, (_, i) => calAdd(res.from, i));
-    const hours = calHours(days, isos, o.pills), so = { pills: o.pills, today: o.today, wide: !!o.wide, dayView: !!o.dayView, cap: o.dayView ? null : undefined, hours, drag: o.drag };
-    const heads = o.dayView ? '' : '<div class="calwh0"></div>' + isos.map(iso => `<button type="button" class="calwh${iso === o.today ? ' today' : ''}${o.today && iso < o.today ? ' past' : ''}" data-cal-goday="${esc(iso)}">`
-      + `${esc(calHeadWords(iso, days[iso], w))}</button>`).join('');
+    const pickable = !!o.pickable && !o.dayView, hours = calHours(days, isos, o.pills), so = { pills: o.pills, today: o.today, wide: !!o.wide, dayView: !!o.dayView, cap: o.dayView ? null : undefined, hours, drag: o.drag, pickable, picked: o.picked };
+    const head = iso => `<button type="button" class="calwh${iso === o.today ? ' today' : ''}${o.today && iso < o.today ? ' past' : ''}" data-cal-goday="${esc(iso)}">${esc(calHeadWords(iso, days[iso], w))}</button>`;
+    const heads = o.dayView ? '' : '<div class="calwh0"></div>' + isos.map(iso => pickable ? `<div class="calwhd${iso === o.picked ? ' picked' : ''}">${calPickHtml(iso, o.picked, w)}${head(iso)}</div>` : head(iso)).join('');
     const strips = isos.map(iso => calStripHtml(days[iso], res, w, Object.assign({}, so, { day: iso })));
     const row = strips.some(Boolean) ? `<div class="calsg">${esc(w.allDay)}</div>` + strips.join('') : '';
     const bare = o.dayView && o.phone && !calGridItems(days[isos[0]], hours, o.pills);
@@ -10051,6 +10055,7 @@
   function renderCalendar() {
     if (!cal.anchor) cal.anchor = data.today;
     cal.owed = false;
+    if (!calTalking()) cal.talkFold = false;
     const q = calQuery(cal.zoom, cal.anchor, cal.ws);
     if (calNeeds(q)) calLoad(q);
     const w = CAL_WORD, res = cal.res && cal.key === q.key ? cal.res : null, failed = cal.error && cal.failed === q.key;
@@ -10058,7 +10063,9 @@
     let body, bar = '';
     if (!res) body = failed ? err : `<div class="empty">${esc(w.loading)}</div>`;
     else {
-      const phone = PHONE(), opts = { phone, today: data.today, pills: cal.pills, ws: cal.ws, dayMore: cal.dayMore, zoom: cal.zoom, drag: !phone && !TOUCH(), staged, pick: calPickFor(), due: calPickFor('due'), rem: calPickFor('rem'), menu: cal.cardMenu };
+      if (cal.pick && (cal.pick < res.from || cal.pick > res.to)) cal.pick = null;
+      const phone = PHONE(), opts = { phone, today: data.today, pills: cal.pills, ws: cal.ws, dayMore: cal.dayMore, zoom: cal.zoom, drag: !phone && !TOUCH(), staged, pick: calPickFor(), due: calPickFor('due'), rem: calPickFor('rem'), menu: cal.cardMenu,
+        pickable: !phone, picked: cal.pick };
       if (cal.zoom === 'year') body = err + calYearHtml(res, w, Object.assign({}, opts, { pills: cal.yearPills }));
       else {
         const days = calLay(res, staged, data.today);
@@ -10092,7 +10099,8 @@
     on('[data-cal-month]', away(ds => { cal.zoom = 'month'; cal.anchor = ds.calMonth + '-01'; calSave(); render(); }));
     on('[data-cal-cards]', ds => { cal.dayMore = ds.calCards; render(); });
     on('[data-cal-sel]', away(ds => { cal.sel = ds.calSel; render(); }));
-    on('[data-cal-fold]', () => { cal.fold = !cal.fold; calSave(); render(); });
+    on('[data-cal-fold]', () => { if (calTalking()) cal.talkFold = !cal.talkFold; else { cal.fold = !cal.fold; calSave(); } render(); });
+    on('[data-cal-pick]', ds => calPickDay(ds.calPick));
     on('[data-cal-showmore]', () => { cal.more = true; render(); });
     on('[data-cal-sheet]', () => calPopOpen({ kind: 'unplanned', id: '', day: '' }, true));
     on('[data-cal-done]', ds => act(+ds.calDone, 'done'));
@@ -10640,7 +10648,7 @@
     const o = opts || {};
     if (!res || !res.unplanned) return '';
     const u = calUnplanned(res, o.staged || new Map());
-    if (cal.fold) return `<aside class="calside folded" data-cal-drop="panel"><button type="button" class="calunfold" data-cal-fold aria-expanded="false">${esc(w.unfold)} · ${u.n}</button></aside>`;
+    if (calTalking() ? !cal.talkFold : cal.fold) return `<aside class="calside folded" data-cal-drop="panel"><button type="button" class="calunfold" data-cal-fold aria-expanded="false">${esc(w.unfold)} · ${u.n}</button></aside>`;
     return `<aside class="calside" data-cal-drop="panel"><div class="calsideh"><b>${esc(calFill(w.side, { n: u.n }))}</b><button type="button" class="calfold" data-cal-fold aria-expanded="true">${esc(w.fold)}</button></div>`
       + `<p class="calsub">${esc(o.drag ? w.sideSub : w.sideSubPhone)}</p><div class="calsidel">${calSideLines(res, u, w, o)}</div></aside>`;
   }
@@ -10701,11 +10709,59 @@
   // A drag of the page ended (dropped or not): the Calendar tab's drag in progress is forgotten, even when a redraw took its chip away mid-drag and
   // the chip's own dragend never came.
   function calDragDone() { cal.drag = null; }
+  // The button that selects a day on a desktop (O7): a Month cell's own space, a Week or 3 days header's space beside its Day button, a strip's own
+  // space (app.css lays it under the day's lines, so a chip, a count, the number and an overflow keep their clicks); pressed on the selected day.
+  function calPickHtml(iso, picked, w) {
+    return `<button type="button" class="calpick" data-cal-pick="${esc(iso)}" aria-pressed="${iso === picked ? 'true' : 'false'}" aria-label="${esc(calFill(w.pickDay, { day: dayWords(iso) }))}"></button>`;
+  }
+  // A click on a day's own space: selects it, or lets it go when it is the selected one; sends nothing. A pinned pop-up open then is what the click
+  // closes (calDocClick, after this), and no day is selected; a pop-up shown by hover goes and the day is selected.
+  function calPickDay(iso) {
+    if (!PLAN_DAY.test(String(iso))) return;
+    if (cal.pop && cal.pop.pinned) return;
+    if (cal.pop) calPopDrop();
+    cal.pick = cal.pick === iso ? null : iso;
+    render();
+  }
+  // Whether a session of the voice talks beside the page: the page body's class assist-on, which the stack sets while it is drawn.
+  function calTalking() {
+    const b = document.body;
+    return !!(b && b.classList && typeof b.classList.contains === 'function' && b.classList.contains('assist-on'));
+  }
+  // The page body's classes changed (a MutationObserver, registered at load): when the talking began or ended the tab is drawn again, so
+  // "Not on a day yet" folds while a session talks and comes back as he left it after; his unfolding during the session (cal.talkFold) is forgotten.
+  function calTalkSeen() {
+    const on = calTalking();
+    if (on === cal.talkOn) return;
+    cal.talkOn = on;
+    if (!on) cal.talkFold = false;
+    if (ui.tab === 'calendar' && ui.page === null) afterPress('calendar', calRedraw);
+  }
+  // What the Calendar tab shows, for a turn of the voice (L7): undefined unless the tab is in front with no task page over it and an answer is drawn
+  // (the answer held is for the span the tab asks); else {from, to, day}, day the first inside the span of: the selected day (cal.pick; on a phone's
+  // Month and Week the day drawn selected: cal.sel, else today, else the span's first day), a pinned pop-up's day, Day view's day; else null.
+  function calScreen() {
+    const iso = /^\d{4}-\d{2}-\d{2}$/, res = cal.res;
+    if (ui.tab !== 'calendar' || ui.page !== null || !res || !cal.anchor || cal.key !== calQuery(cal.zoom, cal.anchor, cal.ws).key) return undefined;
+    if (!iso.test(String(res.from)) || !iso.test(String(res.to)) || res.from > res.to) return undefined;
+    const inSpan = d => typeof d === 'string' && iso.test(d) && d >= res.from && d <= res.to;
+    let phone = false; try { phone = PHONE(); } catch (_) {}
+    const sel = phone && (cal.zoom === 'month' || cal.zoom === 'week') ? [cal.sel, data.today, res.from].find(inSpan) : null;
+    const day = [phone ? sel : cal.pick, cal.pop && cal.pop.pinned ? cal.pop.day : null, cal.zoom === 'day' ? res.from : null].find(inSpan);
+    return { from: res.from, to: res.to, day: day === undefined ? null : day };
+  }
+  // The task Talk brings into focus on the Calendar tab (O6): the pinned pop-up's task; else null (a row left open on another tab is not his subject here).
+  function calTalkTask() {
+    const p = cal.pop;
+    return ui.tab === 'calendar' && ui.page === null && p && p.pinned && p.kind === 'task' && Number.isInteger(p.id) ? p.id : null;
+  }
   // The Calendar tab's document listeners (calKey, calDocClick, calDragDone), registered once at load; they name nothing of the voice controller.
   document.addEventListener('keydown', calKey);
   document.addEventListener('click', calDocClick);
   document.addEventListener('dragend', calDragDone);
   document.addEventListener('drop', calDragDone);
+  // The page body's classes watched for the voice's assist-on (calTalkSeen), registered once at load; it names nothing of the voice controller.
+  if (typeof MutationObserver === 'function' && document.body) new MutationObserver(calTalkSeen).observe(document.body, { attributes: true, attributeFilter: ['class'] });
   // An answer from the list: one batch through the task's time route ({bucket, how: 'later'}), said "Saved" with an Undo that names that
   // batch (the Apply's Undo, lastBatch, is left as it was); a 409 is a task not finished any more. Then the list and the panels read again.
   async function statsAnswer(id, bucket) {

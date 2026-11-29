@@ -823,6 +823,19 @@ EQUIVALENT = [
     ("Talk's start takes a row left open on Stats", "controller", "task === null && w.tab !== 'stats' && ui.open", "task === null && ui.open",
      "no Review aloud script presses Talk, so the differential cannot see this line; "
      "tests/test_stats_talk_page.py::test_talk_on_stats_brings_no_row_into_focus runs it", "whole_session/switch_off"),
+    # calendar edit and Talk (2026-11-28), Task P3: Talk on the Calendar tab and the screen in a turn, the controller's three edits (design §4.5)
+    ("Talk's tabs without calendar", "controller", "ALOUD_TALK_TABS = ['today', 'calendar', 'timeline',", "ALOUD_TALK_TABS = ['today', 'timeline',",
+     "no Review aloud script visits the Calendar tab, so the differential cannot see this line; "
+     "tests/test_calendar_talk_page.py::test_talk_and_the_stack_are_drawn_on_calendar runs it", "whole_session/switch_off"),
+    ("Talk's start on Calendar takes a row left open elsewhere", "controller",
+     "    if (task === null && w.tab === 'calendar') task = calTalkTask();\n    else if (task === null && w.tab !== 'stats'", "    if (task === null && w.tab !== 'stats'",
+     "no Review aloud script presses Talk, so the differential cannot see this line; "
+     "tests/test_calendar_talk_page.py::test_talk_brings_the_pinned_pop_ups_task_into_focus_and_no_row_left_open_elsewhere runs it", "whole_session/switch_off"),
+    ("a say sends no screen from Calendar", "controller",
+     "    if (aloudMode() === 'assist' && aloudWhere().tab === 'calendar') body = Object.assign({}, body, { screen: calScreen() });\n", "",
+     "no Review aloud script sends a turn in Assist mode from the Calendar tab, so the differential cannot see this line; "
+     "tests/test_calendar_talk_page.py::test_a_turn_from_calendar_carries_the_screen and ::test_a_turn_from_any_other_tab_is_byte_for_byte_as_before run it",
+     "whole_session/switch_off"),
     ("R03b a clip played one microtask later", "controller", "    a.src = url;\n    try { const p = a.play();", "    a.src = url; await null;\n    try { const p = a.play();",
      "aloudPlayNext is already past its last await; one more microtask before play() lets nothing run in between that the page or a "
      "browser could see (no event fires in it)", "whole_session/switch_off"),
