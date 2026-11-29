@@ -3,7 +3,7 @@
   'use strict';
   const PLAUD = 'https://web.plaud.ai/file/';
   const NOTION = 'https://app.notion.com/p/';
-  const TABS = ['today', 'review', 'chat', 'search', 'timeline', 'projects', 'stats', 'log', 'settings'];
+  const TABS = ['today', 'review', 'chat', 'search', 'timeline', 'calendar', 'projects', 'stats', 'log', 'settings'];
 
   let data = { tasks: [], projects: [], today: new Date().toISOString().slice(0, 10), top_cap: 7 };
   let settings = null;      // /api/settings payload
@@ -175,6 +175,14 @@
   const stv = { p: { period: 'this_month', from: '', to: '', compare: false, split: 'none' }, res: null, list: null, loading: false, error: '', seq: 0, at: 0, tables: new Set(), listAll: false, listAnswered: false, canvasDays: 100, more: false, publish: false, resume: { open: false, res: null, key: null, q: '', loading: false, busy: false, error: '', seq: 0, msg: '' } };
   // Stats stage 3: the resume context's fixed words (Stats tab, "Resume context"); the text itself is the server's, drawn as text.
   const RESUME_WORD = { open: 'Resume context', hide: 'Hide the resume context', head: 'Resume context for {span}', sub: 'Private: built from your own records for the period above. Check it before pasting it anywhere.', loading: 'Building the resume context…', failed: 'The resume context could not be read: {why}', retry: 'Try again', copy: 'Copy', copied: 'Copied.', copyFailed: 'Copying did not work here. Select the text and copy it.', download: 'Download', refused: 'The resume context cannot be built until this is put right in your config file:', conflicts: 'These names would have named a project you do not name in the resume: give the entry a public_name in your tag lists, or retire it.', highlights: 'Highlights for the resume are approved on the public page\'s preview.', previewLink: 'Open the preview' };
+  // The Calendar tab (stage 2, design 2026-11-28 §6): every fixed word of the tab; names, titles and labels drawn beside them are others' text, through esc.
+  const CAL_WORD = { title: 'Calendar', today: 'Today', prev: 'Back', next: 'Forward', legend: '✓ named · # counted', zooms: { day: 'Day', three: '3 days', week: 'Week', month: 'Month', year: 'Year' }, pills: { due: 'Due', planned: 'Planned', created: 'Created', finished: 'Finished', events: 'Events' }, counts: { dueHard: '⚑ {n} due', dueSoft: '⚐ {n} due', planned: '▸ {n} planned', created: '＋{n} made', finished: '✓ {n} finished', events: '{n} events', event: '1 event' }, more: '+{n} more', kept: 'Events are kept from {from} to {to}.', loading: 'Reading the calendar…', failed: 'The calendar could not be read: {why}', retry: 'Try again', behind: '{n} behind', ahead: '{n} ahead' };
+  // The Calendar tab's state: `zoom`, `pills` (on: named, off: counted; D7), `fold` (Task 5's panel) and `ws` (the week's first day, 0 Monday) are kept in
+  // this browser under `factotum.calendar`; `anchor` the day the span is built around (the tab opens at today); `res` GET /api/calendar as last answered,
+  // `key` the span it answered, `seq` the newest ask (an older answer is dropped), `stale` set by load() and read by calNeeds; `failed` the key whose ask
+  // failed (asked again only by Try again or a new key); `sel`, `more`, `pop`, `tap`, `hoverT`, `leaveT` are Task 5's (the phone's day, Show more, the pop-up).
+  const cal = { zoom: 'month', anchor: '', pills: { due: true, planned: true, events: true, created: false, finished: false }, fold: false, ws: 0, res: null, key: '', seq: 0, loading: false, error: '', failed: '', stale: false, sel: null, more: false, pop: null, tap: { id: null, at: 0 }, hoverT: 0, leaveT: 0 };
+  try { Object.assign(cal, calClean(JSON.parse(localStorage.getItem('factotum.calendar') || '{}'))); } catch (_) {}
   // Settings → Stats' tags section (stage 1b, Task 6): the way chosen per offer, the open accept box (its text is in `draft`), a refusal's words per place, the tap in flight, Check tags' cards and answers until saved, the last sitting's line, the poll's timer, the full view (GET /api/stats/tags) and its read.
   const tgs = { way: {}, box: null, msg: {}, busy: '', check: null, done: '', poll: 0, view: null, readAt: 0, reading: false, readErr: '' };
   // Stats stage 2 (Task 5): the public work record's fixed words (the preview at /stats/publish, Publish and Download, highlights, Settings → Stats'
@@ -870,6 +878,7 @@
     find.cache.clear(); if (find.done) find.done.clear(); find.found = null;      // a search answered before this load may be out of date
     srch.stale = true;      // the Search tab asks again when it is next drawn
     stv.at = 0;      // so does the Stats tab (stage 1s): an Apply or an Undo may have changed what it counts
+    cal.stale = true;      // so does the Calendar tab (stage 2): an Apply or an Undo may move its marks
     detailGen++; detailCache.forEach(d => { d.stale = true; });      // an opened task keeps what it shows until its new answer arrives
     try { pending = (await api('/api/proposals')).proposals; } catch (_) { pending = []; }
     try { summary = await api('/api/summary'); } catch (_) { summary = null; }
@@ -2460,7 +2469,7 @@
     const bar = document.querySelector('header.bar'); if (bar) document.documentElement.style.setProperty('--bar-h', bar.offsetHeight + 'px');
     renderRail();
     const p = document.getElementById('panel');
-    const fns = { today: renderToday, timeline: renderTimeline, projects: renderProjects, review: renderReview, search: renderSearch, stats: renderStats, chat: renderChat, log: renderLog, settings: settingsPage };
+    const fns = { today: renderToday, timeline: renderTimeline, projects: renderProjects, review: renderReview, search: renderSearch, calendar: renderCalendar, stats: renderStats, chat: renderChat, log: renderLog, settings: settingsPage };
     const held = heldDraftBox(p);
     taskPlacesDrawn.clear(); editorsDrawn.clear();
     if (ui.tab !== 'review' || ui.page !== null) stopFollow();      // renderReview starts it again
@@ -9518,6 +9527,279 @@
     panel.querySelectorAll('[data-rs]').forEach(b => b.onclick = () => resumeTap(b.dataset.rs));
     panel.querySelectorAll('[data-stmore]').forEach(d => d.addEventListener('toggle', () => { stv.more = d.open; }));
   }
+  // ---------- the Calendar tab (stage 2, design 2026-11-28 §6) ----------
+  // What this browser keeps of the tab (pure): {zoom, pills, fold, ws}, each only when valid; the pills are the five, each a bool or D7's
+  // first state; never the anchor (the tab opens at today). Called at load from the line after `cal`: it reads nothing declared below it.
+  function calClean(o) {
+    const out = {}, first = { due: true, planned: true, events: true, created: false, finished: false };
+    if (!o || typeof o !== 'object') return out;
+    if (['day', 'three', 'week', 'month', 'year'].includes(o.zoom)) out.zoom = o.zoom;
+    if (o.pills && typeof o.pills === 'object') { out.pills = {}; for (const k of Object.keys(first)) out.pills[k] = typeof o.pills[k] === 'boolean' ? o.pills[k] : first[k]; }
+    if (typeof o.fold === 'boolean') out.fold = o.fold;
+    if (Number.isInteger(o.ws) && o.ws >= 0 && o.ws <= 6) out.ws = o.ws;
+    return out;
+  }
+  // The one key the tab writes in this browser.
+  function calSave() {
+    try { localStorage.setItem('factotum.calendar', JSON.stringify({ zoom: cal.zoom, pills: cal.pills, fold: cal.fold, ws: cal.ws })); } catch (_) {}
+  }
+  // An ISO day as a Date at local noon (never UTC midnight, which is the day before west of Greenwich).
+  function calDate(iso) { return new Date(String(iso) + 'T12:00:00'); }
+  // A Date as its local ISO day.
+  function calIso(d) { return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; }
+  // An ISO day moved by n days, by the calendar (a change of clocks moves nothing).
+  function calAdd(iso, n) { const d = calDate(iso); d.setDate(d.getDate() + n); return calIso(d); }
+  // A fixed sentence with its {placeholders} put in by function, so a "$&" in a value is drawn as written.
+  function calFill(s, vals) { return String(s).replace(/\{(\w+)\}/g, (m, k) => (k in vals ? String(vals[k]) : m)); }
+  // A day in words with its year: "Nov 28, 2026".
+  function calLongDay(iso) { return calDate(iso).toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' }); }
+  // The span a zoom shows around the anchor day (pure): day; three days; the week holding it (ws its first day, 0 Monday); Month's five weeks (C4:
+  // the week before the anchor's, that week and three after); the calendar year.
+  function calSpan(zoom, anchor, ws) {
+    if (zoom === 'year') { const y = calDate(anchor).getFullYear(); return { from: `${y}-01-01`, to: `${y}-12-31` }; }
+    if (zoom === 'day') return { from: anchor, to: anchor };
+    if (zoom === 'three') return { from: anchor, to: calAdd(anchor, 2) };
+    const mon = (calDate(anchor).getDay() + 6) % 7, first = calAdd(anchor, -((mon - (ws || 0) + 7) % 7));
+    return zoom === 'week' ? { from: first, to: calAdd(first, 6) } : { from: calAdd(first, -7), to: calAdd(first, 27) };
+  }
+  // The anchor after an arrow (pure): a day, three days, a week, four weeks, or a year (Feb 29 becomes Feb 28).
+  function calMove(zoom, anchor, dir) {
+    if (zoom === 'year') {
+      const d = calDate(anchor), y = d.getFullYear() + dir, m = d.getMonth(), last = new Date(y, m + 1, 0, 12).getDate();
+      return calIso(new Date(y, m, Math.min(d.getDate(), last), 12));
+    }
+    return calAdd(anchor, dir * ({ day: 1, three: 3, week: 7, month: 28 }[zoom] || 28));
+  }
+  // The span in words (pure): "Sat Nov 28, 2026", "2026", "Nov 16 – Dec 20, 2026" or "Dec 28, 2026 – Jan 31, 2027".
+  function calSpanWords(zoom, from, to) {
+    const a = calDate(from), b = calDate(to), md = d => d.toLocaleDateString([], { month: 'short', day: 'numeric' });
+    if (zoom === 'year') return String(a.getFullYear());
+    if (zoom === 'day') return a.toLocaleDateString([], { weekday: 'short' }) + ' ' + md(a) + ', ' + a.getFullYear();
+    return a.getFullYear() === b.getFullYear() ? `${md(a)} – ${md(b)}, ${b.getFullYear()}` : `${md(a)}, ${a.getFullYear()} – ${md(b)}, ${b.getFullYear()}`;
+  }
+  // The read a zoom needs (pure): the span, the detail (Year reads counts) and the key the answer is held under.
+  function calQuery(zoom, anchor, ws) {
+    const s = calSpan(zoom, anchor, ws), detail = zoom === 'year' ? 'counts' : 'days';
+    return { from: s.from, to: s.to, detail, key: `${s.from}|${s.to}|${detail}` };
+  }
+  // Whether to ask GET /api/calendar for q: no answer, another span, an Apply or Undo since (cal.stale), or a tray revision the answer was not laid
+  // over. Never while an ask is out, and never again after a failed ask of the same span until Try again or another span (no loop).
+  function calNeeds(q) {
+    if (cal.loading) return false;
+    if (cal.failed && cal.failed === q.key) return false;
+    return !cal.res || cal.key !== q.key || cal.stale || (+cal.res.rev || 0) < (+tray.rev || 0);
+  }
+  // One read of the calendar; an older ask's answer is dropped. A week start that differs from the one kept is kept (the next draw asks its span).
+  async function calLoad(q) {
+    const seq = ++cal.seq;
+    cal.loading = true;
+    let res;
+    try { res = await api('/api/calendar?' + new URLSearchParams({ from: q.from, to: q.to, detail: q.detail }).toString()); }
+    catch (e) {
+      if (seq !== cal.seq) return;
+      cal.loading = false;
+      if (e && e.message === 'signed out') return;
+      cal.error = (e && (e.detail || e.message)) || 'no answer';
+      cal.failed = q.key;
+      afterPress('calendar', calRedraw);
+      return;
+    }
+    if (seq !== cal.seq) return;
+    Object.assign(cal, { res, key: q.key, loading: false, stale: false, error: '', failed: '' });
+    if (res && Number.isInteger(res.week_start) && res.week_start >= 0 && res.week_start <= 6 && res.week_start !== cal.ws) { cal.ws = res.week_start; calSave(); }
+    afterPress('calendar', calRedraw);
+  }
+  // An answer arrived: the tab drawn again while it is in front. With something typed elsewhere only the tab's own box is drawn again in place, so
+  // no box anywhere loses its text and the answer is not held back by a draft.
+  function calRedraw() {
+    if (ui.tab !== 'calendar' || ui.page !== null) return;
+    if (!typingNow()) { render(); return; }
+    const el = document.querySelector('#panel .cal');
+    if (!el) return;
+    el.outerHTML = renderCalendar();
+    wireCalendar(document.getElementById('panel'));
+  }
+  // The answer's days with the page's own staged rows laid over at once (C15), never changing `res`: a staged plan (`<id>:plan`, op plan) moves
+  // the task's planned line to its day, inside the span, marked staged (a null day clears it; a day outside the span only takes it away); a staged
+  // Done or Drop (the bare id) marks every line of the task gone. Created and finished come back as {id, gone} like the others.
+  function calLay(res, stagedMap, today) {
+    const src = (res && res.days) || {}, tasks = (res && res.tasks) || {}, out = {};
+    const blank = () => ({ events: [], due: [], planned: [], finished: [], created: [], reminders: [] });
+    for (const [d, v] of Object.entries(src)) {
+      const o = blank();
+      for (const k of Object.keys(o)) o[k] = (v[k] || []).map(it => (k === 'created' || k === 'finished') && typeof it !== 'object' ? { id: it, gone: !!(tasks[String(it)] && tasks[String(it)].gone) } : Object.assign({}, it));
+      out[d] = o;
+    }
+    const gone = new Set();
+    for (const [key, e] of (stagedMap || new Map())) {
+      if (!e || typeof e !== 'object') continue;
+      const m = /^(\d+):plan$/.exec(String(key));
+      if (m && e.op === 'plan' && tasks[m[1]]) {
+        const id = +m[1], day = e.fields ? e.fields.day : undefined;
+        if (!(day === null || (typeof day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(day)))) continue;
+        for (const o of Object.values(out)) o.planned = o.planned.filter(it => it.id !== id);
+        if (day !== null && day >= res.from && day <= res.to) { if (!out[day]) out[day] = blank(); out[day].planned.push({ id, earlier: day < today, staged: true, gone: false }); }
+      } else if (/^\d+$/.test(String(key)) && (e.op === 'done' || e.op === 'drop')) gone.add(+key);
+    }
+    if (gone.size) for (const o of Object.values(out)) for (const k of ['due', 'planned', 'finished', 'created']) o[k].forEach(it => { if (gone.has(it.id)) it.gone = true; });
+    return out;
+  }
+  // A day's lines (pure, D7): each kind whose pill is on named, in the order events, due, planned, finished, created, cut at `cap` (the rest is
+  // `more`); each kind whose pill is off counted (due: hard when any is); a kind with nothing that day neither named nor counted.
+  function calLines(day, pills, cap) {
+    const all = [], counts = [], d = day || {};
+    for (const k of ['events', 'due', 'planned', 'finished', 'created']) {
+      const list = d[k] || [];
+      if (!list.length) continue;
+      if (pills && pills[k]) list.forEach(item => all.push({ kind: k === 'events' ? 'event' : k, item }));
+      else counts.push({ kind: k, n: list.length, hard: k === 'due' && list.some(it => it && it.hard) });
+    }
+    const n = cap == null ? all.length : cap;
+    return { named: all.slice(0, n), more: Math.max(0, all.length - n), counts };
+  }
+  // A day's counts at its foot, each a button (Task 5 lists the day's tasks of that kind from it).
+  function calCountsHtml(counts, w, day) {
+    if (!counts || !counts.length) return '';
+    const one = c => {
+      const [cls, s] = c.kind === 'due' ? (c.hard ? ['c-dh', w.counts.dueHard] : ['c-ds', w.counts.dueSoft]) : c.kind === 'planned' ? ['c-pl', w.counts.planned]
+        : c.kind === 'finished' ? ['c-fi', w.counts.finished] : c.kind === 'created' ? ['c-cr', w.counts.created] : ['c-ev', c.n === 1 ? w.counts.event : w.counts.events];
+      return `<button type="button" class="calcount ${cls}" data-cal-count="${esc(c.kind)}:${esc(day || '')}">${esc(calFill(s, { n: c.n }))}</button>`;
+    };
+    return `<div class="calfoot">${counts.map(one).join('')}</div>`;
+  }
+  // One named line (D10: the task's own name, cut by CSS). Every name and title through esc; data-cal-id, -kind and -day for Task 5's pop-up and drag.
+  function calLineHtml(line, res, w, opts) {
+    const o = opts || {}, it = line.item, day = esc(o.day || '');
+    if (line.kind === 'event') {
+      const t = it.all_day || !it.start ? '' : `<b class="calt">${esc(it.start)}</b>`;
+      return `<div class="calln k-ev" data-cal-id="${esc(it.id)}" data-cal-kind="event" data-cal-day="${day}">${t}<span class="calnm">${esc(it.title)}</span></div>`;
+    }
+    const id = it && typeof it === 'object' ? it.id : it, t = ((res && res.tasks) || {})[String(id)] || null;
+    const name = t && t.name ? t.name : 'Task-' + id, sf = (t && t.staged_fields) || [];
+    let cls, glyph, tail = '';
+    if (line.kind === 'due') { cls = it.hard ? 'k-dh' : 'k-ds'; glyph = it.hard ? '⚑' : '⚐'; if (it.time) tail = `<small class="calt">${esc(it.time)}</small>`; }
+    else if (line.kind === 'planned') { cls = it.earlier ? 'k-pe' : 'k-pl'; glyph = '▸'; if (t && t.effort) tail = `<small>${esc(t.effort)}</small>`; }
+    else if (line.kind === 'created') { cls = 'k-cr' + (t && t.status && t.status !== 'open' ? ' closed' : ''); glyph = '＋'; }
+    else { cls = 'k-fi'; glyph = '✓'; }
+    const gone = !!(it && it.gone), staged = gone || !!(it && it.staged) || sf.includes('name') || (line.kind === 'planned' && sf.includes('effort'));
+    const mark = gone ? ' staged gone' : staged ? ' staged' : '';
+    return `<div class="calln ${cls}${mark}" data-cal-id="${esc(id)}" data-cal-kind="${line.kind}" data-cal-day="${day}"><span class="calnm">${glyph} ${esc(name)}</span>${tail}</div>`;
+  }
+  // The bar: ‹ Today › and the span in words, the zoom control, the pills (Events only when the calendar is on) with the legend; under it, once,
+  // the sentence that says how far events are kept when the span leaves it.
+  function calBarHtml(res, w, q) {
+    const zooms = ['day', 'three', 'week', 'month', 'year'].map(z => `<button type="button" data-cal-zoom="${z}" aria-pressed="${cal.zoom === z}">${esc(w.zooms[z])}</button>`).join('');
+    const kinds = ['due', 'planned', 'created', 'finished'].concat(res && res.events_on ? ['events'] : []);
+    const pills = kinds.map(k => { const on = !!cal.pills[k]; return `<button type="button" data-cal-pill="${k}" aria-pressed="${on}"><span aria-hidden="true">${on ? '✓' : '#'}</span> ${esc(w.pills[k])}</button>`; }).join('');
+    const k = res && res.events_on && res.kept, note = k && k.from && k.to && (q.from < k.from || q.to > k.to)
+      ? `<p class="calnote">${esc(calFill(w.kept, { from: calLongDay(k.from), to: calLongDay(k.to) }))}</p>` : '';
+    return `<div class="calbar"><div class="calnav"><button type="button" class="btn small" data-cal-nav="prev" aria-label="${esc(w.prev)}" title="${esc(w.prev)}">‹</button>`
+      + `<button type="button" class="btn small" data-cal-nav="today">${esc(w.today)}</button><button type="button" class="btn small" data-cal-nav="next" aria-label="${esc(w.next)}" title="${esc(w.next)}">›</button>`
+      + `<span class="calspan">${esc(calSpanWords(cal.zoom, q.from, q.to))}</span></div>`
+      + `<div class="calzoom" role="group">${zooms}</div><div class="calpills"><span class="callegend">${esc(w.legend)}</span>${pills}</div></div>${note}`;
+  }
+  // One day's cell (Month, and Day, 3 days and Week until Task 4): its number (today's ringed), up to `cap` named lines, "+N more", the counts.
+  function calCellHtml(iso, day, w, opts) {
+    const o = opts || {}, d = calDate(iso), num = o.label || d.getDate() === 1 ? d.toLocaleDateString([], { month: 'short', day: 'numeric' }) : String(d.getDate());
+    const l = calLines(day, o.pills, o.cap == null ? 5 : o.cap);
+    const more = l.more ? `<button type="button" class="calmore" data-cal-more="${esc(iso)}">${esc(calFill(w.more, { n: l.more }))}</button>` : '';
+    return `<div class="calcell${iso < o.today ? ' past' : ''}" data-cal-day="${esc(iso)}"><button type="button" class="caldn${iso === o.today ? ' today' : ''}" data-cal-goday="${esc(iso)}">${esc(num)}</button>`
+      + l.named.map(line => calLineHtml(line, o.res, w, { day: iso })).join('') + more + calCountsHtml(l.counts, w, iso) + '</div>';
+  }
+  // Month (C4): five rows of seven days from the span's first day (the week's first day), with the weekday names above.
+  function calMonthHtml(res, days, w, opts) {
+    const o = Object.assign({}, opts, { res }), isos = Array.from({ length: 35 }, (_, i) => calAdd(res.from, i));
+    const head = isos.slice(0, 7).map(iso => `<div class="calwd">${esc(calDate(iso).toLocaleDateString([], { weekday: 'short' }))}</div>`).join('');
+    return `<div class="calmonth"><div class="calwds">${head}</div><div class="calgrid">`
+      + isos.map((iso, i) => calCellHtml(iso, days[iso], w, Object.assign({}, o, { label: i === 0 }))).join('') + '</div></div>';
+  }
+  // Day, 3 days and Week until Task 4 draws them as the hour grid: their days as one row of Month's cells, every line named.
+  function calInterimHtml(res, days, w, opts) {
+    const n = Math.round((calDate(res.to) - calDate(res.from)) / 86400000) + 1, isos = Array.from({ length: n }, (_, i) => calAdd(res.from, i));
+    const o = Object.assign({}, opts, { res, cap: null });
+    return `<div class="calgrid calrow" style="--cal-cols: ${n}">` + isos.map(iso => calCellHtml(iso, days[iso], w, Object.assign({}, o, { label: true }))).join('') + '</div>';
+  }
+  // Year's shade of a day: four steps by how many marks sit on it.
+  function calShade(n) { return n <= 0 ? 0 : n === 1 ? 1 : n <= 3 ? 2 : n <= 6 ? 3 : 4; }
+  // A day's count in Year: the kinds whose pill is on (`hard` is already among `due`).
+  function calYearCount(c, pills) {
+    const p = pills || {};
+    return ['due', 'planned', 'created', 'finished', 'events'].reduce((s, k) => s + (p[k] ? (+(c && c[k]) || 0) : 0), 0);
+  }
+  // A month's total in Year (month 1 to 12): the counts of its days before today and of today and after.
+  function calMonthTotal(counts, pills, year, month, today) {
+    const pre = `${year}-${String(month).padStart(2, '0')}-`, out = { behind: 0, ahead: 0 };
+    for (const [d, c] of Object.entries(counts || {})) if (d.startsWith(pre)) out[d < today ? 'behind' : 'ahead'] += calYearCount(c, pills);
+    return out;
+  }
+  // Year (D14): twelve small months, each day a square shaded by its count (teal ahead, grey behind), a red dot on a day with a hard due date
+  // whatever the pills, each month's name opening Month at its first day and its total beside it.
+  function calYearHtml(res, w, opts) {
+    const o = opts || {}, y = calDate(res.from).getFullYear(), counts = res.counts || {}, ws = o.ws || 0;
+    let html = '';
+    for (let m = 1; m <= 12; m++) {
+      const first = `${y}-${String(m).padStart(2, '0')}-01`, n = new Date(y, m, 0, 12).getDate(), tot = calMonthTotal(counts, o.pills, y, m, o.today);
+      const said = [tot.behind ? calFill(w.behind, { n: tot.behind }) : '', tot.ahead ? calFill(w.ahead, { n: tot.ahead }) : ''].filter(Boolean).join(' · ');
+      let cells = '<span class="calyx"></span>'.repeat(((calDate(first).getDay() + 6) % 7 - ws + 7) % 7);
+      for (let d = 1; d <= n; d++) {
+        const iso = `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`, c = counts[iso], k = calYearCount(c, o.pills);
+        cells += `<button type="button" class="calyd s${calShade(k)}${iso < o.today ? ' past' : ''}${iso === o.today ? ' today' : ''}" data-cal-goday="${iso}" aria-label="${esc(dayWords(iso))}: ${k}" title="${esc(dayWords(iso))}: ${k}">`
+          + (c && c.hard > 0 ? '<span class="calhard"></span>' : '') + '</button>';
+      }
+      html += `<div class="calmon"><div class="calmh"><button type="button" data-cal-month="${y}-${String(m).padStart(2, '0')}">${esc(calDate(first).toLocaleDateString([], { month: 'long' }))}</button>`
+        + (said ? `<small>${esc(said)}</small>` : '') + `</div><div class="calyg">${cells}</div></div>`;
+    }
+    return `<div class="calyear">${html}</div>`;
+  }
+  // The Calendar tab: opens at today; asks the route when calNeeds says so; draws the bar, then reading / failed with Try again / the zoom's view,
+  // the page's staged rows laid over (calLay). An answer held for another span draws as reading.
+  function renderCalendar() {
+    if (!cal.anchor) cal.anchor = data.today;
+    const q = calQuery(cal.zoom, cal.anchor, cal.ws);
+    if (calNeeds(q)) calLoad(q);
+    const w = CAL_WORD, res = cal.res && cal.key === q.key ? cal.res : null, failed = cal.error && cal.failed === q.key;
+    const err = failed ? `<p class="hint warn calerr" role="status">${esc(calFill(w.failed, { why: cal.error }))} <button type="button" class="btn small" data-cal-retry>${esc(w.retry)}</button></p>` : '';
+    let body;
+    if (!res) body = failed ? err : `<div class="empty">${esc(w.loading)}</div>`;
+    else {
+      const opts = { today: data.today, pills: cal.pills, ws: cal.ws };
+      if (cal.zoom === 'year') body = err + calYearHtml(res, w, opts);
+      else {
+        const days = calLay(res, staged, data.today);
+        body = err + (cal.zoom === 'month' ? calMonthHtml(res, days, w, opts) : calInterimHtml(res, days, w, opts));
+      }
+    }
+    return `<div class="cal" data-cal-zoomed="${cal.zoom}">${calBarHtml(cal.res, w, q)}${body}</div>`;
+  }
+  // The tab's controls (wire() calls it beside wireStats): the arrows and Today, a zoom, a pill, Try again, a day (Day view of it), a month's name
+  // (Month at its first day). A look sends nothing but GET /api/calendar. Task 5 wires the chips, the counts, "+N more", the panel and the drag here.
+  function wireCalendar(panel) {
+    const on = (sel, f) => panel.querySelectorAll(sel).forEach(b => b.onclick = () => f(b.dataset));
+    on('[data-cal-nav]', ds => { cal.anchor = ds.calNav === 'today' ? data.today : calMove(cal.zoom, cal.anchor || data.today, ds.calNav === 'prev' ? -1 : 1); render(); });
+    on('[data-cal-zoom]', ds => { cal.zoom = ds.calZoom; calSave(); render(); });
+    on('[data-cal-pill]', ds => { cal.pills[ds.calPill] = !cal.pills[ds.calPill]; calSave(); render(); });
+    on('[data-cal-retry]', () => { cal.failed = ''; cal.error = ''; render(); });
+    on('[data-cal-goday]', ds => { cal.zoom = 'day'; cal.anchor = ds.calGoday; calSave(); render(); });
+    on('[data-cal-month]', ds => { cal.zoom = 'month'; cal.anchor = ds.calMonth + '-01'; calSave(); render(); });
+  }
+  // The tab's keys, a document keydown registered at load: only on the Calendar tab with no page or sheet over it, no modifier and not in a box:
+  // ← → move, Home goes to today, 1 to 5 the zooms (Day, 3 days, Week, Month, Year). Task 5 adds Esc for a pinned pop-up.
+  function calKey(e) {
+    if (ui.tab !== 'calendar' || ui.page !== null || ui.card != null || ui.sheet || e.ctrlKey || e.metaKey || e.altKey) return;
+    const t = e.target, so = document.getElementById('signedout');
+    if ((t && typeof t.matches === 'function' && t.matches('input, select, textarea')) || (so && !so.hidden)) return;
+    const zooms = { 1: 'day', 2: 'three', 3: 'week', 4: 'month', 5: 'year' };
+    let took = true;
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') cal.anchor = calMove(cal.zoom, cal.anchor || data.today, e.key === 'ArrowLeft' ? -1 : 1);
+    else if (e.key === 'Home') cal.anchor = data.today;
+    else if (zooms[e.key]) { cal.zoom = zooms[e.key]; calSave(); }
+    else took = false;
+    if (!took) return;
+    e.preventDefault();
+    render();
+  }
+  // The Calendar tab's keys (calKey), registered once at load; it names nothing of the voice controller. Task 5 registers calDocClick beside it.
+  document.addEventListener('keydown', calKey);
   // An answer from the list: one batch through the task's time route ({bucket, how: 'later'}), said "Saved" with an Undo that names that
   // batch (the Apply's Undo, lastBatch, is left as it was); a 409 is a task not finished any more. Then the list and the panels read again.
   async function statsAnswer(id, bucket) {
@@ -11263,6 +11545,7 @@
     wireByHand(panel);
     wireSearch(panel);
     wireStats(panel);
+    wireCalendar(panel);
     wireSuggestion(panel);
     placeReviewBar();
     const po = document.getElementById('chat-pick-open'); if (po) po.onclick = () => { ui.pickOpen = !ui.pickOpen; draft.pick = ''; render(); const el = document.getElementById('chat-pick'); if (el) el.focus(); };

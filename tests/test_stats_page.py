@@ -25,7 +25,8 @@ def _const(name):
     return m.group(0)
 
 
-CONSTS = ("RESUME_WORD", "STATS_WORD", "STATS_PANELS", "TIME_WORD", "TIME_KEYS", "BOX_PLACE", "DRAFT_BOXES", "folded", "stv", "TAG_WORD", "tgs")
+# "cal": the Calendar tab, stage 2: load() marks its answer stale
+CONSTS = ("RESUME_WORD", "STATS_WORD", "STATS_PANELS", "TIME_WORD", "TIME_KEYS", "BOX_PLACE", "DRAFT_BOXES", "folded", "stv", "TAG_WORD", "tgs", "cal")
 NEW = ("statsClean", "statsFill", "statsDay", "statsSpanDays", "statsBarHtml", "statsPanelHtml", "statsFigsHtml", "statsColsHtml", "statsBarsHtml",
        "statsShareHtml", "statsRangeRowsHtml", "statsMsHtml", "statsTableHtml", "statsChartHtml", "statsNotesHtml", "statsKey", "statsCap",
        "statsSplitName", "statsFlowHtml", "statsFollowHtml", "statsWhereHtml", "statsMultiHtml", "statsSourcesHtml", "statsDaysHtml",
@@ -67,7 +68,7 @@ const find = { cache: new Map(), done: null, found: null }, srch = { stale: fals
 const sumBusy = () => false, loadTasks = async () => {}, trayBoot = async () => {}, carryOldTray = async () => {}, loadCount = async () => {};
 const cardsReload = () => {}, watchSummary = () => {}, refreshEnded = () => {}, TODAY = () => new Date('2026-11-26T12:00:00');
 const location = { pathname: '/', hash: '' };
-const TABS = ['today', 'review', 'chat', 'search', 'timeline', 'projects', 'stats', 'log', 'settings'];
+const TABS = ['today', 'review', 'chat', 'search', 'timeline', 'calendar', 'projects', 'stats', 'log', 'settings'];      // the Calendar tab, stage 2 (moved on purpose)
 // the chat turn's network: what was posted, and a stream that answers at once
 const posted = [];
 const fetch = async (path, opts) => { posted.push([path, JSON.parse(opts.body)]); return { status: 200, ok: true }; };
@@ -119,7 +120,8 @@ DRAW = "stv.res = DATA.res; stv.list = DATA.list || null; stv.at = Date.now(); s
 
 
 def test_the_tab_is_between_projects_and_log_and_has_an_address(conn, cfg, tmp_path):
-    order = ["today", "review", "chat", "search", "timeline", "projects", "stats", "log", "settings"]
+    # the Calendar tab, stage 2 (moved on purpose): Calendar after Timeline; Stats is still between Projects and Log
+    order = ["today", "review", "chat", "search", "timeline", "calendar", "projects", "stats", "log", "settings"]
     assert re.findall(r"'(\w+)'", re.search(r"\n  const TABS = \[(.*?)\];", JS).group(1)) == order
     assert list(api.PAGE_TABS) == order
     assert re.findall(r'<button role="tab" data-tab="(\w+)"', HTML) == order
