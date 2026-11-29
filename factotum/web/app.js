@@ -1031,6 +1031,7 @@
     const withHard = !!due && hard !== undefined && hard !== null;
     const fields = withHard ? { due, hard: hard ? 1 : 0 } : { due: due || null };
     const label = due ? 'due ' + dayWords(due) + (withHard ? ' · ' + (hard ? PLAN_WORD.hardDeadline : PLAN_WORD.softDate).toLowerCase() : '') : 'due date removed';      // the page's own words: "due Fri Nov 14"
+    if (withHard) staged.delete(editKey(id, 'hard'));      // one place holds the choice: the last one made
     stageExtra(id + ':due', id, 'set', fields, label, {}, quiet);
     if (!quiet) toast((due ? 'Due date staged' : 'Removal of the due date staged') + ' · press Apply in the tray to save it');
   }
@@ -7849,9 +7850,10 @@
   // PLAN_WORD's; a day is said with dayWords (the line above: "Thu Dec 3"). Stage 2's pop-up reuses planPickHtml, wirePlan,
   // stagePlan and planRefusal.
   // '' or why `day` cannot be planned (C5), in the server's own sentences: before today, or more than PLAN_AHEAD days after it. A
-  // clear (null) is never refused. The op checks again at Apply; this only says it sooner.
+  // clear (null) is never refused, and a day not written YYYY-MM-DD has no sentence here ('': stagePlan refuses it without one).
+  // The op checks again at Apply; this only says it sooner.
   function planRefusal(day) {
-    if (day === null || day === undefined) return '';
+    if (day === null || day === undefined || !PLAN_DAY.test(String(day))) return '';
     const d = String(day);
     if (d < data.today) return PLAN_WORD.past;
     if (d > isoPlus(PLAN_AHEAD)) return PLAN_WORD.far;
@@ -7876,9 +7878,9 @@
   // Stages the plan (null clears it), or says why not and stages nothing. `quiet` (the editor, the command): no render, no toast
   // but a refusal's. True when it staged.
   function stagePlan(id, day, quiet = false) {
+    if (day !== null && day !== undefined && !PLAN_DAY.test(String(day))) return false;      // never a day the server would not read as one
     const why = planRefusal(day);
     if (why) { toast(why); return false; }
-    if (day !== null && day !== undefined && !PLAN_DAY.test(String(day))) return false;      // never a day the server would not read as one
     if (ui.planOpen === id) ui.planOpen = null;
     stageExtra(id + ':plan', id, 'plan', { day: day || null }, day ? PLAN_WORD.plannedFor.replace('{day}', () => dayWords(day)) : PLAN_WORD.cleared, {}, quiet);
     if (!quiet) toast(PLAN_WORD.staged);
@@ -10804,14 +10806,33 @@
     stageEdit(id, 'who', fields, v ? (waiting ? 'waiting on ' + v : 'for ' + v) : (waiting ? 'no longer waiting' : 'for nobody named'));
   }
   // The date through 4b's stageDue; the server's date again takes the key out. No date means no hard deadline.
+  // A Soft / Hard choice staged with the date ("<id>:due" carrying `hard`: the due form, the bulk bar) is kept: carried to the new
+  // date, or, when the date goes back to the server's, staged the editor's way ("<id>:edit-hard") when it differs from the server's.
   function edDue(id, el) {
     const t = byId(id); if (!t) return;
     const v = el.value || null, server = t.due ? String(t.due).slice(0, 10) : null, key = id + ':due';
-    const was = staged.has(key) ? (staged.get(key).fields || {}).due || null : server;
+    const prev = staged.get(key), was = prev ? (prev.fields || {}).due || null : server;
     if (v === was) return;      // the change and the blur that follows it
-    if (v === server) { staged.delete(key); persistStaged(); } else stageDue(id, v, true);
+    const carried = prev && prev.fields && 'hard' in prev.fields ? prev.fields.hard : undefined;
+    if (v === server) {
+      staged.delete(key); persistStaged();
+      if (v && carried !== undefined) stageEdit(id, 'hard', { hard: carried ? 1 : 0 }, carried ? 'hard deadline' : 'soft date');      // removed again when it is the server's
+    } else stageDue(id, v, true, carried);
     if (!v) { staged.delete(editKey(id, 'hard')); persistStaged(); }
     editRefresh(id);
+  }
+  // The editor's Hard deadline box. When "<id>:due" carries a Soft / Hard choice, the box changes that choice there (taken out of
+  // it when it is the server's again), so the box last touched is what Apply writes; otherwise it stages "<id>:edit-hard" as before.
+  function edHard(id, on) {
+    const t = byId(id); if (!t) return;
+    const prev = staged.get(id + ':due');
+    if (prev && prev.fields && 'hard' in prev.fields && prev.fields.due) {
+      staged.delete(editKey(id, 'hard'));
+      stageDue(id, prev.fields.due, true, edNorm(on) === edNorm(t.hard) ? undefined : on);
+      editRefresh(id);
+      return;
+    }
+    stageEdit(id, 'hard', { hard: on }, on ? 'hard deadline' : 'soft date');
   }
   // The parts of the page that show the task, redrawn in place: the tray, the Top list, the row's name and chips (or the
   // task page's), the editor's staged line (its buttons kept when it only changes words, so a press on one that set off
@@ -10843,7 +10864,8 @@
     document.querySelectorAll(`#panel #ed-hard-${id}`).forEach(h => { h.disabled = !due; h.checked = !!(x.hard && due); h.parentElement.title = due ? '' : 'Set a due date first'; });
     document.querySelectorAll(`#panel [data-ed-effort="${id}"]`).forEach(b => b.setAttribute('aria-pressed', String(b.dataset.v === x.effort)));
     // The planned day: Clear plan shows while there is a plan (the server's or a staged one); the box follows it unless it has the focus.
-    document.querySelectorAll(`#panel [data-ed-plan-slot="${id}"]`).forEach(el => { el.innerHTML = edPlanClearHtml(id, x.planned); wireEdPlan(el); });
+    // Redrawn only when it comes or goes: a button rebuilt under the pointer by the blur of a field loses its press (2026-11-11, `.edwords`).
+    document.querySelectorAll(`#panel [data-ed-plan-slot="${id}"]`).forEach(el => { if (!!el.firstElementChild !== !!x.planned) { el.innerHTML = edPlanClearHtml(id, x.planned); wireEdPlan(el); } });
     document.querySelectorAll(`#panel #ed-plan-${id}`).forEach(el => { if (el !== document.activeElement) el.value = x.planned || ''; });
   }
   // A press in progress, from its pointerdown until just after its click: a redraw that would move what is under
@@ -10906,7 +10928,7 @@
       if (plan) { plan.onchange = plan.onblur = () => edPlan(id, plan); plan.addEventListener('keydown', e => e.stopPropagation()); }
       wireEdPlan(ed);
       proj.onchange = () => { const v = proj.value || null; stageEdit(id, 'project', { project: v }, v ? 'project ' + v : 'no project'); };
-      hard.onchange = () => { const on = hard.checked ? 1 : 0; stageEdit(id, 'hard', { hard: on }, on ? 'hard deadline' : 'soft date'); };
+      hard.onchange = () => edHard(id, hard.checked ? 1 : 0);      // the planned day's fix round: a Soft / Hard staged with the date is changed there
       ed.querySelectorAll('[data-ed-effort]').forEach(b => b.onclick = () => stageEdit(id, 'effort', { effort: b.dataset.v }, 'effort ' + b.dataset.v));
       wireEdStaged(ed);
     });
@@ -11367,13 +11389,14 @@
     }
     if (res.is_command) {
       // A plan (`plan 212 fri`, `plan 212 none`) goes through stagePlan, which says a refused day in the server's words and stages nothing.
-      let n = 0, planned = false;
+      // A refusal is said after the count, as an add line's are (" · "); with nothing staged it stands alone (stagePlan's toast).
+      let n = 0, planned = false, refused = '';
       res.changes.forEach(c => {
-        if (c.op === 'plan') { if (stagePlan(c.task_id, (c.fields || {}).day, true)) { n++; planned = true; } }
+        if (c.op === 'plan') { const day = (c.fields || {}).day; refused = planRefusal(day) || refused; if (stagePlan(c.task_id, day, true)) { n++; planned = true; } }
         else { stageChange(c, c.op === 'set' ? Object.entries(c.fields).map(([k, v]) => `${k} ${v || 'cleared'}`).join(', ') : c.op); n++; }
       });
       if (planned) render();
-      if (n || !res.changes.some(c => c.op === 'plan')) toast(`Staged ${n} change${n === 1 ? '' : 's'}`);
+      if (n || !res.changes.some(c => c.op === 'plan')) toast(`Staged ${n} change${n === 1 ? '' : 's'}` + (refused ? ' · ' + refused : ''));
     } else if (ui.tab !== 'chat') {      // plain words under the box, on this tab (stage 6); sendTurn gives them back if a turn runs
       const pl = placeOf('today', null);
       if (!pl.loaded) await loadPlace(pl);

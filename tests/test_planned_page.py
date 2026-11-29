@@ -14,10 +14,13 @@ from test_aloud_page import JS, NODE, _fn
 
 BAD = "<img src=x onerror=alert(1)> & \"q\""
 
-CONSTS = ("TODAY", "esc", "isoPlus", "dayWords", "PLAN_WORD", "PLAN_AHEAD", "PLAN_DAY", "PLAN_TAP_MS", "planOpenedAt", "ADD_RE")
+# editKey and view are cut to their closing bracket (screen_helpers.cut): _fn would take the const lines after them too.
+CONSTS = ("TODAY", "esc", "isoPlus", "dayWords", "PLAN_WORD", "PLAN_AHEAD", "PLAN_DAY", "PLAN_TAP_MS", "planOpenedAt", "ADD_RE", "BESIDE",
+          "EDIT_FIELDS", "edNorm", "editKey", "view")
 FUNCS = ("startOfDay", "daysTo", "planRefusal", "planWords", "planChipHtml", "stagePlan", "planPickHtml", "planFormHtml", "wirePlan",
          "edPlan", "edPlanClearHtml", "wireEdPlan", "stageExtra", "stageKey", "changeWords", "fieldSaid", "historyWords",
-         "softHardHtml", "softHardShow", "dueForm", "wireDue", "stageDue", "editorHtml", "sendPrompt", "addPreviewHtml")
+         "softHardHtml", "softHardShow", "dueForm", "wireDue", "stageDue", "editorHtml", "sendPrompt", "addPreviewHtml", "stageEdit", "edDue",
+         "edHard")
 
 HARNESS = r"""
 let data = { today: '2026-11-25', tasks: [], projects: ['Alpha', 'Beta'] };
@@ -37,6 +40,7 @@ const api = async (path, opts) => { calls.push(path); return apiAnswer; };
 const stageChange = (c, label) => { staged.set(c.task_id + ':' + c.op, { task_id: c.task_id, op: c.op, fields: c.fields, label }); render(); };
 const addTask = async () => null, placeOf = () => ({ loaded: true }), loadPlace = async () => {}, sendTurn = () => {}, sendChat = () => {}, attachedIds = () => [];
 const chat = { busy: false };
+const overlayRel = () => null;      // view()'s links: none in these tests
 // A fake element holding HTML: its tags are read with bounded patterns, each a stub with its attributes, dataset and value.
 function attrsOf(s) { const a = {}; for (const m of s.matchAll(/([\w-]+)(?:="([^"]*)")?/g)) a[m[1]] = m[2] === undefined ? '' : m[2]; return a; }
 const camel = k => k.replace(/-(\w)/g, (_, c) => c.toUpperCase());
@@ -78,11 +82,11 @@ def _decl(name):
     return cut(JS, name)
 
 
-def _run(body):
+def _run(body, harness=None, consts=CONSTS, funcs=FUNCS):
     if NODE is None:
         pytest.skip("node is not installed")
-    code = "\n".join(_decl(c) for c in CONSTS) + "\n" + "\n".join(_fn(f) for f in FUNCS)
-    script = (HARNESS + code + "\n(async () => {\nconst out = {};\n" + body
+    code = "\n".join(_decl(c) for c in consts) + "\n" + "\n".join(_fn(f) for f in funcs)
+    script = ((HARNESS if harness is None else harness) + code + "\n(async () => {\nconst out = {};\n" + body
               + "\nconsole.log(JSON.stringify(out));\n})().then(() => process.exit(0), e => { console.error(e && e.stack || e); process.exit(1); });\n")
     got = subprocess.run([NODE, "-"], input=script, capture_output=True, text=True, timeout=30, env={"PATH": "", "TZ": "UTC"})
     assert got.returncode == 0, got.stderr[-3000:]
@@ -444,3 +448,103 @@ def test_the_css_has_the_plan_marks_and_the_toggles():
     css = (__import__("pathlib").Path(__file__).resolve().parent.parent / "factotum" / "web" / "app.css").read_text(encoding="utf-8")
     for sel in (".chip.plan {", ".chip.plan.past", ".chip.plan.staged", ".planpick", ".softhard"):
         assert sel in css, sel
+
+
+# --- the fix round: a Soft / Hard staged with the date and the editor ------------------------------------------------------
+
+SEEN = "const seen = id => { const v = view(byId(id)); return { due: v.due || null, hard: v.hard ? 1 : 0 }; };"
+
+
+def test_the_editor_keeps_a_soft_or_hard_staged_with_the_date():
+    r = _run(SEEN + r"""
+data.tasks = [{ id: 5, status: 'open', name: 'n', due: '2026-12-01', hard: 0 }, { id: 6, status: 'open', name: 'm', due: '2026-12-01', hard: 0 },
+  { id: 7, status: 'open', name: 'o', due: '2026-12-01', hard: 0 }, { id: 8, status: 'open', name: 'p', due: '2026-12-01', hard: 0 }];
+stageDue(5, '2026-12-04', true, 1);
+edDue(5, { value: '2026-12-07' });
+out.moved = [...staged.entries()].filter(([k]) => k.startsWith('5:')); out.movedSeen = seen(5);
+stageDue(6, '2026-12-04', true, 1);
+edDue(6, { value: '2026-12-01' });
+out.back = [...staged.entries()].filter(([k]) => k.startsWith('6:')); out.backSeen = seen(6);
+stageDue(7, '2026-12-04', true, 1);
+edHard(7, 0);
+out.untick = [...staged.entries()].filter(([k]) => k.startsWith('7:')); out.untickSeen = seen(7);
+edDue(8, { value: '2026-12-09' });
+out.plain = [...staged.entries()].filter(([k]) => k.startsWith('8:')); out.plainSeen = seen(8);
+""")
+    assert r["moved"] == [["5:due", {"task_id": 5, "op": "set", "fields": {"due": "2026-12-07", "hard": 1}, "label": "due Mon Dec 7 · hard deadline"}]]
+    assert r["movedSeen"] == {"due": "2026-12-07", "hard": 1}
+    assert r["back"] == [["6:edit-hard", {"task_id": 6, "op": "set", "fields": {"hard": 1}, "label": "hard deadline"}]]
+    assert r["backSeen"] == {"due": "2026-12-01", "hard": 1}
+    assert r["untick"] == [["7:due", {"task_id": 7, "op": "set", "fields": {"due": "2026-12-04"}, "label": "due Fri Dec 4"}]]
+    assert r["untickSeen"] == {"due": "2026-12-04", "hard": 0}
+    assert r["plain"] == [["8:due", {"task_id": 8, "op": "set", "fields": {"due": "2026-12-09"}, "label": "due Wed Dec 9"}]]
+    assert r["plainSeen"] == {"due": "2026-12-09", "hard": 0}
+    assert "edHard(id, hard.checked ? 1 : 0)" in _fn("wireEditors")
+
+
+def test_the_last_choice_wins_between_the_editor_and_the_due_form():
+    r = _run(SEEN + r"""
+data.tasks = [{ id: 5, status: 'open', name: 'n', due: '2026-12-01', hard: 1 }, { id: 6, status: 'open', name: 'm', due: '2026-12-01', hard: 0 }];
+edHard(5, 0); out.edit = [...staged.keys()];
+stageDue(5, '2026-12-04', true, 1);
+out.form = [...staged.entries()]; out.formSeen = seen(5);
+edHard(5, 0); out.again = [...staged.entries()]; out.againSeen = seen(5);
+stageDue(6, '2026-12-04', true, 0); edHard(6, 1);
+out.tick = staged.get('6:due'); out.tickSeen = seen(6);
+""")
+    assert r["edit"] == ["5:edit-hard"]
+    assert r["form"] == [["5:due", {"task_id": 5, "op": "set", "fields": {"due": "2026-12-04", "hard": 1}, "label": "due Fri Dec 4 · hard deadline"}]]
+    assert r["formSeen"] == {"due": "2026-12-04", "hard": 1}
+    assert r["again"] == [["5:due", {"task_id": 5, "op": "set", "fields": {"due": "2026-12-04", "hard": 0}, "label": "due Fri Dec 4 · soft date"}]]
+    assert r["againSeen"] == {"due": "2026-12-04", "hard": 0}
+    assert r["tick"]["fields"] == {"due": "2026-12-04", "hard": 1} and r["tickSeen"] == {"due": "2026-12-04", "hard": 1}
+
+
+REFRESH = r"""
+const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+let data = { today: '2026-11-25', tasks: [{ id: 5, status: 'open', name: 'n', planned: '2026-11-27' }] };
+const staged = new Map(), byId = id => data.tasks.find(t => t.id === id), view = t => t;
+const renderTray = () => {}, bottomRule = () => {}, placePageBar = () => {}, renderRail = () => {}, wireRail = () => {}, afterPress = (k, f) => f();
+const patchHtml = () => {}, keysFor = () => new Set(), edStagedHtml = () => '', wireEdStaged = () => {}, edWordsHtml = () => '';
+let made = 0, wired = 0;
+const node = () => ({ n: ++made });
+const slot = { first: node(), get firstElementChild() { return this.first; }, set innerHTML(h) { this.first = /<button/.test(h) ? node() : null; }, querySelectorAll: () => { wired++; return []; } };
+const box = { value: '2026-11-27' };
+const document = { activeElement: null, querySelectorAll: sel => sel.includes('data-ed-plan-slot') ? [slot] : sel.includes('#ed-plan-') ? [box] : [] };
+"""
+
+
+def test_a_refresh_with_the_plan_unchanged_keeps_clear_plans_button():
+    r = _run(r"""
+const first = slot.firstElementChild;
+editRefresh(5); out.same = slot.firstElementChild === first; out.wired = wired;
+data.tasks[0].planned = '2026-11-28'; editRefresh(5); out.moved = slot.firstElementChild === first;
+delete data.tasks[0].planned; editRefresh(5); out.gone = slot.firstElementChild; out.box = box.value;
+data.tasks[0].planned = '2026-11-29'; editRefresh(5); out.back = !!slot.firstElementChild && slot.firstElementChild !== first;
+""", harness=REFRESH, consts=("PLAN_WORD",), funcs=("editRefresh", "edPlanClearHtml", "wireEdPlan"))
+    assert r["same"] is True and r["wired"] == 0 and r["moved"] is True
+    assert r["gone"] is None and r["box"] == "" and r["back"] is True
+
+
+def test_a_malformed_day_is_refused_with_no_sentence():
+    r = _run(r"""
+out.words = ['fri', '２０２６-１１-２７', '2026-11-27T09:00', ''].map(d => planRefusal(d));
+out.staged = ['fri', '２０２６-１１-２７', '2026-11-27T09:00'].map(d => stagePlan(5, d));
+out.toasts = toasts.slice(); out.size = staged.size;
+""")
+    assert r["words"] == ["", "", "", ""] and r["staged"] == [False, False, False]
+    assert r["toasts"] == [] and r["size"] == 0
+
+
+def test_a_refused_plan_is_said_after_the_count_of_what_was_staged():
+    r = _run(r"""
+apiAnswer = { is_command: true, changes: [{ task_id: 212, op: 'done', fields: {} }, { task_id: 213, op: 'plan', fields: { day: '2026-11-20' } }] };
+await sendPrompt('done 212 plan 213 fri');
+out.last = toasts[toasts.length - 1]; out.keys = [...staged.keys()];
+toasts.length = 0;
+apiAnswer = { is_command: true, changes: [{ task_id: 212, op: 'done', fields: {} }] };
+await sendPrompt('done 212');
+out.plain = toasts.slice();
+""")
+    assert r["last"] == "Staged 1 change · " + plans.PAST and r["keys"] == ["212:done"]
+    assert r["plain"] == ["Staged 1 change"]
