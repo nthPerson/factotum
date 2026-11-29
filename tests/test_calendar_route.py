@@ -114,8 +114,12 @@ def test_days_around_midnight_and_the_zone_offset(conn, cfg, fixed_day):
     assert a["tasks"][str(on_a_day)]["reminders"] == [{"id": rid, "at": "2026-12-02T09:00", "label": "Made-up reminder"}]
     assert day(a, "2026-11-26")["finished"] == [done] and a["tasks"][str(done)]["finished_day"] == "2026-11-26"
     assert day(a, "2026-12-02")["events"] == [{"id": "e-timed", "title": "Made-up late call", "all_day": False, "start": "23:30",
-                                              "end": "24:00", "link": "https://calendar.example.invalid/e-timed"}]
-    assert [e["id"] for e in day(a, "2026-12-03")["events"]] == ["e-allday"]
+                                              "end": "24:00", "link": "https://calendar.example.invalid/e-timed", "part": "start",
+                                              "from": "23:30", "to": "24:00", "starts": "2026-12-02T23:30", "ends": "2026-12-03T00:30"}]
+    # the fix pass (2026-11-28): a timed event past midnight also sits on the day it ends, in the strip's terms (no start, until 00:30)
+    assert [e["id"] for e in day(a, "2026-12-03")["events"]] == ["e-allday", "e-timed"]
+    assert {k: day(a, "2026-12-03")["events"][1][k] for k in ("part", "start", "end", "from", "to")} == {
+        "part": "end", "start": None, "end": None, "from": "00:00", "to": "00:30"}
     assert [e["id"] for e in day(a, "2026-12-04")["events"]] == ["e-allday"]
     assert day(a, "2026-12-03")["events"][0]["all_day"] is True and day(a, "2026-12-03")["events"][0]["start"] is None
     assert set(a["days"]) <= {(date(2026, 11, 26) + timedelta(days=i)).isoformat() for i in range(10)}
@@ -262,6 +266,7 @@ def test_counts_agree_with_the_days(conn, cfg, fixed_day):
     ev(conn, "e-timed", "2026-12-01T10:00", "2026-12-01T11:00")
     ev(conn, "e-span", "2026-11-30", "2026-12-02", all_day=1)
     ev(conn, "e-declined", "2026-12-01T12:00", "2026-12-01T13:00", status="declined")
+    ev(conn, "e-three", "2026-12-04T18:00", "2026-12-06T09:00")          # a timed event over three days (the fix pass)
     remind(conn, soft, "2026-12-03T09:00")
     conn.commit()
     plan(conn, to_finish, "2026-12-01")
@@ -283,6 +288,8 @@ def test_counts_agree_with_the_days(conn, cfg, fixed_day):
         assert n["hard"] == sum(1 for x in v["due"] if x["hard"]), d
         seen["hard"] += n["hard"]
     assert all(seen[k] > 0 for k in seen), seen
+    assert [d for d in sorted(a["days"]) if any(e["id"] == "e-three" for e in a["days"][d]["events"])] == ["2026-12-04", "2026-12-05", "2026-12-06"]
+    assert all(c["counts"][d]["events"] >= 1 for d in ("2026-12-04", "2026-12-05", "2026-12-06"))
     assert any(x["gone"] for v in a["days"].values() for x in v["due"] + v["planned"])
     assert any(x["staged"] for v in a["days"].values() for x in v["planned"])
     assert set(c["counts"]) == {d for d, v in a["days"].items() if any(v[k] for k in ("due", "planned", "created", "finished", "events"))}
@@ -446,6 +453,55 @@ def test_counts_for_the_year(conn, cfg, fixed_day):
     assert a["counts"]["2026-10-01"]["created"] == 4
     assert all(any(v.values()) for v in a["counts"].values())
     assert a["week_start"] == definitions.week_start(cfg) == 0
+
+
+def test_a_timed_event_sits_on_every_day_it_covers(conn, cfg, fixed_day):
+    """The fix pass (2026-11-28): a timed event past midnight or over several days is on every owner day from its start day to
+    its end day, each day's item saying which part it is with that day's own wall clocks; an end exactly at 00:00 does not count
+    the day that begins then; a week that begins after its start still shows it; a declined one is still absent."""
+    ev(conn, "e-night", "2026-11-28T23:30", "2026-11-29T00:30")
+    ev(conn, "e-trip", "2026-11-29T18:00", "2026-12-01T09:00")
+    ev(conn, "e-to24", "2026-12-02T10:00", "2026-12-03T00:00")
+    ev(conn, "e-two24", "2026-12-04T20:00", "2026-12-06T00:00")
+    ev(conn, "e-no", "2026-11-29T18:00", "2026-12-01T09:00", status="declined")
+    _, client = client_of(events_on(cfg), conn)
+    a = read(client, "2026-11-28", "2026-12-07")
+    on = lambda eid: {d: e for d, v in a["days"].items() for e in v["events"] if e["id"] == eid}       # noqa: E731
+    pick = lambda e: {k: e[k] for k in ("part", "start", "end", "from", "to", "starts", "ends")}       # noqa: E731
+    night = on("e-night")
+    assert sorted(night) == ["2026-11-28", "2026-11-29"]
+    assert pick(night["2026-11-28"]) == {"part": "start", "start": "23:30", "end": "24:00", "from": "23:30", "to": "24:00",
+                                         "starts": "2026-11-28T23:30", "ends": "2026-11-29T00:30"}
+    assert pick(night["2026-11-29"]) == {"part": "end", "start": None, "end": None, "from": "00:00", "to": "00:30",
+                                         "starts": "2026-11-28T23:30", "ends": "2026-11-29T00:30"}
+    trip = on("e-trip")
+    assert sorted(trip) == ["2026-11-29", "2026-11-30", "2026-12-01"]
+    assert [trip[d]["part"] for d in sorted(trip)] == ["start", "middle", "end"]
+    assert pick(trip["2026-11-30"]) == {"part": "middle", "start": None, "end": None, "from": "00:00", "to": "24:00",
+                                        "starts": "2026-11-29T18:00", "ends": "2026-12-01T09:00"}
+    assert (trip["2026-11-29"]["start"], trip["2026-11-29"]["end"], trip["2026-12-01"]["to"]) == ("18:00", "24:00", "09:00")
+    assert sorted(on("e-to24")) == ["2026-12-02"]
+    assert pick(on("e-to24")["2026-12-02"]) == {"part": "whole", "start": "10:00", "end": "24:00", "from": "10:00", "to": "24:00",
+                                                "starts": "2026-12-02T10:00", "ends": "2026-12-03T00:00"}
+    two = on("e-two24")
+    assert sorted(two) == ["2026-12-04", "2026-12-05"] and two["2026-12-05"]["part"] == "end" and two["2026-12-05"]["to"] == "24:00"
+    assert on("e-no") == {}
+    ev(conn, "e-offset", "2026-12-06T22:00:00-08:00", "2026-12-07T01:15:00-08:00")
+    conn.commit()
+    off = {d: e for d, v in read(client, "2026-11-28", "2026-12-07")["days"].items() for e in v["events"] if e["id"] == "e-offset"}
+    assert sorted(off) == ["2026-12-06", "2026-12-07"] and off["2026-12-07"]["to"] == "01:15" and off["2026-12-06"]["start"] == "22:00"
+    w = read(client, "2026-11-30", "2026-12-06")
+    assert [d for d in sorted(w["days"]) if any(e["id"] == "e-trip" for e in w["days"][d]["events"])] == ["2026-11-30", "2026-12-01"]
+    c = read(client, "2026-11-30", "2026-12-06", "counts")["counts"]
+    assert c["2026-11-30"]["events"] == 1 and c["2026-12-01"]["events"] == 1
+    one = calendar_view.events_in(conn, events_on(cfg), date(2026, 12, 1), date(2026, 12, 1))["2026-12-01"]
+    assert [e["id"] for e in one] == ["e-trip"]
+    ev(conn, "e-plain", "2026-12-01T10:00", "2026-12-01T11:00")
+    plain = calendar_view.events_in(conn, events_on(cfg), date(2026, 12, 1), date(2026, 12, 1))["2026-12-01"]
+    assert [e["id"] for e in plain] == ["e-trip", "e-plain"]
+    assert plain[1] == {"id": "e-plain", "title": "Made-up meeting", "all_day": False, "start": "10:00", "end": "11:00",
+                        "link": "https://calendar.example.invalid/e-plain", "part": "whole", "from": "10:00", "to": "11:00",
+                        "starts": "2026-12-01T10:00", "ends": "2026-12-01T11:00"}
 
 
 def test_declined_and_switched_off_events_are_not_drawn(conn, cfg, fixed_day):

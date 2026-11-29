@@ -3,7 +3,7 @@ name: factotum-ops
 description: Operate and troubleshoot the Factotum service (the task system that replaced plaud-sync) — the systemd unit, the scheduler and its sweeps (mail, Canvas, calendar, Notion mirror, links), the morning brief and planner, ripples and filing, reminders through ntfy or the app's own notifications, the Plaud trigger, headless Claude runs and their cost, config keys and secrets, the Log tab. Use for "is Factotum running", "why didn't the brief arrive", "the reminder didn't fire", "what did the planner do", restarting after a deploy, checking a connector, and adjusting intervals or budgets.
 ---
 
-<!-- skill-version: 2026-11-27 -->
+<!-- skill-version: 2026-11-28 -->
 
 # Factotum — ops
 
@@ -129,6 +129,20 @@ for each Publish and Download. A refused preview says why on the page (to the ow
 commands for a look: `python -m factotum stats`, `stats --resume [--from D --to D]`, and
 `stats --bundle DIR` (a marked check build into an EMPTY folder outside any git clone). Paid, and they
 migrate, so never from a new checkout against the live database: `tag --sample`, `highlight TASK_ID`.
+
+## The Calendar tab (2026-11-28)
+
+The tab only reads: `GET /api/calendar` draws what Factotum keeps and never calls Google. What it keeps
+comes from two jobs, both only while `sources.calendar.enabled` is on (it is the off line for both), both
+free (Google's API, no Claude run), both in the Log like any other job.
+
+| Job (the Log's kind) | When | What it does, and its bound |
+|---|---|---|
+| `calendar_keep` | once a day: the first scheduler tick of the owner's day, and the first tick after a restart when it has not run that day | one wide read of Google Calendar into `calendar_events`, from `sources.calendar.keep_days_back` (90) days back to `sources.calendar.keep_days_ahead` (370) days ahead, both file-only keys; then deletes events that ended more than 400 days ago and records the days kept (`state.calendar.kept`, which the tab's note reads). Its Log line holds counts and days, never a title. Once a day; after a failure it is tried again at a tick an hour later |
+| `calendar_sweep` | every `sources.calendar.sweep_minutes` (30; Settings → Inputs) | as before (passed events, the look-ahead), and now also stores what it fetched in `calendar_events` |
+
+Until the first `calendar_keep` has run, the tab shows only what the sweeps stored (about two weeks ahead).
+A change to the two keep keys needs a restart and takes effect at the next day's run.
 
 Review aloud, the assistant, hand-offs and passkeys came between this skill's first version and these;
 their checks are in `docs/SETUP.md` §18's release sections and `docs/conventions/`, not repeated here.

@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 
 from . import config as C
 from . import definitions, plans, relations, stats, tray, views
@@ -94,42 +94,77 @@ def _kept(v) -> dict | None:
 
 # ---- events ----------------------------------------------------------------------------------------------------------------
 
+def _times(row: dict) -> tuple[datetime, datetime]:
+    """(start, end) of a timed row, each parsed whole from its stored wall clock; an end that does not parse, or is before
+    the start, is the start."""
+    s = datetime.fromisoformat(row["start_at"])
+    try:
+        e = datetime.fromisoformat(row["end_at"])
+        if e < s:
+            e = s
+    except (TypeError, ValueError):
+        e = s
+    return s, e
+
+
+def _last_day(s: datetime, e: datetime) -> date:
+    """The last owner day a timed event covers: its end's day, but the day before when it ends exactly at 00:00 of a later
+    day (10:00 to 24:00 is one day)."""
+    last = e.date()
+    if last > s.date() and e.time() == time(0):
+        last -= timedelta(days=1)
+    return last
+
+
 def event_days(row: dict, frm: date, to: date) -> list[date]:
     """The days in [frm, to] an event sits on: an all-day row every day from its start_at to its end_at (the last day it
-    covers); a timed row the day of its start, when inside. A row that does not parse sits nowhere."""
+    covers); a timed row every day from its start's day to its last day (`_last_day`), both included. A row that does not
+    parse sits nowhere."""
     try:
         if row["all_day"]:
             first, last = date.fromisoformat(row["start_at"]), date.fromisoformat(row["end_at"])
-            out, d = [], max(first, frm)
-            while d <= min(last, to):
-                out.append(d)
-                d += timedelta(days=1)
-            return out
-        d = datetime.fromisoformat(row["start_at"]).date()
+        else:
+            s, e = _times(row)
+            first, last = s.date(), _last_day(s, e)
     except (TypeError, ValueError, KeyError):
         return []
-    return [d] if frm <= d <= to else []
+    out, d = [], max(first, frm)
+    while d <= min(last, to):
+        out.append(d)
+        d += timedelta(days=1)
+    return out
 
 
-def _event(row: dict) -> dict:
-    """An event as the answer carries it: the wall clocks of a timed one ("24:00" for an end on a later day)."""
-    start = end = None
-    if not row["all_day"]:
-        s = datetime.fromisoformat(row["start_at"])
-        try:
-            e = datetime.fromisoformat(row["end_at"])
-        except (TypeError, ValueError):
-            e = s
-        start = s.strftime("%H:%M")
-        end = "24:00" if e.date() > s.date() else e.strftime("%H:%M")
-    return {"id": str(row["id"]), "title": row["summary"], "all_day": bool(row["all_day"]), "start": start, "end": end,
-            "link": row["link"]}
+def _event(row: dict, d: date) -> dict:
+    """An event as the answer carries it on day `d`. `start` and `end` are what the hour grid draws: the wall clocks of a
+    timed one on its start day ("24:00" for an end on a later day), None on a later day and for an all-day one. `part` says
+    which part of the event `d` is: "whole" (an all-day one, or a timed one on one day), "start" (it runs on past
+    midnight), "middle" (a whole day inside it) or "end" (its last day); `from` and `to` are that day's own wall clocks
+    (the start day from its start to "24:00", a middle day "00:00" to "24:00", the end day "00:00" to its end; None for an
+    all-day one); `starts` and `ends` its true start and end, "YYYY-MM-DDTHH:MM" (None for an all-day one)."""
+    item = {"id": str(row["id"]), "title": row["summary"], "all_day": bool(row["all_day"]), "start": None, "end": None,
+            "link": row["link"], "part": "whole", "from": None, "to": None, "starts": None, "ends": None}
+    if row["all_day"]:
+        return item
+    s, e = _times(row)
+    first, last = s.date(), _last_day(s, e)
+    hm = lambda v: v.strftime("%H:%M")          # noqa: E731
+    stop = "24:00" if e.date() > last else hm(e)
+    part = "whole" if first == last else "start" if d == first else "end" if d == last else "middle"
+    if part in ("whole", "start"):
+        item["start"], item["end"] = hm(s), ("24:00" if e.date() > s.date() else hm(e))
+    item["part"] = part
+    item["from"] = hm(s) if part in ("whole", "start") else "00:00"
+    item["to"] = stop if part in ("whole", "end") else "24:00"
+    item["starts"], item["ends"] = s.strftime("%Y-%m-%dT%H:%M"), e.strftime("%Y-%m-%dT%H:%M")
+    return item
 
 
 def events_in(conn, cfg, frm: date, to: date) -> dict[str, list[dict]]:
     """{iso day: [event, ...]} of the kept events in [frm, to]; {} when `sources.calendar.enabled` is off. An event the
-    owner declined is left out (one with no answer of his is drawn). Each day's items: all-day first, then by start, then
-    id. One SELECT."""
+    owner declined is left out (one with no answer of his is drawn). A timed event sits on every day it covers, one item a
+    day (`_event`), so a count counts it once on each. Each day's items: all-day first, then by start (a later day's,
+    which has none, first), then id. One SELECT."""
     if not C.value(cfg, "sources.calendar.enabled"):
         return {}
     out: dict[str, list[dict]] = {}
@@ -138,13 +173,11 @@ def events_in(conn, cfg, frm: date, to: date) -> dict[str, list[dict]]:
         if str(r["self_status"] or "").strip().lower() == "declined":
             continue
         days = event_days(r, frm, to)
-        if not days:
-            continue
         try:
-            item = _event(r)
+            items = [(d, _event(r, d)) for d in days]
         except (TypeError, ValueError):
             continue
-        for d in days:
+        for d, item in items:
             out.setdefault(d.isoformat(), []).append(item)
     for items in out.values():
         items.sort(key=lambda e: (0 if e["all_day"] else 1, e["start"] or "", e["id"]))

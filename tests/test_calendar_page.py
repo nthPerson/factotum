@@ -38,7 +38,7 @@ TRY = re.search(r"\n  try \{ Object\.assign\(cal, calClean\(.*", JS).group(0)
 CONSTS = ("CAL_WORD", "cal", "CAL_HOUR_PX", "dayWords", "TABS")
 FUNCS = ("calClean", "calSave", "calDate", "calIso", "calAdd", "calFill", "calLongDay", "calSpan", "calMove", "calSpanWords", "calQuery",
          "calNeeds", "calLoad", "calRedraw", "calLay", "calLines", "calCountsHtml", "calCountWords", "calLineHtml", "calBarHtml", "calCellHtml",
-         "calMonthHtml", "calMin", "calInGrid", "calHours", "calBlock", "calLanes", "calPoints", "calSecond", "calHeadWords", "calStripHtml", "calPointHtml",
+         "calMonthHtml", "calMin", "calTimed", "calInGrid", "calGridItems", "calHours", "calBlock", "calLanes", "calPoints", "calSecond", "calHeadWords", "calStripHtml", "calPointHtml",
          "calGridHtml", "calWeekHtml", "calLinkWords", "calCardHtml", "calDayHtml", "calShade", "calYearCount", "calMonthTotal", "calYearHtml", "renderCalendar", "wireCalendar",
          "calKey", "calQ", "calRect", "calSelOf", "calTaskNow", "calPopLink", "calPopRows", "calButtonsHtml", "calPickFor", "calEventOf", "calPopHtml",
          "calPopSync", "calPopFits", "calPopPlace", "calPopWire", "calPopOpen", "calPopDrop", "calPopClose", "calHover", "calLeave", "calTap", "calOpen",
@@ -1505,3 +1505,133 @@ def test_the_phone_bar_joins_the_bottom_rules_with_plain_selectors():
     css = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "factotum", "web", "app.css"), encoding="utf-8").read()
     assert "  body.kb-open .calbottom, body.tray-on .calbottom, body.sheet-on .calbottom { display: none; }" in css
     assert "  .cal.hasbar { padding-bottom: 64px; }" in css and "  .cal { padding-bottom" not in css
+
+
+# ---- The fix pass after the whole-stage review (2026-11-28) ------------------------------------------------------------------------------
+
+@pytest.fixture
+def trip(conn, cfg, monkeypatch):
+    """Made-up events over several days, read through GET /api/calendar: a trip from Mon Nov 30 18:00 to Wed Dec 2 09:00, a night from Fri Dec 4
+    22:00 to Sat Dec 5 05:00, a plain meeting on Tue Dec 1 10:00 to 11:00. Returns the Week (Nov 30 to Dec 6), Month (Nov 16 to Dec 20), the Day
+    of Tue Dec 1 and the Day of Sat Dec 5."""
+    monkeypatch.setattr(reminders, "local_now", lambda c: datetime(2026, 11, 28, 9, 0))
+    _ev(conn, "t1", "2026-11-30T18:00", "2026-12-02T09:00", "Made-up trip")
+    _ev(conn, "t2", "2026-12-04T22:00", "2026-12-05T05:00", "Made-up night train")
+    _ev(conn, "t3", "2026-12-01T10:00", "2026-12-01T11:00", "Made-up meeting")
+    conn.commit()
+    db = conn.execute("PRAGMA database_list").fetchone()[2]
+    on = copy.deepcopy(cfg)
+    on["sources"]["calendar"]["enabled"] = True
+    client = TestClient(api.create_app(on, db_path=db))
+    get = lambda f, t, d="days": client.get("/api/calendar", params={"from": f, "to": t, "detail": d}).json()
+    return {"week": get("2026-11-30", "2026-12-06"), "month": get("2026-11-16", "2026-12-20"), "tue": get("2026-12-01", "2026-12-01"),
+            "sat": get("2026-12-05", "2026-12-05"), "counts": get("2026-11-16", "2026-12-20", "counts")}
+
+
+def test_a_timed_event_past_midnight_is_a_block_on_its_start_day_and_a_strip_line_after(trip):
+    r = _run(r"""
+const show = (res, zoom, anchor) => { cal.zoom = zoom; cal.anchor = anchor; cal.res = res; cal.key = calQuery(zoom, anchor, 0).key; tray.rev = res.rev; render(); return html; };
+out.week = show(DATA.week, 'week', '2026-12-01');
+out.month = show(DATA.month, 'month', '2026-11-28');
+out.sat = show(DATA.sat, 'day', '2026-12-05');
+cal.pills = Object.assign({}, cal.pills, { events: false }); out.weekOff = show(DATA.week, 'week', '2026-12-01');
+cal.pills = { due: true, planned: true, events: true, created: false, finished: false };
+out.popMid = calPopHtml({ kind: 'event', id: 't1', day: '2026-12-01' }, DATA.week, CAL_WORD, {});
+out.popStart = calPopHtml({ kind: 'event', id: 't1', day: '2026-11-30' }, DATA.week, CAL_WORD, {});
+out.popPlain = calPopHtml({ kind: 'event', id: 't3', day: '2026-12-01' }, DATA.week, CAL_WORD, {});
+out.marks = ['2026-11-30', '2026-12-01', '2026-12-02', '2026-12-03'].map(d => calMarks(DATA.week.days[d]));
+phone = true; touch = true;
+cal.sel = '2026-12-02'; out.phoneMonth = show(DATA.month, 'month', '2026-11-28');
+phone = false; touch = false;
+const mid = DATA.week.days['2026-12-01'].events.find(e => e.id === 't1');
+const many = { events: [mid], due: [], planned: [], finished: [], created: Array.from({ length: 8 }, (_, i) => ({ id: 100 + i, gone: false })), reminders: [] };
+const tasks = {}; for (let i = 0; i < 8; i++) tasks[100 + i] = { id: 100 + i, name: 'Made-up arrival ' + i, status: 'open' };
+out.cap = calStripHtml(many, { tasks }, CAL_WORD, { day: '2026-12-01', pills: { due: true, planned: true, events: true, created: true, finished: true } });
+out.hours = calHours(DATA.sat.days, ['2026-12-05'], cal.pills);
+""", {k: trip[k] for k in ("week", "month", "sat")}, env=EN)
+    w = r["week"]
+    mon, tue, wed = (_box(w, "calcol", d) for d in ("2026-11-30", "2026-12-01", "2026-12-02"))
+    assert re.search(r'<div class="calblk" data-cal-id="t1" data-cal-kind="event" data-cal-day="2026-11-30" style="top: \d+px; height: \d+px;', mon)
+    assert '<span class="calt">18:00–24:00</span> <span class="calbt">Made-up trip</span>' in mon
+    assert 'data-cal-id="t1"' not in tue and 'data-cal-id="t1"' not in wed
+    assert 'data-cal-id="t1"' not in _box(w, "calstrip", "2026-11-30")
+    assert ('<div class="calln k-ev two" data-cal-id="t1" data-cal-kind="event" data-cal-day="2026-12-01"><span class="calnm">Made-up trip</span></div>'
+            in _box(w, "calstrip", "2026-12-01"))
+    assert ('<div class="calln k-ev two" data-cal-id="t1" data-cal-kind="event" data-cal-day="2026-12-02"><span class="calnm">Made-up trip</span>'
+            '<small class="calt">until 09:00</small></div>' in _box(w, "calstrip", "2026-12-02"))
+    assert 'data-cal-id="t1"' not in _box(w, "calstrip", "2026-12-03")
+    assert 'data-cal-id="t3" data-cal-kind="event" data-cal-day="2026-12-01" style="top:' in tue
+    assert re.search(r'data-cal-hours="week\|2026-11-30\|7" data-cal-h0="7"', w) and ">23:00</span>" in w and ">05:00</span>" not in w
+    assert 'data-cal-id="t2" data-cal-kind="event" data-cal-day="2026-12-05"><span class="calnm">Made-up night train</span><small class="calt">until 05:00</small>' in _box(w, "calstrip", "2026-12-05")
+    sat = r["sat"]
+    assert 'data-cal-h0="7"' in sat and ">07:00</span>" in sat and ">05:00</span>" not in sat and ">00:00</span>" not in sat and "calblk" not in sat
+    assert "until 05:00</small>" in sat and r["hours"] == {"h0": 7, "h1": 21}
+    m = r["month"]
+    assert '<b class="calt">18:00</b><span class="calnm">Made-up trip</span></div>' in _cell(m, "2026-11-30")
+    assert 'data-cal-day="2026-12-01"><span class="calnm">Made-up trip</span></div>' in _cell(m, "2026-12-01")
+    assert '<span class="calnm">Made-up trip</span><small class="calt">until 09:00</small></div>' in _cell(m, "2026-12-02")
+    assert 'data-cal-id="t1"' not in _cell(m, "2026-12-03")
+    off = r["weekOff"]
+    assert 'data-cal-id="t1"' not in off and "calblk" not in off
+    assert '<button type="button" class="calcount c-ev" data-cal-count="events:2026-12-02">1 event</button>' in _box(off, "calstrip", "2026-12-02")
+    assert ">2 events</button>" in _box(off, "calstrip", "2026-12-01")
+    for p in (r["popMid"], r["popStart"]):
+        assert '<div class="nm">Made-up trip</div><div class="when">Mon Nov 30, 18:00 – Wed Dec 2, 09:00</div>' in p
+    assert '<div class="when">Tue Dec 1 · 10:00–11:00</div>' in r["popPlain"]
+    assert all('<i class="m-ev">▪</i>' in x for x in r["marks"][:3]) and "m-ev" not in r["marks"][3]
+    sel = r["phoneMonth"][r["phoneMonth"].index('<section class="calsel">'):]
+    assert '<span class="calnm">Made-up trip</span><small class="calt">until 09:00</small></div>' in sel
+    cap = r["cap"]
+    assert cap.count('class="calln') == 8 and 'data-cal-id="t1"' in cap and 'data-cal-more="2026-12-01">+1 more</button>' in cap
+
+
+def test_the_counts_count_an_event_on_each_day_it_covers(trip):
+    c = trip["counts"]["counts"]
+    assert [c.get(d, {}).get("events", 0) for d in ("2026-11-29", "2026-11-30", "2026-12-01", "2026-12-02", "2026-12-03")] == [0, 1, 2, 1, 0]
+    for d, v in trip["month"]["days"].items():
+        assert c.get(d, {}).get("events", 0) == len(v["events"]), d
+
+
+def test_a_touch_screen_wider_than_a_phone_says_tap_not_drag():
+    r = _run(POP + r"""
+show(); out.desk = html;
+touch = true; show(); out.touch = html;
+out.pure = [calSideHtml(RES, CAL_WORD, { drag: true }), calSideHtml(RES, CAL_WORD, { drag: false })];
+""", env=EN)
+    side = lambda h: h[h.index("<aside"):]
+    assert "Drag one onto a day." in side(r["desk"]) and "Tap one to plan it." not in side(r["desk"]) and 'draggable="true"' in side(r["desk"])
+    assert '<p class="calsub">Tap one to plan it.</p>' in side(r["touch"]) and "Drag" not in side(r["touch"]) and "draggable" not in r["touch"]
+    assert "Drag one onto a day." in r["pure"][0] and '<p class="calsub">Tap one to plan it.</p>' in r["pure"][1]
+
+
+def test_a_phone_day_with_nothing_at_a_set_hour_draws_no_grid():
+    r = _run(POP + r"""
+const later = { id: 'x1', title: 'Made-up trip', all_day: false, start: null, end: null, link: null, part: 'middle', from: '00:00', to: '24:00',
+  starts: '2026-11-30T18:00', ends: '2026-12-03T09:00' };
+const bare = Object.assign({}, RES, { from: '2026-12-02', to: '2026-12-02', days: { '2026-12-02': day({ events: [later], planned: [{ id: 212, earlier: false, staged: false, gone: false }],
+  reminders: [{ id: 77, task: 212, time: '06:00' }] }) } });
+const busy = Object.assign({}, RES, { from: '2026-12-01', to: '2026-12-01' });
+const atSix = Object.assign({}, RES, { from: '2026-12-02', to: '2026-12-02', days: { '2026-12-02': day({ reminders: [{ id: 77, task: 212, time: '16:00' }] }) } });
+phone = true; touch = true;
+show(busy, 'day', '2026-12-01'); out.phoneBusy = html;
+show(bare, 'day', '2026-12-02'); out.phoneBare = html; out.hoursGone = cal.hours;
+show(atSix, 'day', '2026-12-02'); out.phoneRem = html;
+const wk = Object.assign({}, RES, { from: '2026-11-30', to: '2026-12-06', days: { '2026-12-01': RES.days['2026-12-01'], '2026-12-02': bare.days['2026-12-02'] } });
+cal.sel = '2026-12-02'; show(wk, 'week', '2026-12-01'); out.weekBare = html;
+cal.sel = '2026-12-01'; show(wk, 'week', '2026-12-01'); out.weekBusy = html;
+phone = false; touch = false;
+show(bare, 'day', '2026-12-02'); out.deskBare = html;
+cal.sel = null; show(wk, 'week', '2026-12-01'); out.deskWeek = html;
+""", env=EN)
+    line = '<p class="hint calnohours">Nothing at a set hour.</p>'
+    assert "data-cal-hours=" in r["phoneBusy"] and line not in r["phoneBusy"] and 'data-cal-id="s1" data-cal-kind="event"' in r["phoneBusy"]
+    b = r["phoneBare"]
+    assert line in b and "data-cal-hours=" not in b and "calcol" not in b and r["hoursGone"] is None
+    assert 'data-cal-id="x1" data-cal-kind="event"' in b and 'data-cal-kind="reminder"' in b and "<article" in b and 'data-cal-card="212"' in b
+    assert "data-cal-hours=" in r["phoneRem"] and line not in r["phoneRem"] and "calbell" in r["phoneRem"]
+    wb = r["weekBare"][r["weekBare"].index('<section class="calsel">'):]
+    assert line in wb and "data-cal-hours=" not in wb and 'data-cal-id="x1"' in wb
+    wy = r["weekBusy"][r["weekBusy"].index('<section class="calsel">'):]
+    assert 'data-cal-hours="sel|2026-12-01|1"' in wy and line not in wy
+    assert "data-cal-hours=" in r["deskBare"] and line not in r["deskBare"]
+    assert "data-cal-hours=" in r["deskWeek"] and line not in r["deskWeek"]

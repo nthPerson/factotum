@@ -2097,6 +2097,8 @@ button.calwh:hover { background: var(--surface-2); }
 .calln.staged .cal2 { color: var(--on-accent); }
 /* A reminder outside the grid's hours, in the strip: plain, as the grid draws one (the bell, the name, the time at the right). */
 .calln.k-rm { color: var(--muted); padding-left: 1px; }
+/* A phone's day with nothing at a set hour (the fix pass, 2026-11-28): one muted line where the hour grid would be. */
+.calnohours { margin: 0; padding: 8px 10px; }
 .calhours { display: grid; grid-template-columns: var(--cal-cols); max-height: 560px; overflow-y: auto; overflow-x: hidden; scrollbar-gutter: stable; }
 .calgut { position: relative; font-family: var(--mono); font-size: 9.5px; color: var(--muted); }
 .calgut span { position: absolute; left: 0; right: 5px; text-align: right; padding-top: 1px; line-height: 1; }
