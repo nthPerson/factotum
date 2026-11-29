@@ -2007,6 +2007,17 @@ pre.resumetext { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 100%
 @supports selector(main:has(#panel .cal)) {
   main:has(#panel .cal) aside.rail { display: none; }
   main:has(#panel .cal), main.rail-min:has(#panel .cal) { grid-template-columns: minmax(0, 1fr); }
+  /* Talk on the Calendar tab (O6): the rule above outweighs body.assist-on main, so the stack's column is given here: beside the calendar from
+     1280 px (340 px, as on every tab), above it in the one column from 861 to 1279 px. */
+  @media (min-width: 1280px) {
+    body.assist-on main:has(#panel .cal), body.assist-on main.rail-min:has(#panel .cal) { grid-template-columns: minmax(0, 1fr) 340px; }
+    body.assist-on main:has(#panel .cal) .assist { grid-column: 2; grid-row: 1; }
+    body.assist-on main:has(#panel .cal) .panel { grid-column: 1; grid-row: 1; }
+  }
+  @media (min-width: 861px) and (max-width: 1279px) {
+    body.assist-on main:has(#panel .cal) .assist { grid-column: 1; grid-row: 1; }
+    body.assist-on main:has(#panel .cal) .panel { grid-column: 1; grid-row: 2; }
+  }
 }
 .calbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin-bottom: 8px; }
 .calnav { display: flex; align-items: center; gap: 6px; min-width: 0; }
@@ -2238,7 +2249,7 @@ button.calwh:hover { background: var(--surface-2); }
 .calpmi:hover, .calpmi:focus-visible { background: var(--surface-2); outline: none; }
 .calpmi[data-cal-m="drop"] { color: var(--crit); }
 .calform { margin-top: 8px; }
-.calpop .calform input[type=text] { min-width: 0; }
+.calpop .calform input[type=text] { flex: 1 1 100%; min-width: 0; }      /* the label on its own line: beside the time and the repeat it was a sliver (the lead's look, 2026-11-29) */
 .calpst { margin: 8px 0 0; display: flex; flex-wrap: wrap; gap: 4px; }
 .calpop.calsheet .calpbtns .btn, .calpop.calsheet .calpmi, .calpop.calsheet .calform .btn, .calpop.calsheet .calform input, .calpop.calsheet .calform select,
 .calpop.calsheet .calvbtn, .calpop.calsheet .planpick .btn { min-height: 44px; }

@@ -10786,7 +10786,7 @@
   // Month and Week the day drawn selected: cal.sel, else today, else the span's first day), a pinned pop-up's day, Day view's day; else null.
   function calScreen() {
     const iso = /^\d{4}-\d{2}-\d{2}$/, res = cal.res;
-    if (ui.tab !== 'calendar' || ui.page !== null || !res || !cal.anchor || cal.key !== calQuery(cal.zoom, cal.anchor, cal.ws).key) return undefined;
+    if (ui.tab !== 'calendar' || ui.page !== null || ui.card != null || !res || !cal.anchor || cal.key !== calQuery(cal.zoom, cal.anchor, cal.ws).key) return undefined;
     if (!iso.test(String(res.from)) || !iso.test(String(res.to)) || res.from > res.to) return undefined;
     const inSpan = d => typeof d === 'string' && iso.test(d) && d >= res.from && d <= res.to;
     let phone = false; try { phone = PHONE(); } catch (_) {}
@@ -10795,10 +10795,13 @@
     const day = [phone ? sel : picked, cal.pop && cal.pop.pinned ? cal.pop.day : null, cal.zoom === 'day' ? res.from : null].find(inSpan);
     return { from: res.from, to: res.to, day: day === undefined ? null : day };
   }
-  // The task Talk brings into focus on the Calendar tab (O6): the pinned pop-up's task; else null (a row left open on another tab is not his subject here).
+  // The task Talk brings into focus on the Calendar tab (O6): the pinned pop-up's task while it is open; else null (a row left open on another tab is
+  // not his subject here, nor is a finished task's pop-up, nor anything under a task's or a card's page).
   function calTalkTask() {
     const p = cal.pop;
-    return ui.tab === 'calendar' && ui.page === null && p && p.pinned && p.kind === 'task' && Number.isInteger(p.id) ? p.id : null;
+    if (ui.tab !== 'calendar' || ui.page !== null || ui.card != null || !p || !p.pinned || p.kind !== 'task' || !Number.isInteger(p.id)) return null;
+    const t = ((cal.res && cal.res.tasks) || {})[String(p.id)];
+    return t && t.status === 'open' ? p.id : null;
   }
   // The Calendar tab's document listeners (calKey, calDocClick, calDragDone), registered once at load; they name nothing of the voice controller.
   document.addEventListener('keydown', calKey);

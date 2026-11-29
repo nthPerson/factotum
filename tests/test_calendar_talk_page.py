@@ -82,6 +82,10 @@ await aloudStop('stopped'); aloud.info = Object.assign({}, INFO_A); out.offTalk 
 
 def test_talk_brings_the_pinned_pop_ups_task_into_focus_and_no_row_left_open_elsewhere():
     r = _runc(r"""
+cal.res = Object.assign({}, cal.res || {}, { tasks: { 6: { id: 6, status: 'open' }, 7: { id: 7, status: 'done' } } });
+cal.pop = { kind: 'task', id: 7, day: '2026-12-01', pinned: true };
+await talk({ tab: 'calendar' }); out.closed = post('/api/aloud/start').slice(-1)[0]; await aloudStop('stopped');
+ui.card = 3; cal.pop = { kind: 'task', id: 6, day: '2026-12-01', pinned: true }; out.underCard = calTalkTask(); ui.card = null;
 cal.pop = { kind: 'task', id: 6, day: '2026-12-01', pinned: true };
 await talk({ tab: 'calendar' }); out.pinned = post('/api/aloud/start').slice(-1)[0]; out.focus = aloud.focus && aloud.focus.task_id; await aloudStop('stopped');
 await talk({ open: [5], tab: 'calendar' }); out.both = post('/api/aloud/start').slice(-1)[0]; await aloudStop('stopped');
@@ -102,6 +106,7 @@ ui.tab = 'today'; out.offTab = calTalkTask();
     assert r["hover"] == r["event"] == r["none"] == dict(a, tab="calendar")     # a pop-up shown by hover, an event, nothing: no task
     assert r["page"] == dict(a, tab="calendar", task_id=5)                    # a task page over the tab still is the task
     assert r["today"] == dict(a, tab="today", task_id=5) and r["offTab"] is None
+    assert r["closed"] == dict(a, tab="calendar") and r["underCard"] is None      # a finished task's pop-up, a card's page over the tab: no task (P3's review)
 
 
 def test_a_turn_from_calendar_carries_the_screen():
