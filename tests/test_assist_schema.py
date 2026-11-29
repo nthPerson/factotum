@@ -204,7 +204,8 @@ def test_a_fresh_database_has_the_columns_and_tables(conn):
     assert _info(conn, "chat_messages")["about"][:3] == ("TEXT", 0, None)
     assert _info(conn, "walks")["own_json"][:3] == ("TEXT", 0, None) and DB.MIGRATIONS["walks"] == {"own_json": "TEXT"}
     assert [(n, *v[:2], v[3]) for n, v in _info(conn, "assistant_seen").items()] == SEEN_COLS
-    assert [(n, *v[:2], v[3]) for n, v in _info(conn, "assistant_read").items()] == READ_COLS + [("runs_json", "TEXT", 0, 0)]   # stage 5's column after
+    assert [(n, *v[:2], v[3]) for n, v in _info(conn, "assistant_read").items()] == READ_COLS + [("runs_json", "TEXT", 0, 0),
+        ("strangers", "INTEGER", 0, 0)]     # moved on purpose (calendar edit and Talk, 2026-11-28): V3's security round's column; stage 5's column after
     idx = conn.execute("SELECT tbl_name, sql FROM sqlite_master WHERE type = 'index' AND name = 'idx_assistant_read_session'").fetchone()
     assert idx[0] == "assistant_read" and "(session_id)" in idx[1]
     assert DB.schema_version(conn) == 3 == max(m.version for m in DB.VERSIONED)

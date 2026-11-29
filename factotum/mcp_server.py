@@ -2495,14 +2495,25 @@ def _opened_in_assist(conn, session_id: int, seq: int) -> bool:
     return f is not None and isinstance(f[0], str) and bool(f[0])
 
 
-READ_KINDS_OK = ("task", "view")                       # a turn's reads of these kinds leave assistant_edit open (the lead's ruling)
+READ_KINDS_OK = ("task", "view")                       # reads of these kinds leave assistant_edit open, unless they held a stranger's text
 
 
-def _read_others_this_turn(conn, session_id: int, seq: int) -> bool:
-    """This Claude turn was handed text a stranger wrote by a tool that fetches it (mail, Slack, Discord, a recording, the
-    calendar, a web finding, a source, a hand-off's report: every `assistant_read` kind but READ_KINDS_OK)."""
-    return conn.execute(f"SELECT 1 FROM assistant_read WHERE session_id = ? AND seq = ? AND kind NOT IN "
-                        f"({', '.join('?' * len(READ_KINDS_OK))}) LIMIT 1", (session_id, seq, *READ_KINDS_OK)).fetchone() is not None
+def _strangers_in_talk(conn, session_id: int, seq: int) -> bool:
+    """V3's security round: the session's model may still hold text a stranger wrote. A session's `claude` process serves that
+    session alone and is ended when it ends or another starts (`Assistant._process`, the start and stop routes), and any later
+    process of it is handed messages built from the session's own rows, so everything up to this turn counts: an
+    `assistant_read` row of any kind but READ_KINDS_OK (mail, Slack, Discord, a recording, the calendar, a source, a web
+    finding, a hand-off's report) or one that held a stranger's verbatim text (`strangers`, `_strangers`); a finding card or
+    an answered lookup of the session (its findings reach the model in the message); a turn whose message carried such text
+    (`aloud_turns.fed_strangers`). Seq must be a whole number."""
+    if type(session_id) is not int or type(seq) is not int:
+        raise ValueError("a session and a turn")
+    q = ("SELECT 1 FROM assistant_read WHERE session_id = ? AND (seq IS NULL OR seq <= ?) AND (kind NOT IN "
+         f"({', '.join('?' * len(READ_KINDS_OK))}) OR COALESCE(strangers, 0) = 1) "
+         "UNION ALL SELECT 1 FROM cards WHERE kind = 'finding' AND session_id = ? "
+         "UNION ALL SELECT 1 FROM lookups WHERE session_id = ? AND state = 'done' "
+         "UNION ALL SELECT 1 FROM aloud_turns WHERE session_id = ? AND seq <= ? AND COALESCE(fed_strangers, 0) = 1 LIMIT 1")
+    return conn.execute(q, (session_id, seq, *READ_KINDS_OK, session_id, session_id, session_id, seq)).fetchone() is not None
 
 
 @tool("assistant_edit", _EDIT_DESC, _edit_many_props(), [], skill_only=True, assistant_only=True, annotations=WRITES)
@@ -2537,7 +2548,11 @@ def assistant_edit(ctx: Context, args: dict) -> dict:
             raise ToolError(ASSISTANT_SAID["one_edit"])
         if assist.added_this_turn(w, ctx.session_id, seq):      # one turn adds a task or changes named tasks, never both
             return {"status": "refused", "said": _rv.SAID["many_added"], "tasks": []}
-        if _read_others_this_turn(w, ctx.session_id, seq):       # the lead's ruling: no change steered by a stranger's words
+        try:                                                     # no change steered by a stranger's words, anywhere in the talk
+            steered = _strangers_in_talk(w, ctx.session_id, seq)
+        except Exception:                                        # noqa: BLE001: an unreadable record refuses (fail closed)
+            steered = True
+        if steered:
             return {"status": "refused", "said": _rv.SAID["many_read"], "tasks": []}
         named = [x["task"] for x in args.get("edits") or []]
         if set(named) - F.seen_of(w, ctx.session_id, named):     # every task it names, Factotum gave it in this session (F2);
@@ -3292,6 +3307,43 @@ def _text_of(x, out: list | None = None, depth: int = 0) -> str:
     return "\n".join(out)[:RESULT_CAP] if top else ""
 
 
+_STRANGER_PARTS = ("say", "why", "evidence", "links")    # a spoken entry's parts that hold a stranger's words (spoken.entry's
+                                                         # from_others: a sender, a subject, Slack text; a mail line; a reason)
+
+
+def _strangers(name: str, res) -> bool:
+    """V3's security round: the result handed the model a stranger's verbatim text, read from the result itself, never the
+    tool's name alone. A task's own fields as Factotum holds them (name, context, why now, dates, project, people's names,
+    its links to other tasks) are not; these are: task_get's unjudged evidence, a link's label (a mail's subject, a
+    recording's or an event's title) and a nearby task's shared label; a review entry's `from_others` naming `say`, `why`,
+    `evidence` or `links`, or `text` on a card (`s:` ref or kind card: mail triage wrote it); what happened on the screen
+    (`elsewhere`: it names items, a card among them); a twin pair's reason; `data` beside `from_others` (a hand-off's report)."""
+    if not isinstance(res, dict):
+        return False
+    if name == "task_get":
+        return bool(res.get("evidence")) or any(isinstance(x, dict) and x.get("label") for x in (res.get("links") or [])) \
+            or any(isinstance(x, dict) and x.get("label") for x in (res.get("nearby") or [])) or bool(res.get("from_others"))
+    if name == "twin_candidates":
+        return any(isinstance(p, dict) and p.get("why") for p in (res.get("pairs") or []))
+
+    def walk_(x, depth=0) -> bool:
+        if depth > 12:
+            return True                                          # too deep to read: the stricter reading
+        if isinstance(x, list):
+            return any(walk_(v, depth + 1) for v in x)
+        if not isinstance(x, dict):
+            return False
+        fo = x.get("from_others")
+        if isinstance(fo, list):
+            card = str(x.get("ref") or "").startswith("s:") or x.get("kind") == "card"
+            if set(fo) & set(_STRANGER_PARTS) or ("text" in fo and card):
+                return True
+        if x.get("elsewhere"):
+            return True
+        return any(walk_(v, depth + 1) for v in x.values())
+    return walk_(res)
+
+
 def _record(ctx: Context, name: str, rec: Record, args: dict, res) -> None:
     """The record of one result (the module's comment above): the ids `rec.ids` finds in it, only those the model can read
     (a result over RESULT_CAP is cut by `_tool_result`: an id past the cut was not handed), at most `focus.SEEN_CAP`; others'
@@ -3313,14 +3365,22 @@ def _record(ctx: Context, name: str, rec: Record, args: dict, res) -> None:
         begin_write(w)
         F.seen(w, ctx.session_id, ids, how=f"tool:{name}")
         others = rec.others(res) if callable(rec.others) else bool(rec.others)
+        strangers = _strangers(name, res)                        # V3's security round: what the result itself carried
+        others = others or strangers
         if not others and rec.by_source and ids:
             others = w.execute("SELECT 1 FROM tasks WHERE id IN (SELECT value FROM json_each(?)) AND COALESCE(source, '') NOT IN "
                                f"({', '.join('?' * len(OWN_SOURCES))}) LIMIT 1", (json.dumps(ids), *OWN_SOURCES)).fetchone() is not None
         if others:
             from .handoff_brief import runs as _runs                 # stage 5: the eight-word runs' hashes (never the text) for the
             t = aloud_session.claude_turn(w, ctx.session_id)        # copied-line flag of a later draft (Planner's call 6)
-            F.read(w, ctx.session_id, t["seq"] if t else None, kind=rec.kind, label=rec.label,
-                   ref=rec.ref(args, res) if rec.ref is not None else None, runs=_runs(_text_of(res)))
+            ref_ = rec.ref(args, res) if rec.ref is not None else None
+            F.read(w, ctx.session_id, t["seq"] if t else None, kind=rec.kind, label=rec.label, ref=ref_, runs=_runs(_text_of(res)))
+            if strangers:                                        # on its row (a row read before for the same thing included)
+                w.execute("UPDATE assistant_read SET strangers = 1 WHERE session_id = ? AND seq IS ? AND kind = ? AND label = ? "
+                          "AND ref IS ?", (ctx.session_id, t["seq"] if t and type(t["seq"]) is int else None, rec.kind,
+                                           rec.label[:F.LABEL_CAP], str(ref_)[:F.REF_CAP] if ref_ is not None else None))
+                if w.execute("SELECT changes()").fetchone()[0] < 1:
+                    raise RuntimeError("the read's mark was not written")     # fail closed: the model is handed nothing
         w.commit()
     except Exception:   # noqa: BLE001 — whatever failed, the model is handed nothing the record does not hold
         if w is not None:

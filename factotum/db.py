@@ -454,7 +454,10 @@ MIGRATIONS = {"reminders": {"repeat": "TEXT", "sent_at": "TEXT"}, "tasks": {"las
                     "claude_focus": "TEXT",      # the open Claude turn's focus token (Assist mode); claude_front keeps the key
                     "claude_viewed": "INTEGER"},  # the Claude turn seq that called assistant_view
               "walks": {"own_json": "TEXT"},      # the assistant, stage 2: a session walk's record of its own doing (nullable)
-              "assistant_read": {"runs_json": "TEXT"},   # stage 5: the hashed 8-word runs of what a tool returned (the copied-line flag)
+              "assistant_read": {"runs_json": "TEXT",   # stage 5: the hashed 8-word runs of what a tool returned (the copied-line flag)
+                                 # calendar edit and Talk, V3's security round: 1 when the result held a stranger's verbatim text
+                                 # (evidence, a link's text, a sender or subject, a card's triage text), whatever its kind
+                                 "strangers": "INTEGER"},
               # hand-off approval (additive, nullable): what a request carries and what came back; request_id the newest request
               "handoffs": {"path": "TEXT", "default_branch": "TEXT", "allow_json": "TEXT", "model": "TEXT", "request_id": "INTEGER",
                            "approve_json": "TEXT",      # the machine's answer to `request`: {challenge, expires_at, summary}
@@ -471,7 +474,10 @@ MIGRATIONS = {"reminders": {"repeat": "TEXT", "sent_at": "TEXT"}, "tasks": {"las
                               # opened this Claude turn ('assist'; NULL for a turn Review mode handed to Claude, turns.hand_off),
                               # and the record of the turn's one call of assistant_edit (its act: tasks, keys, rev), read by
                               # its read-back and its one-call check; NULL for every other turn
-                              "claude_mode": "TEXT", "named_json": "TEXT"}}
+                              "claude_mode": "TEXT", "named_json": "TEXT",
+                              # V3's security round: 1 when the message this Claude turn handed the model carried a stranger's
+                              # verbatim text (a Review item's sender or subject, its evidence, a finding card)
+                              "fed_strangers": "INTEGER"}}
 
 
 def init_db(conn: sqlite3.Connection) -> None:

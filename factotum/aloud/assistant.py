@@ -697,6 +697,20 @@ def message_ids(text: str) -> list[int]:
     return list(dict.fromkeys(int(x[2:]) for x in refs if isinstance(x, str) and REF_RE.fullmatch(x)))
 
 
+def _fed_strangers(msg) -> bool:
+    """V3's security round: the message hands the model a stranger's verbatim text: a Review item (or a group's members) whose
+    `from_others` names `say`, `why`, `evidence` or `links` (a sender, a subject, Slack text, a mail line), a card item, or a
+    finding card's findings. Recorded on the turn's row before the line is written (`aloud_turns.fed_strangers`), for
+    assistant_edit's gate (`mcp_server._strangers_in_talk`). Pure."""
+    if not isinstance(msg, dict):
+        return False
+    item = msg.get("item") if isinstance(msg.get("item"), dict) else None
+    if item is not None and (item.get("kind") == "card" or set(item.get("from_others") or []) & set(mcp_server._STRANGER_PARTS)):
+        return True
+    card = msg.get("card") if isinstance(msg.get("card"), dict) else None
+    return bool(card and card.get("findings"))
+
+
 def _item_others(item) -> bool:
     """The item on the wire carries words others wrote: its `from_others`, or a card (named by mail triage from a stranger's mail)."""
     return bool(item) and (bool(item.get("from_others")) or item.get("kind") == "card")
@@ -1327,8 +1341,10 @@ class Assistant:
                 t.rev0, t.snap = int(snap["rev"]), {k_: (e_, m_) for k_, e_, m_ in snap["entries"]}
                 k, first, fail = self._process(t, cfg, t.sid, conn)
                 text, ids = None, []
+                fed = False
                 if fail is None:
                     text = message(conn, cfg, t.today, session_id=t.sid, seq=t.seq, front=t.front, words=t.words, by=t.by)
+                    fed = _fed_strangers(json.loads(text))
                     t.item_others = _item_others(json.loads(text).get("item")) or bool((json.loads(text).get("card") or {}).get("findings"))
                     ids = message_ids(text)
                     if ids:
@@ -1342,6 +1358,8 @@ class Assistant:
                 conn.close()
             if fail is None and ids:
                 self._seen(t.sid, ids)                           # in a short write of its own, before the line is written
+            if fail is None and fed:
+                self._fed(t.sid, t.seq)                          # V3's security round: likewise, before the line is written
             if fail is None:
                 speaker = threading.Thread(target=self._speak_loop, args=(t,), daemon=True, name="aloud-assistant-say")
                 speaker.start()
@@ -1686,6 +1704,22 @@ class Assistant:
         try:
             begin_write(w)
             focusmod.seen(w, int(session_id), ids, how="message")
+            w.commit()
+        except BaseException:
+            with contextlib.suppress(Exception):
+                w.rollback()
+            raise
+        finally:
+            with contextlib.suppress(Exception):
+                w.close()
+
+    def _fed(self, session_id: int, seq: int) -> None:
+        """The turn's message carried a stranger's verbatim text (`_fed_strangers`): its row's `fed_strangers` set, in a short
+        write of its own before the line is written. A failure fails the turn before the model is asked (as `_seen`)."""
+        w = connect(self.db)
+        try:
+            begin_write(w)
+            w.execute("UPDATE aloud_turns SET fed_strangers = 1 WHERE session_id = ? AND seq = ?", (int(session_id), int(seq)))
             w.commit()
         except BaseException:
             with contextlib.suppress(Exception):
