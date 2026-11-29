@@ -494,7 +494,7 @@ def test_the_connectors_and_the_skills_tools_list_is_bb3ab54s_byte_for_byte(old_
             back["description"] = ot[name]["description"]
             back["inputSchema"]["properties"]["changes"]["items"]["properties"]["op"]["enum"] = o_en
             assert back == ot[name], (k, name)
-            assert [t["name"] for t in json.loads(new[k])["result"]["tools"]].index(name) == olds.index(name), (k, name)
+            assert [n for n in names if n in olds].index(name) == olds.index(name), (k, name)     # the same place once the two added tools are left out
         a, b = _without_tool(_without_tool(new[k], "tasks_stats"), "stats_resume"), old[k]
         for name in cut:
             a, b = _without_tool(a, name), _without_tool(b, name)
