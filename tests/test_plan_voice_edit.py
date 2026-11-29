@@ -27,7 +27,7 @@ from factotum.aloud import assistant as A, session as S
 from factotum.db import begin_write, connect, init_db
 
 ROOT = Path(RM.__file__).resolve().parents[1]
-BASE = "1456612"                       # Task 2's base commit (the ledger): review_mcp.py as Task 1 left it
+BASE = "866f23c"                   # on main: review_mcp.py as this stage found it (byte for byte as Task 1 left it)
 FRIDAY = "2026-11-20"                  # "friday" on D, Thursday, November 19
 PLAN_LINE = ("To plan a task for a day, call `focus_edit` with `plan`: the day he means to work on it, in his words, or none to "
              "clear it; a plan is never a deadline, so leave `due` as it is unless he names a deadline.")
@@ -278,13 +278,16 @@ def test_the_new_words_pass_the_checks():
 
 # --- with the plan never named, every answer as at BASE ----------------------------------------------------------------------
 
-def _base_module():
-    """review_mcp.py as at BASE, loaded as a module of the package (its relative imports are today's modules), or None."""
+def _base_module(guard: str):
+    """review_mcp.py as at BASE, loaded as a module of the package (its relative imports are today's modules); skipped where
+    that commit is missing (a shallow clone), the reason naming the guard that was not run against BASE (each test asserts
+    its literal results first, so the guard holds without git)."""
     try:
         src = subprocess.run(["git", "-C", str(ROOT), "show", f"{BASE}:factotum/review_mcp.py"], capture_output=True, text=True,
                              check=True, timeout=30).stdout
     except (subprocess.CalledProcessError, FileNotFoundError, subprocess.TimeoutExpired):
-        return None
+        pytest.skip(f"{BASE} is not in this checkout: {guard} was checked on its literal results only, not against {BASE}'s "
+                    "factotum/review_mcp.py")
     name = "factotum._review_mcp_at_base"
     spec = importlib.util.spec_from_loader(name, loader=None)
     mod = importlib.util.module_from_spec(spec)
@@ -305,40 +308,72 @@ REVIEW_CASES = [{"due": "friday"}, {"note": "The venue changed."}, {"name": "Boo
                 {"due": "soonish"}, {"hard": True}, {"due": "friday", "note": "x"}]
 
 
+PICK = "I couldn't tell which day that is. Say a weekday, tomorrow, next week or a date."
+# each case's answer as it is now, literally (an error's sentence, or a staging's read-back) and the tray keys it staged:
+# the guard's half that needs no git; the other half compares every byte with BASE's tool
+ASSIST_LITERAL = [(False, "Staged: due Friday, November twentieth.", ["5:due"]), (False, "Staged: its date removed.", ["5:due"]),
+                  (False, "Staged: renamed.", ["5:edit-name"]), (False, "Staged: a note added.", ["5:note-a1"]),
+                  (False, "Staged: a firm date.", ["5:edit-hard"]), (False, "Staged: no project.", ["5:edit-project"]),
+                  (False, "Staged: a reminder Friday, November twentieth at 9 AM.", ["5:r"]),
+                  (False, "Staged: waiting on someone named.", ["5:edit-who"]), (False, "Staged: effort M.", ["5:edit-effort"]),
+                  (False, "Staged: why now changed.", ["5:edit-why_now"]), (True, PICK, []),
+                  (True, "A due date can't be in the past.", []), (True, "That can't be staged: a note needs words.", []),
+                  (True, "That name is too long. Keep it short and put the rest in the text.", []),
+                  (True, "Waiting on takes a person's name, never an address or a link.", []),
+                  (False, "Staged: due Friday, November twentieth, a note added.", ["5:due", "5:note-a1"])]
+REVIEW_LITERAL = [(False, "Staged: due Friday, November twentieth.", ["1:due"]), (False, "Staged: a note added.", ["1:note-a1"]),
+                  (False, "Staged: renamed.", ["1:edit-name"]),
+                  (False, "Staged: a reminder Friday, November twentieth at 9 AM.", ["1:r"]), (True, PICK, []),
+                  (True, "A firm date needs a due date.", []),
+                  (False, "Staged: due Friday, November twentieth, a note added.", ["1:due", "1:note-a1"])]
+
+
 def _normal(entries):
     return sorted([(k, json.dumps(e, sort_keys=True), m.get("origin"), m.get("decides")) for k, e, m in entries])
 
 
+def _literal(err, res, staged, ref, want):
+    """The answer against its literal expected result: (error?, the error's sentence or the whole staging answer, the keys)."""
+    w_err, w_said, w_keys = want
+    got = (err, res, [x[0] for x in staged])
+    assert got == (w_err, w_said if w_err else {"status": "staged", "said": w_said, "ref": ref, "mode": "stage"}, w_keys), got
+
+
 @pytest.mark.parametrize("n", range(len(ASSIST_CASES)))
 def test_with_no_plan_named_assist_mode_answers_as_at_base(tmp_path, cfg, monkeypatch, n):
-    base = _base_module()
-    if base is None:
-        pytest.skip(f"{BASE} is not in this checkout")
-    base._local_now = RM._local_now                                      # the autouse clock reaches the copy at BASE too
-    assert "plan" not in base.EDIT_FIELDS and "plan" in RM.EDIT_FIELDS
-    out = []
-    for which, fn in (("now", RM.edit), ("base", base.edit)):
-        monkeypatch.setattr(RM, "edit", fn)
+    assert len(ASSIST_LITERAL) == len(ASSIST_CASES)
+
+    def run(which):
         p = _fresh(tmp_path, f"{which}.db")
         s, lst, key, ctx = assist_on(p, cfg, tmp_path / which, tid=5)
         err, res, text = call(ctx, "focus_edit", {"ref": key, "changes": ASSIST_CASES[n]})
-        out.append((err, text, _normal(s.entries()), own_json(p, lst)))
-    assert out[0] == out[1], ASSIST_CASES[n]
+        return (err, text, _normal(s.entries()), own_json(p, lst)), res
+
+    now, res = run("now")
+    _literal(now[0], res, now[2], "t:5", ASSIST_LITERAL[n])              # the literal result, without git
+    base = _base_module("the edit tool's Assist-mode answers with the plan never named, as at the base")
+    base._local_now = RM._local_now                                      # the autouse clock reaches the copy at BASE too
+    assert "plan" not in base.EDIT_FIELDS and "plan" in RM.EDIT_FIELDS
+    monkeypatch.setattr(RM, "edit", base.edit)
+    assert run("base")[0] == now, ASSIST_CASES[n]
 
 
 @pytest.mark.parametrize("n", range(len(REVIEW_CASES)))
 def test_with_no_plan_named_review_mode_answers_as_at_base(tmp_path, cfg, monkeypatch, n):
-    base = _base_module()
-    if base is None:
-        pytest.skip(f"{BASE} is not in this checkout")
-    base._local_now = RM._local_now                                      # the autouse clock reaches the copy at BASE too
-    out = []
-    for which, fn in (("now", RM.edit), ("base", base.edit)):
-        monkeypatch.setattr(RM, "edit", fn)
+    assert len(REVIEW_LITERAL) == len(REVIEW_CASES)
+
+    def run(which):
         a_, front, ctx = review_on(tmp_path, cfg, name=f"{which}.db")
+        assert front == "t:1"
         err, res, text = call(ctx, "focus_edit", {"ref": front, "changes": REVIEW_CASES[n]})
-        out.append((err, text, _normal(a_.entries())))
-    assert out[0] == out[1], REVIEW_CASES[n]
+        return (err, text, _normal(a_.entries())), res
+
+    now, res = run("now")
+    _literal(now[0], res, now[2], "t:1", REVIEW_LITERAL[n])              # the literal result, without git
+    base = _base_module("the edit tool's Review-mode answers with the plan never named, as at the base")
+    base._local_now = RM._local_now                                      # the autouse clock reaches the copy at BASE too
+    monkeypatch.setattr(RM, "edit", base.edit)
+    assert run("base")[0] == now, REVIEW_CASES[n]
 
 
 # --- fix round 1 -----------------------------------------------------------------------------------------------------------
@@ -422,14 +457,11 @@ def test_review_modes_binding_refusals_name_plan_as_any_field(tmp_path, cfg, mon
     """The Review-mode side of the differential: with the plan named, a call bound to the wrong item, a group or no pass
     is refused exactly as a due date is (now and at BASE), and nothing is staged."""
     from test_stage3_review_tools import world as s3_world
-    base = _base_module()
-    if base is None:
-        pytest.skip(f"{BASE} is not in this checkout")
-    base._local_now = RM._local_now
-    want = {"no_pass": M.ASSISTANT_SAID["no_review"], "wrong_ref": RM.SAID["edit_front"], "group": RM.SAID["task_only"]}[case]
-    out = []
-    for which, fn, changes in (("plan", RM.edit, {"plan": "friday"}), ("due", RM.edit, {"due": "friday"}), ("base", base.edit, {"due": "friday"})):
-        monkeypatch.setattr(RM, "edit", fn)
+    want = {"no_pass": "No review is running, so there is nothing in front to act on.", "wrong_ref": "Only the item in front can be changed.",
+            "group": "That only works on a task."}[case]
+    assert want == {"no_pass": M.ASSISTANT_SAID["no_review"], "wrong_ref": RM.SAID["edit_front"], "group": RM.SAID["task_only"]}[case]
+
+    def run(which, changes):
         p = tmp_path / f"{case}-{which}.db"
         c = connect(p)
         init_db(c)
@@ -450,7 +482,14 @@ def test_review_modes_binding_refusals_name_plan_as_any_field(tmp_path, cfg, mon
         c = connect(p)
         staged_ = tray.read(c)["entries"]
         c.close()
-        out.append((err, text, staged_))
+        return (err, text, staged_)
+
+    out = [run("plan", {"plan": "friday"}), run("due", {"due": "friday"})]
+    assert out[0] == out[1] == (True, want, []), out                     # the literal result, without git
+    base = _base_module("Review mode's binding refusals for a due date, as at the base")
+    base._local_now = RM._local_now
+    monkeypatch.setattr(RM, "edit", base.edit)
+    out.append(run("base", {"due": "friday"}))
     assert out[0] == out[1] == out[2] == (True, want, []), out
 
 

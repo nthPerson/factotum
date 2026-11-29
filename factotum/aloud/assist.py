@@ -1403,8 +1403,28 @@ def _plan_barred(conn, tid: int) -> bool:
 def _plan_act(conn, la: dict | None, tid: int) -> bool:
     """Whether "I meant <day>" corrects a plan: the session's newest act is a plan's (or a clear's) on this task AND it is still
     the newest thing that touched the tray (its recorded revision is the tray's now, `_undo`'s rule), so a tray write of any
-    other origin since (a tap, the model's edit tool, another device) leaves "I meant" a due move, as before."""
+    other origin since (a tap, the model's edit tool, another device) leaves "I meant" a due move, as before, unless that write
+    is this session's own plan on the task (`_plan_newest`: the model's edit tool planning it)."""
     return la is not None and la.get("plan") is True and la.get("task_id") == tid and la.get("rev") == tray.rev(conn)
+
+
+def _plan_newest(conn, tid: int, sid: int) -> bool:
+    """Whether "I meant <day>" corrects a plan this session staged by voice outside its own act (the model's edit tool, which
+    leaves `last_act_json` as it was): the task's own `<id>:plan` row is the tray's newest write (its revision is the tray's,
+    `_undo`'s rule) AND a walk of this session noted that row as its own doing at that very revision (`walk.note_own`, which
+    the fast path and the model's `focus_edit` both call), so a plan the page or another session staged is never taken for the
+    day he just gave, and anything written to the tray since leaves "I meant" a due move, as before."""
+    k = f"{tid}{plans.SUFFIX}"
+    now = tray.read(conn)
+    rev = next((m.get("rev") for k_, _, m in now["entries"] if k_ == k), None)
+    if rev is None or rev != now["rev"]:
+        return False
+    for (own,) in conn.execute("SELECT own_json FROM walks WHERE session_id = ?", (sid,)):
+        for rec in walk._own_of({"own_json": own}).values():
+            row = (rec.get("rows") or {}).get(k) if isinstance(rec, dict) and isinstance(rec.get("rows"), dict) else None
+            if isinstance(row, list) and len(row) > 0 and row[0] == rev:
+                return True
+    return False
 
 
 def _change(T: _T, m, loose: bool) -> None:
@@ -1420,7 +1440,7 @@ def _change(T: _T, m, loose: bool) -> None:
         raise session.Dropped("moved")                       # the line was said with nothing in focus: a focus came since
     tid = T.cur["task_id"]
     if m.what == "meant":                                    # "I meant <day>" right after a plan on this task corrects the plan
-        if _plan_act(T.reader, _last_act(T.reader, T.sid), tid):
+        if _plan_act(T.reader, _last_act(T.reader, T.sid), tid) or _plan_newest(T.reader, tid, T.sid):
             m = dataclasses.replace(m, what="plan")
             out.set("matched", "plan")
     if m.what in ("plan", "clear_plan"):

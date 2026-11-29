@@ -463,6 +463,114 @@ def test_a_staged_plan_taken_back_is_said_so_and_undo_has_nothing_left(s, db, cf
     assert len(out.reply) == 2                              # the line, and the last thing staged (the plan)
 
 
+# --- the stage's fix pass: "I meant" after a plan the model's edit tool staged; the page's plan; a session that never planned
+
+def _model_edit(s, key, tmp_path, changes):
+    """A sentence handed to the model, which calls the real `focus_edit` on the focus (no `claude` runs), then the turn ends."""
+    from test_mcp_assist import call, claude, ctx_of, end_claude
+    claude(s)
+    err, res, _ = call(ctx_of(s, tmp_path), "focus_edit", {"ref": key, "changes": changes})
+    end_claude(s)
+    assert not err and res["status"] == "staged", res
+    return res["said"]
+
+
+def test_i_meant_after_a_plan_the_models_edit_tool_staged_corrects_the_plan(s, db, cfg, tmp_path):
+    lst, key = _list_on(s, db, TID)
+    # "I'll work on it Thursday", read by Claude: the plan staged by the edit tool, origin assistant, the session's act untouched
+    assert _model_edit(s, key, tmp_path, {"plan": "thursday"}) == "Staged: planned for Thursday, November twenty-sixth."
+    assert _rows(s)[f"{TID}:plan"][1]["origin"] == "assistant" and s.row()["last_act_json"] is None
+    out = s.say("i meant friday")
+    assert out.reply == [f"Staged for {NAMES[TID]}: planned for Friday, November twentieth."]
+    assert out.turn["what"] == "plan"
+    rows = _rows(s)
+    assert list(rows) == [f"{TID}:plan"] and f"{TID}:due" not in rows
+    assert rows[f"{TID}:plan"][0] == RM.plan_entry(TID, FRI) and rows[f"{TID}:plan"][1]["origin"] == "said"
+    assert _changed_of(db, cfg, lst, key) is False
+    # the correction is the session's own plan act now: "I meant" again corrects it again
+    out = s.say("i meant monday")
+    assert out.reply == [f"Staged for {NAMES[TID]}: planned for Monday, November twenty-third."] and f"{TID}:due" not in _rows(s)
+    # the model's plan, then a list said again (a new walk of this session) with the task back in focus: as after the fast
+    # path's own plan (turns that stage nothing), the plan is still the tray's newest write and this session's, so "I meant" plans
+    _model_edit(s, key, tmp_path, {"plan": "thursday"})
+    lst2, key2 = _list_on(s, db, TID)
+    assert lst2 != lst and key2 == key
+    out = s.say("i meant friday")
+    assert out.reply == [f"Staged for {NAMES[TID]}: planned for Friday, November twentieth."] and f"{TID}:due" not in _rows(s)
+
+
+def test_i_meant_after_the_models_plan_keeps_the_plans_own_day_checks(s, db, cfg, tmp_path, monkeypatch):
+    _, key = _list_on(s, db, TID)
+    _model_edit(s, key, tmp_path, {"plan": "thursday"})
+    before = s.entries()
+    monkeypatch.setattr(dates, "resolve_spoken", lambda text, today: today - timedelta(days=1))
+    out = s.say("i meant friday")
+    assert out.reply == ["A plan is for today or a later day."] == [plans.PAST] and s.entries() == before
+    monkeypatch.setattr(dates, "resolve_spoken", lambda text, today: today + timedelta(days=367))
+    out = s.say("i meant friday")
+    assert out.reply == ["A plan is at most a year ahead."] == [plans.FAR] and s.entries() == before
+
+
+def test_i_meant_after_the_model_staged_a_due_after_its_plan_corrects_the_due(s, db, cfg, tmp_path):
+    _, key = _list_on(s, db, TID)
+    _model_edit(s, key, tmp_path, {"plan": "thursday"})
+    assert _model_edit(s, key, tmp_path, {"due": "next monday"}) == "Staged: due Monday, November twenty-third."
+    out = s.say("i meant tuesday")                          # the plan row is no longer the tray's newest write: the due, as before
+    assert out.turn["what"] == "meant"
+    assert out.reply == [f"Staged for {NAMES[TID]}: due Tuesday, November twenty-fourth."]
+    rows = _rows(s)
+    assert rows[f"{TID}:due"][0]["fields"]["due"] == "2026-11-24"
+    assert rows[f"{TID}:plan"][0] == RM.plan_entry(TID, "2026-11-26")      # the model's plan stays as staged
+    # one call with both: the due is written after the plan in the same call, so it is the newest and "I meant" is the due
+    _, key5 = _list_on(s, db, 5)
+    assert _model_edit(s, key5, tmp_path, {"plan": "thursday", "due": "friday"}) == \
+        "Staged: due Friday, November twentieth, planned for Thursday, November twenty-sixth."
+    assert [k for k, _, m in s.entries() if m["rev"] == s.read(tray.rev)] == ["5:due"]
+    out = s.say("i meant wednesday")
+    assert out.turn["what"] == "meant" and out.reply == [f"Staged for {NAMES[5]}: due Wednesday, November twenty-fifth."]
+    assert _rows(s)["5:due"][0]["fields"]["due"] == "2026-11-25" and _rows(s)["5:plan"][0] == RM.plan_entry(5, "2026-11-26")
+
+
+def test_i_meant_after_a_plan_the_page_staged_moves_the_due(s, db, cfg):
+    """Pinned as chosen: a plan the page staged, even as the tray's newest write, is not a day the owner just gave by voice in
+    this session (no walk of this session holds it as its own doing), so "I meant" is the due date, as at the base."""
+    _list_on(s, db, TID)
+    c = connect(db)
+    begin_write(c)
+    tray.write(c, [{"put": f"{TID}:plan", "entry": RM.plan_entry(TID, "2026-11-26")}], "page")
+    c.commit()
+    c.close()
+    assert [m["rev"] for k, _, m in s.entries() if k == f"{TID}:plan"] == [s.read(tray.rev)]   # the newest write on the tray
+    out = s.say("i meant friday")
+    assert out.turn["what"] == "meant" and out.reply == [f"Staged for {NAMES[TID]}: due Friday, November twentieth."]
+    rows = _rows(s)
+    assert rows[f"{TID}:due"][0]["fields"]["due"] == FRI and rows[f"{TID}:plan"][0] == RM.plan_entry(TID, "2026-11-26")
+
+
+def test_i_meant_after_a_plan_an_earlier_session_staged_moves_the_due(s, db, cfg):
+    """The same for a plan an earlier session staged by its own fast path: a new session (it takes the old one over), on that
+    task, says "I meant": its own walks hold no such row, so the due date, as at the base."""
+    _list_on(s, db, 5)
+    assert s.say("plan it for thursday").reply == [f"Staged for {NAMES[5]}: planned for Thursday, November twenty-sixth."]
+    s2 = Sess(db, cfg)
+    _list_on(s2, db, 5)
+    assert [m["rev"] for k, _, m in s2.entries() if k == "5:plan"] == [s2.read(tray.rev)]
+    out = s2.say("i meant friday")
+    assert out.turn["what"] == "meant" and out.reply == [f"Staged for {NAMES[5]}: due Friday, November twentieth."]
+    assert _rows(s2)["5:due"][0]["fields"]["due"] == FRI and _rows(s2)["5:plan"][0] == RM.plan_entry(5, "2026-11-26")
+
+
+def test_i_meant_in_a_session_that_never_planned_is_the_due_as_at_the_base(s, db, cfg):
+    _list_on(s, db, TID)
+    out = s.say("i meant friday")
+    assert out.turn["what"] == "meant" and out.reply == [f"Staged for {NAMES[TID]}: due Friday, November twentieth."]
+    assert list(_rows(s)) == [f"{TID}:due"] and _rows(s)[f"{TID}:due"][0]["fields"]["due"] == FRI
+    s.say("move it to tuesday")
+    out = s.say("i meant wednesday")
+    assert out.turn["what"] == "meant" and out.reply == [f"Staged for {NAMES[TID]}: due Wednesday, November twenty-fifth."]
+    assert list(_rows(s)) == [f"{TID}:due"] and _rows(s)[f"{TID}:due"][0]["fields"]["due"] == "2026-11-25"
+
+
 def test_a_past_or_far_day_is_refused_in_the_plans_own_words(s, db, cfg, monkeypatch):
     _list_on(s, db, TID)
     before = s.entries()
