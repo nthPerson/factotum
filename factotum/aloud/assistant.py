@@ -698,17 +698,13 @@ def message_ids(text: str) -> list[int]:
 
 
 def _fed_strangers(msg) -> bool:
-    """V3's security round: the message hands the model a stranger's verbatim text: a Review item (or a group's members) whose
-    `from_others` names `say`, `why`, `evidence` or `links` (a sender, a subject, Slack text, a mail line), a card item, or a
-    finding card's findings. Recorded on the turn's row before the line is written (`aloud_turns.fed_strangers`), for
-    assistant_edit's gate (`mcp_server._strangers_in_talk`). Pure."""
-    if not isinstance(msg, dict):
-        return False
-    item = msg.get("item") if isinstance(msg.get("item"), dict) else None
-    if item is not None and (item.get("kind") == "card" or set(item.get("from_others") or []) & set(mcp_server._STRANGER_PARTS)):
-        return True
-    card = msg.get("card") if isinstance(msg.get("card"), dict) else None
-    return bool(card and card.get("findings"))
+    """V3's security rounds: the message hands the model words others wrote, exactly when it carries `data`, the marker the
+    message builders already set (Review's `message`: an item with others' words, a `just_said` with others, a pending
+    question, a list; Assist mode's `_assist_message`: a focus, a list, a focus line with others' parts, a `just_said` with
+    others, a pending question, a finding card), in both modes. No second, narrower list (the lead's ruling, security round 2:
+    fail closed). Recorded on the turn's row before the line is written (`aloud_turns.fed_strangers`), for assistant_edit's
+    gate (`mcp_server._strangers_in_talk`). Pure."""
+    return isinstance(msg, dict) and bool(msg.get("data"))
 
 
 def _item_others(item) -> bool:
