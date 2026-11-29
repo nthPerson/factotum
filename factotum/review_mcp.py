@@ -185,6 +185,9 @@ SAID = {
                  "Close what is open, stop, tap Talk again, and say the change.",      # the whole-stage fix pass: the rule as it is
     "many_added": "A task was added in this turn, so nothing was staged. Say the change again.",
     "many_replaced": "This replaces a change you made on the page.",
+    # names found by Factotum (2026-11-29, after the lead's paid check): an entry names its task by the owner's words
+    "many_noname": "No open task has that name, so nothing was staged.",
+    "many_which": "More than one open task has that name, so nothing was staged. Say more of its name.",
 }
 KINDS_SAID = 20                          # 1t: at most this many kinds named after "Which kind was it?", then "or another kind of work"
 
@@ -2104,7 +2107,8 @@ MANY_NAME_CAP = 60                       # characters of a task's name in a read
 MANY_LINE_CAP = 140                      # characters of one task's line when several are read back: four and the rest under SPEAK_CAP
 MANY_ONE_CAP = 480                       # characters of one task's changes when it is the only one: its sentence stays one clip
 MANY_KEYS = ("edits", "planned_on", "changes")
-MANY_EDIT_KEYS = ("task", "changes")
+MANY_EDIT_KEYS = ("task", "name", "changes")
+MANY_NAME_MAX = 200                      # characters of an entry's `name` (the owner's words for a task) before it is refused
 _FIELD_ORDER = EDIT_FIELDS + ASSIST_EDIT_FIELDS
 _KEY_FIELD = re.compile(r"[0-9]{1,18}:(?:edit-([a-z_]{1,20})|(due)|(r)|(plan)|(note)-a[0-9]{1,18})")
 
@@ -2156,8 +2160,38 @@ def _task_ops(w, ctx, today: date, tid: int, t: dict, vals: dict, T: dict) -> tu
     return ops, [f for f in _FIELD_ORDER if back.get(f)]
 
 
+def _name_words(v) -> list[str] | None:
+    """An entry's `name` as the words Factotum looks for (`views._norm`: lower case, punctuation as spaces; the leading words
+    a heard name loses and the trailing generic ones taken off, `views._LEADING` / `_GENERIC`), or None for a name that is not
+    text, is over MANY_NAME_MAX, is under three characters, or is made only of such words."""
+    from . import views                                                # lazy: views is the voice's reader, not Review's
+    if not isinstance(v, str) or len(v) > MANY_NAME_MAX:
+        return None
+    ws = views._norm(v).split()
+    while ws and ws[0] in views._LEADING:
+        ws = ws[1:]
+    while ws and ws[-1] in views._GENERIC:
+        ws = ws[:-1]
+    if len(" ".join(ws)) < 3 or all(x in views._LEADING + views._GENERIC for x in ws):
+        return None
+    return ws
+
+
+def _find_named(w, words: list[str], T: dict) -> list[int]:
+    """The open tasks (as they will be after Apply: `_open_here`) whose normalised name holds `words` as one run of words; only
+    when none does, those whose name holds every one of them in any order. Ids only; nothing is recorded or handed out."""
+    from . import views
+    cands = [(r[0], views._norm(r[1]).split()) for r in w.execute("SELECT id, name, status FROM tasks WHERE status = 'open' ORDER BY id")
+             if _open_here({"id": r[0], "status": r[2]}, T)]
+    run = f" {' '.join(words)} "
+    hit = [i for i, ns in cands if run in f" {' '.join(ns)} "]
+    return hit or [i for i, ns in cands if set(words) <= set(ns)]
+
+
 def edit_many(ctx, args, *, check=None, record=None) -> dict:
-    """assistant_edit (calendar edit and Talk, design §5.5): `edits` names tasks by number, each with its `changes`; `planned_on`
+    """assistant_edit (calendar edit and Talk, design §5.5): `edits` names tasks, each by number (`task`) or by the owner's words
+    for it (`name`: found among the open tasks by `_find_named`, after `check`; none `many_noname`, more than one `many_which`),
+    each with its `changes`; `planned_on`
     with `changes` takes every task open as applied whose plan as applied (a staged plan counts) is that day, read by
     `dates.resolve_spoken` on the owner's day. At most EDIT_MANY_MAX tasks in all, each named once, each open as it will be after
     Apply; every value checked as focus_edit checks it. All or nothing: a refusal stages nothing and answers one fixed sentence,
@@ -2177,19 +2211,23 @@ def edit_many(ctx, args, *, check=None, record=None) -> dict:
         return _refused(SAID["many_bad"])
     if not edits and on is None:
         return _refused(SAID["many_empty"])
-    for x in edits:
-        if not isinstance(x, dict) or set(x) - set(MANY_EDIT_KEYS) or type(x.get("task")) is not int or x["task"] < 1:
+    for x in edits:                                                    # each names its task by `task` or by `name`, never both
+        if not isinstance(x, dict) or set(x) - set(MANY_EDIT_KEYS) or ("task" in x) == ("name" in x):
+            return _refused(SAID["many_bad"])
+        if "task" in x and (type(x["task"]) is not int or x["task"] < 1):
+            return _refused(SAID["many_bad"])
+        if "name" in x and _name_words(x["name"]) is None:
             return _refused(SAID["many_bad"])
     if any(not isinstance(x.get("changes"), dict) or not x["changes"] for x in edits) or \
             (on is not None and (not isinstance(common, dict) or not common)):
         return _refused(SAID["many_empty"])
     if len(edits) > EDIT_MANY_MAX:
         return _refused(SAID["many_max"])
-    ids = [x["task"] for x in edits]
-    if len(set(ids)) != len(ids):
+    given = [x["task"] for x in edits if "task" in x]
+    if len(set(given)) != len(given):
         return _refused(SAID["many_twice"])
     try:
-        vals = {x["task"]: _edit_values(ctx, x["changes"], today, assist=True) for x in edits}
+        each = [_edit_values(ctx, x["changes"], today, assist=True) for x in edits]
         both = _edit_values(ctx, common, today, assist=True) if on is not None else None
     except ToolError as e:
         return _refused(str(e))
@@ -2204,6 +2242,20 @@ def edit_many(ctx, args, *, check=None, record=None) -> dict:
             whole = tray.read(w)["entries"]
             T = {k: e for k, e, _ in whole}
             theirs = {k for k, _, m in whole if m.get("origin") in ON_SCREEN}       # rows the owner staged on the page
+            ids = []
+            for x in edits:                                            # a name is resolved here, after every gate, over open tasks
+                if "task" in x:
+                    ids.append(x["task"])
+                    continue
+                hit = _find_named(w, _name_words(x["name"]), T)
+                if not hit:
+                    raise _Refuse(_refused(SAID["many_noname"]))
+                if len(hit) > 1:
+                    raise _Refuse(_refused(SAID["many_which"]))
+                ids.append(hit[0])
+            if len(set(ids)) != len(ids):
+                raise _Refuse(_refused(SAID["many_twice"]))
+            vals = dict(zip(ids, each))
             rows = {}
             for tid in ids:
                 r = get_task(w, tid)

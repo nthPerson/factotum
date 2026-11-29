@@ -42,12 +42,19 @@ NEW_SAID = {"many_staged": "Staged for {n} tasks.", "many_one": "{name}: {parts}
             # moved on purpose (calendar edit and Talk, 2026-11-28): the whole-stage fix pass's true sentence
             "many_read": "I can change tasks by name only at the start of a talk, before a task, a list or someone else's words come up. Close what is open, stop, tap Talk again, and say the change.",
             "many_added": "A task was added in this turn, so nothing was staged. Say the change again.",
-            "many_replaced": "This replaces a change you made on the page."}
+            "many_replaced": "This replaces a change you made on the page.",
+            # names found by Factotum (2026-11-29)
+            "many_noname": "No open task has that name, so nothing was staged.",
+            "many_which": "More than one open task has that name, so nothing was staged. Say more of its name."}
 D_M_EDIT_MANY = "Claude stages the change on each task you name. Factotum reads them back and nothing is saved until you say apply."
 PROMPT_LINES = [
-    "To change a task that is not the focus, or several tasks at once, call `assistant_edit` once: `edits` names each task by its "
-    "number with its changes, and `planned_on` with `changes` takes every task planned for that day.",
-    "Find a task he names with `tasks_search` or `tasks_query` first, not `task_get`; when two tasks fit, ask him which in one sentence and change nothing.",      # moved on purpose (calendar edit and Talk, 2026-11-28): the security round made a task_get on a task from a mail, a recording or an event close the gate, so the prompt names the tools that find a task without it
+    # moved on purpose (calendar edit and Talk, 2026-11-28): Factotum finds a task by his words (`name`), so no lookup closes the talk
+    "To change a task that is not the focus, or several tasks at once, call `assistant_edit` once: `edits` names each task by `name`, "
+    "the words he used for it, or by `task`, a number Factotum gave you, with its changes, and `planned_on` with `changes` takes "
+    "every task planned for that day.",
+    # moved on purpose (calendar edit and Talk, 2026-11-28): no lookup before the call; Factotum says when more than one fits
+    "Do not look a task up before `assistant_edit`: pass his words in `name` and Factotum finds it; when it says more than one "
+    "fits, ask him for more of the name in one sentence.",
     "`assistant_edit` only stages: never say a change is saved, and say nothing after it, Factotum reads the changes back.",
     "The focus is still changed with `focus_edit` only.",
 ]
@@ -829,7 +836,7 @@ def test_the_four_prompt_lines(cfg):
     lines = A.PROMPT.read_text(encoding="utf-8").splitlines()
     i = lines.index(V2_LAST)
     assert lines[i + 1: i + 5] == PROMPT_LINES and all(lines.count(x) == 1 for x in PROMPT_LINES)
-    _new_lines_only_say_what_they_may(PROMPT_LINES, cfg, keys=("assistant_edit", "edits", "planned_on", "changes"))
+    _new_lines_only_say_what_they_may(PROMPT_LINES, cfg, keys=("assistant_edit", "edits", "planned_on", "changes", "name", "task"))   # moved on purpose (calendar edit and Talk, 2026-11-28): an entry's `name` and `task`
     head = A.head(cfg).splitlines()
     assert all(x in head for x in PROMPT_LINES)
 
@@ -1215,3 +1222,122 @@ def test_a_review_only_sessions_turn_writes_no_mark_and_cannot_fail_on_it(a, wor
         assert {tuple(x) for x in c.execute("SELECT fed_strangers FROM aloud_turns WHERE session_id = ?", (a.sid,))} <= {(None,)}
     finally:
         c.close()
+
+
+# --- names found by Factotum (2026-11-29, after the lead's paid check) -------------------------------------------------------
+
+def _reads(s):
+    return S.read_record(connect(s.db), s.sid)
+
+
+def _fresh_turn(adb, cfg, tmp_path):
+    """A fresh talk with nothing open and a Claude turn on it (no list, no focus, nothing seen)."""
+    s = Sess(adb, cfg)
+    claude(s)
+    return s, ctx_of(s, tmp_path)
+
+
+def test_two_tasks_by_name_in_a_fresh_talk_are_staged_with_no_read(adb, cfg, tmp_path):
+    s, ctx = _fresh_turn(adb, cfg, tmp_path)
+    err, res, text = edit(ctx, edits=[{"name": "lab report", "changes": {"effort": "M"}}, {"name": "the plumber", "changes": {"effort": "M"}}])
+    want = ["Staged for two tasks.", f"“{NAMES[2]}”: effort M.", f"“{NAMES[5]}”: effort M.", END]
+    assert not err and res == {"status": "staged", "said": " ".join(want), "tasks": [2, 5]}, res
+    assert _reads(s) == [] and {k for k, _, _ in s.entries()} == {"2:edit-effort", "5:edit-effort"}
+    assert not s.read(lambda c: c.execute("SELECT fed_strangers FROM aloud_turns WHERE session_id = ?", (s.sid,)).fetchone()[0])
+
+
+def test_one_by_name_and_one_by_number(adb, cfg, tmp_path):
+    s, ctx = _fresh_turn(adb, cfg, tmp_path)
+    see(s, [4])
+    err, res, _ = edit(ctx, edits=[{"name": "Water the plants", "changes": {"plan": "friday"}}, {"task": 4, "changes": {"plan": "friday"}}])
+    assert not err and res["status"] == "staged" and res["tasks"] == [6, 4], res
+
+
+def _names_world(adb):
+    c = connect(adb)
+    mk(c, 30, name="Order the lab gloves")
+    mk(c, 31, name="Gloves for the lab order")
+    mk(c, 32, name="Send the budget draft")
+    mk(c, 33, name="Send the budget final")
+    mk(c, 34, name="Return the library book", status="done")
+    c.close()
+
+
+@pytest.mark.parametrize("case", [
+    ("budget", "many_which"), ("the budget", "many_which"),
+    ("piano lesson", "many_noname"), ("library book", "many_noname"),
+    ("the task", "many_bad"), ("x", "many_bad"), ("my one", "many_bad"), ("", "many_bad"),
+])
+def test_names_that_do_not_find_one_open_task(adb, cfg, tmp_path, case):
+    words, key = case
+    _names_world(adb)
+    s, ctx = _fresh_turn(adb, cfg, tmp_path)
+    before = state(s)
+    err, res, text = edit(ctx, edits=[{"name": words, "changes": {"effort": "M"}}])
+    assert not err and res == {"status": "refused", "said": NEW_SAID[key], "tasks": []} and state(s) == before, res
+    for n in ("budget", "Send the", "draft", "final", "library", "piano"):
+        assert n not in text, n                                                    # never the words, never a candidate
+    assert NEW_SAID[key] in RM.many_refusals(cfg)
+
+
+def test_a_task_with_a_staged_done_is_not_open_to_a_name(adb, cfg, tmp_path):
+    page_rows(adb, [{"put": "6", "entry": {"task_id": 6, "op": "done", "fields": {}, "label": "done"}}])
+    s, ctx = _fresh_turn(adb, cfg, tmp_path)
+    err, res, _ = edit(ctx, edits=[{"name": "water the plants", "changes": {"effort": "M"}}])
+    assert not err and res["said"] == NEW_SAID["many_noname"], res
+
+
+@pytest.mark.parametrize("entry", [{"task": 2, "name": "lab report", "changes": {"effort": "M"}}, {"changes": {"effort": "M"}},
+                                   {"name": 7, "changes": {"effort": "M"}}, {"name": "x" * 201, "changes": {"effort": "M"}}])
+def test_task_and_name_together_or_neither_is_bad(adb, cfg, tmp_path, entry):
+    s, ctx = _fresh_turn(adb, cfg, tmp_path)
+    see(s, [2])
+    err, res, _ = edit(ctx, edits=[entry])
+    assert not err and res["said"] == NEW_SAID["many_bad"], res
+
+
+def test_the_run_of_words_wins_over_any_order(adb, cfg, tmp_path):
+    _names_world(adb)
+    s, ctx = _fresh_turn(adb, cfg, tmp_path)
+    err, res, _ = edit(ctx, edits=[{"name": "the LAB gloves!", "changes": {"effort": "M"}}])
+    assert not err and res["tasks"] == [30], res                                   # "lab gloves" a run in 30; in any order in 31
+    end_claude(s)
+    claude(s)
+    err, res, _ = edit(ctx, edits=[{"name": "order, gloves", "changes": {"effort": "S"}}])
+    assert not err and res["said"] == NEW_SAID["many_which"], res                  # no run anywhere: both fit in any order
+
+
+def test_two_names_for_one_task_and_an_eleventh_by_name(adb, cfg, tmp_path):
+    s, ctx = _fresh_turn(adb, cfg, tmp_path)
+    err, res, _ = edit(ctx, edits=[{"name": "lab report", "changes": {"effort": "M"}}, {"name": "send the lab", "changes": {"plan": "friday"}}])
+    assert not err and res["said"] == NEW_SAID["many_twice"], res
+    c = connect(adb)
+    for i in range(40, 51):
+        mk(c, i, name=f"Unique errand number {i}")
+    c.close()
+    err, res, _ = edit(ctx, edits=[{"name": f"errand number {i}", "changes": {"effort": "M"}} for i in range(40, 51)])
+    assert not err and res["said"] == NEW_SAID["many_max"], res
+
+
+def test_the_gate_refuses_a_marked_talk_before_any_name_is_resolved(adb, cfg, tmp_path, monkeypatch):
+    s, ctx = _fresh_turn(adb, cfg, tmp_path)
+    c = connect(adb)
+    begin_write(c)
+    c.execute("UPDATE aloud_turns SET fed_strangers = 1 WHERE session_id = ?", (s.sid,))
+    c.commit()
+    c.close()
+    called = []
+    monkeypatch.setattr(RM, "_find_named", lambda *a, **k: called.append(1) or (_ for _ in ()).throw(AssertionError("resolved")))
+    err, res, _ = edit(ctx, edits=[{"name": "lab report", "changes": {"effort": "M"}}])
+    assert not err and res["said"] == NEW_SAID["many_read"] and called == [], res
+
+
+def test_a_model_turn_that_passes_a_name_is_read_back_after_its_words(adb, cfg, aw_of):
+    aw = aw_of([])
+    aw.fake.turns = [[{"tool": "assistant_edit", "input": {},
+                       "run": lambda: aw.tool("assistant_edit", {"edits": [{"name": "the plumber", "changes": {"effort": "M"}},
+                                                                           {"name": "lab report", "changes": {"effort": "M"}}]})},
+                      {"delta": "Both are set."}, {"result": {}}]]
+    r, out = aw.say("for the plumber task and the lab report task, set the effort to medium")
+    assert texts(r) == ["Both are set.", "Staged for two tasks.", f"“{NAMES[5]}”: effort M.", f"“{NAMES[2]}”: effort M.", END], texts(r)
+    assert _reads(aw.s) == []

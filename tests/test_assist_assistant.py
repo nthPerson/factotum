@@ -1254,7 +1254,7 @@ def test_the_prompt_ends_a_turn_with_no_text_after_a_view(cfg):
     # moved on purpose (calendar edit and Talk, 2026-11-28): the screen's four lines (+ 14 became + 18); they sit right after
     # the plan line (tests/test_screen_day_view.py::test_the_four_prompt_lines)
     named = [ln for ln in lines if ln not in REWORDED.values() and ("`assistant_edit`" in ln or ln.startswith((
-        "Find a task he names with `tasks_search` or `tasks_query` first", "The focus is still changed with `focus_edit` only")))]
+        "Do not look a task up before `assistant_edit`", "The focus is still changed with `focus_edit` only")))]   # moved on purpose (calendar edit and Talk, 2026-11-28): the line now says Factotum finds a task by name
     # moved on purpose (calendar edit and Talk, 2026-11-28): the four lines of changes on named tasks (+ 18 became + 22); they sit
     # right after the screen's four (tests/test_assistant_edit.py::test_the_four_prompt_lines)
     back = {v: k for k, v in REWORDED.items()}                   # moved on purpose (calendar edit and Talk, 2026-11-28): the two reworded lines read as they were

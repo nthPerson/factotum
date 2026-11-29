@@ -2460,20 +2460,25 @@ def edit_named_on(cfg: dict) -> bool:
 def _edit_many_props() -> dict:
     ch = _aloud_schema(_focus_edit_props()[0]["changes"])
     return {"edits": {"type": "array", "maxItems": _rv.EDIT_MANY_MAX, "description": "each task to change, named once",
-                      "items": {"type": "object", "additionalProperties": False, "required": ["task", "changes"],
-                                "properties": {"task": {"type": "integer", "minimum": 1, "description": "the task's number, as Factotum "
-                                                        "or a read tool gave it"}, "changes": ch}}},
+                      "items": {"type": "object", "additionalProperties": False, "required": ["changes"],
+                                "properties": {"name": {"type": "string", "maxLength": _rv.MANY_NAME_MAX, "description": "the words "
+                                                        "the owner used for the task; Factotum finds it among the open tasks"},
+                                               "task": {"type": "integer", "minimum": 1, "description": "or the task's number, as "
+                                                        "Factotum gave it"}, "changes": ch}}},
             "planned_on": {"type": "string", "maxLength": VIEW_WORD_MAX, "description": "a day in the owner's words: every open task "
                            "planned for that day gets `changes`"},
             "changes": dict(ch, description="with planned_on only: the changes every task planned for that day gets")}
 
 
 _EDIT_DESC = ("Stage changes on tasks the owner names that are not the focus, or on several tasks at once, outside Review only. "
-              "`edits` lists the tasks, each by its number with its `changes`: the fields focus_edit takes outside Review. "
+              "`edits` lists the tasks, each by `name`, the owner's words for it (Factotum finds it among the open tasks: do not "
+              "look it up first), or by `task`, a number Factotum gave you, never both, with its `changes`: the fields focus_edit "
+              "takes outside Review. "
               "`planned_on` with `changes` takes every open task planned for that day. Either or both, at most ten tasks in all, "
               "each named once and each open. Nothing is applied: everything is staged in the tray, all or nothing, and the owner "
               "applies or undoes it. One call per turn; the focus stays where it is, and is still changed with focus_edit. The "
-              "answer's `status` is staged, same (everything is so already) or refused, and Factotum itself says its `said` to the "
+              "answer's `status` is staged, same (everything is so already) or refused (for a name: no open task, or more than one, "
+              "has it), and Factotum itself says its `said` to the "
               "owner: say nothing after it. " + _rv.DATA)
 
 
@@ -2554,7 +2559,7 @@ def assistant_edit(ctx: Context, args: dict) -> dict:
             steered = True
         if steered:
             return {"status": "refused", "said": _rv.SAID["many_read"], "tasks": []}
-        named = [x["task"] for x in args.get("edits") or []]
+        named = [x["task"] for x in args.get("edits") or [] if "task" in x]   # a `name` is the server's own find: never "seen"
         if set(named) - F.seen_of(w, ctx.session_id, named):     # every task it names, Factotum gave it in this session (F2);
             raise ToolError(ASSISTANT_SAID["not_seen"])          # a day's tasks are the server's own pick
         turn["seq"] = seq
@@ -3269,7 +3274,7 @@ ALOUD_RECORDS: dict[str, Record] = {
     # calendar edit and Talk: the tasks it changed (their numbers, from the result); its `said` names them, so a task of
     # someone else's source marks it as others' words
     "assistant_edit": Record(lambda r: _int_ids(r.get("tasks")) if isinstance(r, dict) and isinstance(r.get("tasks"), list) else [],
-                             False, "task", "tasks changed by name", by_source=True),
+                             False, "task", "tasks changed by name"),       # its answer names tasks in Factotum's words only: no read
 }
 assert set(ALOUD_RECORDS) == set(ASSISTANT_TOOLS) | set(STATS_TOOLS) | set(EDIT_TOOLS) | set(OUTSIDE_TOOLS) | set(HANDOFF_TOOLS), \
     "every tool the aloud mode serves has its record"
