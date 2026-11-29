@@ -3,7 +3,7 @@
   'use strict';
   const PLAUD = 'https://web.plaud.ai/file/';
   const NOTION = 'https://app.notion.com/p/';
-  const TABS = ['today', 'review', 'chat', 'search', 'timeline', 'calendar', 'projects', 'stats', 'log', 'settings'];
+  const TABS = ['today', 'calendar', 'review', 'chat', 'search', 'timeline', 'projects', 'stats', 'log', 'settings'];
 
   let data = { tasks: [], projects: [], today: new Date().toISOString().slice(0, 10), top_cap: 7 };
   let settings = null;      // /api/settings payload
@@ -176,7 +176,7 @@
   // Stats stage 3: the resume context's fixed words (Stats tab, "Resume context"); the text itself is the server's, drawn as text.
   const RESUME_WORD = { open: 'Resume context', hide: 'Hide the resume context', head: 'Resume context for {span}', sub: 'Private: built from your own records for the period above. Check it before pasting it anywhere.', loading: 'Building the resume context…', failed: 'The resume context could not be read: {why}', retry: 'Try again', copy: 'Copy', copied: 'Copied.', copyFailed: 'Copying did not work here. Select the text and copy it.', download: 'Download', refused: 'The resume context cannot be built until this is put right in your config file:', conflicts: 'These names would have named a project you do not name in the resume: give the entry a public_name in your tag lists, or retire it.', highlights: 'Highlights for the resume are approved on the public page\'s preview.', previewLink: 'Open the preview' };
   // The Calendar tab (stage 2, design 2026-11-28 §6): every fixed word of the tab; names, titles and labels drawn beside them are others' text, through esc.
-  const CAL_WORD = { title: 'Calendar', today: 'Today', prev: 'Back', next: 'Forward', legend: '✓ named · # counted', legendYear: '✓ shaded · # left out', hardDay: 'hard due date', zooms: { day: 'Day', three: '3 days', week: 'Week', month: 'Month', year: 'Year' }, pills: { due: 'Due', planned: 'Planned', created: 'Created', finished: 'Finished', events: 'Events' }, counts: { dueHard: '⚑ {n} due', dueSoft: '⚐ {n} due', planned: '▸ {n} planned', created: '＋{n} made', finished: '✓ {n} finished', events: '{n} events', event: '1 event' }, more: '+{n} more', kept: 'Events are kept from {from} to {to}.', loading: 'Reading the calendar…', failed: 'The calendar could not be read: {why}', retry: 'Try again', behind: '{n} behind', ahead: '{n} ahead', allDay: 'all day', head: '{day} · {n} planned', headNone: '{day}', notPlanned: 'not planned', dueOn: '⚐ due {day}', dueHardOn: '⚑ due {day}', plannedOn: '▸ planned {day}', kinds: { dueHard: 'Hard due date', dueSoft: 'Soft due date', planned: 'Planned', earlier: 'Planned earlier', plannedToday: 'Planned today', created: 'Created', finished: 'Finished', event: 'Event' }, origin: { recording: 'from a recording', canvas: 'from Canvas', mail: 'from a mail', hand: 'by hand', chat: 'from Chat', claude: 'by Claude', calendar: 'from the calendar', planner: 'by the planner' }, bell: '🔔', made: 'made {day}', finishedOn: '✓ finished {day}', took: 'took {took}', whyNow: 'Why now: {x}', links: { stepAt: 'step {n} of {of} of “{name}”', stepOf: 'a step of “{name}”', steps: '{open} of {total} steps open', waitsOn: 'waits on “{name}”', frees: 'frees “{name}”' }, reminderAt: '{bell} {day}, {time}', noCards: 'No task is named on this day.', rows: { project: 'Project', due: 'Due', created: 'Created', whyNow: 'Why now', planned: 'Planned', linked: 'Linked', reminder: 'Reminder', finished: 'Finished' }, soft: 'soft date', hard: 'hard date', effort: 'effort {e}', noPlan: 'Not on a day yet', earlierPlan: 'planned earlier', open: 'More ▾', less: 'Less ▴', otherLink: 'and 1 other link', otherLinks: 'and {n} other links', otherRem: 'and 1 other reminder', otherRems: 'and {n} other reminders', link: { stepOf: 'Step {n} of {of} of “{name}”', stepAny: 'A step of “{name}”', steps: '{done} of {total} steps done', waitsOn: 'Waits on “{name}”', waitedOn: 'Waited on “{name}”, now closed', frees: 'Frees “{name}”', mergedInto: 'Merged into “{name}”', mergedFrom: 'Merged from “{name}”' }, done: '✓ Done', openTask: 'Open', inGoogle: 'Open in Google Calendar', eventAllDay: 'All day', side: 'Not on a day yet · {n}', sideSub: 'Open tasks with no planned day, most pressing first. Drag one onto a day.', sideSubPhone: 'Tap one to plan it.', showMore: 'Show more', noDate: 'no date', fold: 'Hide', unfold: 'Not on a day yet', bottom: '{n} not on a day yet', planSome: 'Plan some ›', close: 'Close', back: '‹ Back', listHead: '{day} · {kind}', eventLabel: 'Calendar event', selPlanned: '{n} planned', selDue: '{n} due', untilAt: 'until {t}', eventSpan: '{d1}, {t1} – {d2}, {t2}', noHours: 'Nothing at a set hour.' };
+  const CAL_WORD = { title: 'Calendar', today: 'Today', prev: 'Back', next: 'Forward', legend: '✓ named · # counted', legendYear: '✓ shaded · # left out', hardDay: 'hard due date', zooms: { day: 'Day', three: '3 days', week: 'Week', month: 'Month', year: 'Year' }, pills: { due: 'Due', planned: 'Planned', created: 'Created', finished: 'Finished', events: 'Events' }, counts: { dueHard: '⚑ {n} due', dueSoft: '⚐ {n} due', planned: '▸ {n} planned', created: '＋{n} made', finished: '✓ {n} finished', events: '{n} events', event: '1 event' }, more: '+{n} more', moreDue: '+{n} due', morePlanned: '+{n} planned', moreEvents: '+{n} events', moreEvent: '+1 event', kept: 'Events are kept from {from} to {to}.', loading: 'Reading the calendar…', failed: 'The calendar could not be read: {why}', retry: 'Try again', behind: '{n} behind', ahead: '{n} ahead', allDay: 'all day', head: '{day} · {n} planned', headNone: '{day}', notPlanned: 'not planned', dueOn: '⚐ due {day}', dueHardOn: '⚑ due {day}', plannedOn: '▸ planned {day}', kinds: { dueHard: 'Hard due date', dueSoft: 'Soft due date', planned: 'Planned', earlier: 'Planned earlier', plannedToday: 'Planned today', created: 'Created', finished: 'Finished', event: 'Event' }, origin: { recording: 'from a recording', canvas: 'from Canvas', mail: 'from a mail', hand: 'by hand', chat: 'from Chat', claude: 'by Claude', calendar: 'from the calendar', planner: 'by the planner' }, bell: '🔔', made: 'made {day}', finishedOn: '✓ finished {day}', took: 'took {took}', whyNow: 'Why now: {x}', links: { stepAt: 'step {n} of {of} of “{name}”', stepOf: 'a step of “{name}”', steps: '{open} of {total} steps open', waitsOn: 'waits on “{name}”', frees: 'frees “{name}”' }, reminderAt: '{bell} {day}, {time}', noCards: 'No task is named on this day.', rows: { project: 'Project', due: 'Due', created: 'Created', whyNow: 'Why now', planned: 'Planned', linked: 'Linked', reminder: 'Reminder', finished: 'Finished' }, soft: 'soft date', hard: 'hard date', effort: 'effort {e}', noPlan: 'Not on a day yet', earlierPlan: 'planned earlier', open: 'More ▾', less: 'Less ▴', otherLink: 'and 1 other link', otherLinks: 'and {n} other links', otherRem: 'and 1 other reminder', otherRems: 'and {n} other reminders', link: { stepOf: 'Step {n} of {of} of “{name}”', stepAny: 'A step of “{name}”', steps: '{done} of {total} steps done', waitsOn: 'Waits on “{name}”', waitedOn: 'Waited on “{name}”, now closed', frees: 'Frees “{name}”', mergedInto: 'Merged into “{name}”', mergedFrom: 'Merged from “{name}”' }, done: '✓ Done', openTask: 'Open', inGoogle: 'Open in Google Calendar', eventAllDay: 'All day', side: 'Not on a day yet · {n}', sideSub: 'Open tasks with no planned day, most pressing first. Drag one onto a day.', sideSubPhone: 'Tap one to plan it.', showMore: 'Show more', noDate: 'no date', fold: 'Hide', unfold: 'Not on a day yet', bottom: '{n} not on a day yet', planSome: 'Plan some ›', close: 'Close', back: '‹ Back', listHead: '{day} · {kind}', eventLabel: 'Calendar event', selPlanned: '{n} planned', selDue: '{n} due', untilAt: 'until {t}', eventSpan: '{d1}, {t1} – {d2}, {t2}', noHours: 'Nothing at a set hour.' };
   // The Calendar tab's state: `zoom`, `pills` (on: named, off: counted; D7), `yearPills` (Year's own: on: shaded, off: left out), `fold` (Task 5's panel) and
   // `ws` (the week's first day, 0 Monday) are kept in this browser under `factotum.calendar`; `anchor` the day the span is built around (the tab opens at
   // today); `res` GET /api/calendar as last answered, `key` the span it answered, `seq` the newest ask (an older answer is dropped); `gen` moved by load()
@@ -888,7 +888,6 @@
     if (!tray.booted) await trayBoot(); else if (tray.carryFailed) await carryOldTray({ quiet: true });      // the tray on the server; an old tray not handed over yet is tried again
     await loadCount();
     cardsReload();      // the holding place's cards, with the assistant on
-    document.getElementById('today-label').textContent = '· ' + TODAY().toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' });
     render();        // what is being typed survives it (the drafts)
     watchSummary();
     if (was && !sumBusy()) refreshEnded();      // this load, not the poll, saw the refresh finish
@@ -9661,18 +9660,43 @@
     if (gone.size) for (const o of Object.values(out)) for (const k of ['due', 'planned', 'finished', 'created']) o[k].forEach(it => { if (gone.has(it.id)) it.gone = true; });
     return out;
   }
-  // A day's lines (pure, D7): each kind whose pill is on named, in the order events, due, planned, finished, created, cut at `cap` (the rest is
-  // `more`); each kind whose pill is off counted (due: hard when any is); a kind with nothing that day neither named nor counted.
+  // Which lines a cap cut, by kind (pure): `hidden` counts the due, planned and event lines cut and, as `rest`, the finished, created and reminder ones;
+  // `hiddenHard` is true when a cut due date is hard (spec 4.2, L6).
+  function calCut(all, n) {
+    const hidden = { due: 0, planned: 0, events: 0, rest: 0 };
+    let hiddenHard = false;
+    all.slice(n).forEach(line => {
+      if (line.kind === 'due') { hidden.due++; if (line.item && line.item.hard) hiddenHard = true; }
+      else if (line.kind === 'planned') hidden.planned++;
+      else if (line.kind === 'event') hidden.events++;
+      else hidden.rest++;
+    });
+    return { named: all.slice(0, n), more: Math.max(0, all.length - n), hidden, hiddenHard };
+  }
+  // A day's lines (pure, D7): each kind whose pill is on named, in the order due, planned, events, finished, created, cut at `cap` (the rest is
+  // `more`, and `hidden` by kind); each kind whose pill is off counted (due: hard when any is); a kind with nothing that day neither named nor counted.
   function calLines(day, pills, cap) {
     const all = [], counts = [], d = day || {};
+    for (const k of ['due', 'planned', 'events', 'finished', 'created']) {
+      const list = d[k] || [];
+      if (list.length && pills && pills[k]) list.forEach(item => all.push({ kind: k === 'events' ? 'event' : k, item }));
+    }
     for (const k of ['events', 'due', 'planned', 'finished', 'created']) {
       const list = d[k] || [];
-      if (!list.length) continue;
-      if (pills && pills[k]) list.forEach(item => all.push({ kind: k === 'events' ? 'event' : k, item }));
-      else counts.push({ kind: k, n: list.length, hard: k === 'due' && list.some(it => it && it.hard) });
+      if (list.length && !(pills && pills[k])) counts.push({ kind: k, n: list.length, hard: k === 'due' && list.some(it => it && it.hard) });
     }
-    const n = cap == null ? all.length : cap;
-    return { named: all.slice(0, n), more: Math.max(0, all.length - n), counts };
+    const cut = calCut(all, cap == null ? all.length : cap);
+    return Object.assign(cut, { counts });
+  }
+  // The overflow under a day's named lines (spec 4.2): one button per kind the cap cut, in the order due, planned, events, more. A typed one lists
+  // that day's items of that kind (data-cal-count, as a count does); "+N more" (finished, created, reminders) opens the Day view (data-cal-more).
+  function calOverflowHtml(hidden, hiddenHard, w, iso) {
+    const h = hidden || {}, one = (kind, words, extra) => `<button type="button" class="calmore t-${kind}${extra || ''}" data-cal-count="${kind}:${esc(iso)}">${esc(words)}</button>`;
+    const inner = (h.due ? one('due', calFill(w.moreDue, { n: h.due }), hiddenHard ? ' hard' : '') : '')
+      + (h.planned ? one('planned', calFill(w.morePlanned, { n: h.planned })) : '')
+      + (h.events ? one('events', h.events === 1 ? w.moreEvent : calFill(w.moreEvents, { n: h.events })) : '')
+      + (h.rest ? `<button type="button" class="calmore" data-cal-more="${esc(iso)}">${esc(calFill(w.more, { n: h.rest }))}</button>` : '');
+    return inner ? `<div class="calmores">${inner}</div>` : '';
   }
   // A day's counts at its foot, each a button: one click lists that day's tasks (or events) of that kind in the pop-up's frame (§6.4).
   function calCountsHtml(counts, w, day) {
@@ -9735,7 +9759,7 @@
     if (o.phone) return `<button type="button" class="calcell calpc${iso < o.today ? ' past' : ''}${iso === o.sel ? ' sel' : ''}" data-cal-sel="${esc(iso)}" aria-label="${esc(dayWords(iso))}">`
       + `<span class="caldn${iso === o.today ? ' today' : ''}">${esc(num)}</span>${calMarks(day)}</button>`;
     const l = calLines(day, o.pills, o.cap === undefined ? 5 : o.cap);
-    const more = l.more ? `<button type="button" class="calmore" data-cal-more="${esc(iso)}">${esc(calFill(w.more, { n: l.more }))}</button>` : '';
+    const more = calOverflowHtml(l.hidden, l.hiddenHard, w, iso);
     return `<div class="calcell${iso < o.today ? ' past' : ''}" data-cal-day="${esc(iso)}"><button type="button" class="caldn${iso === o.today ? ' today' : ''}" data-cal-goday="${esc(iso)}">${esc(num)}</button>`
       + l.named.map(line => calLineHtml(line, o.res, w, { day: iso, drag: o.drag })).join('') + more + calCountsHtml(l.counts, w, iso) + '</div>';
   }
@@ -9846,7 +9870,7 @@
   }
   // The "all day" strip of a day (D8): what the grid does not hold: all-day events, a later day of a timed event past midnight, due dates without a time or with one outside the grid's hours
   // (opts.hours; drawn with their time at the right), reminders outside those hours ("🔔 name" and the time), planned tasks (with the effort size), the
-  // named finished and created tasks, in calLines' order with the reminders after the due dates, cut at 8 lines (opts.cap) then "+N more" (the Day
+  // named finished and created tasks, in calLines' order with the reminders after the due dates, cut at 8 lines (opts.cap) then the typed overflow (calOverflowHtml; a cut reminder is in "+N more", the Day
   // view of that day); then the counts of the kinds whose pill is off, timed ones included. Week: names on up to two lines; opts.wide (3 days): whole
   // names and calSecond. opts.dayView (Day, whose tasks are cards that carry their times): only the all-day events, the reminders outside the hours
   // and the counts, and nothing at all when there is none of them.
@@ -9856,13 +9880,13 @@
       planned: d.planned || [], finished: d.finished || [], created: d.created || [] };
     if (o.dayView) strip.due = strip.planned = strip.finished = strip.created = [];
     const rems = (d.reminders || []).filter(it => calMin(it.time) != null && out(it)).map(item => ({ kind: 'reminder', item }));
-    const counts = calLines(d, o.pills, 0).counts, all = calLines(strip, o.pills, null).named, at = all.findIndex(x => x.kind !== 'event' && x.kind !== 'due');
+    const counts = calLines(d, o.pills, 0).counts, all = calLines(strip, o.pills, null).named, at = all.findIndex(x => x.kind !== 'due');
     all.splice(at < 0 ? all.length : at, 0, ...rems);
-    const cap = o.cap === undefined ? 8 : o.cap, named = cap == null ? all : all.slice(0, cap), rest = all.length - named.length;
+    const cut = calCut(all, o.cap === undefined ? 8 : (o.cap == null ? all.length : o.cap)), named = cut.named;
     if (o.dayView && !named.length && !counts.length) return '';
     const lines = named.map(line => calLineHtml(line, res, w, { day: iso, times: true, cls: o.wide ? 'wide' : 'two', drag: o.drag,
       second: o.wide ? calSecond(line, tasks[String(line.item && line.item.id)], w) : '' })).join('');
-    const more = rest ? `<button type="button" class="calmore" data-cal-more="${esc(iso)}">${esc(calFill(w.more, { n: rest }))}</button>` : '';
+    const more = calOverflowHtml(cut.hidden, cut.hiddenHard, w, iso);
     return `<div class="calstrip${o.today && iso < o.today ? ' past' : ''}" data-cal-day="${esc(iso)}">${lines}${more}${calCountsHtml(counts, w, iso)}</div>`;
   }
   // One line in a day's column of the hour grid: a reminder (.calbell, a dashed line, the bell, its time and its task's name) or a timed due date

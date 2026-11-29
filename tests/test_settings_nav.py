@@ -16,7 +16,7 @@ from test_aloud_page import HTML, JS, NODE, STUBS, _controller, _fn
 
 # Stats, stage 1s (the lead's ruling): the Stats tab stands between Projects and Log; Talk stays off it (its set below is unchanged).
 # The Calendar tab, stage 2 (moved on purpose): Calendar stands after Timeline.
-ORDER = ["today", "review", "chat", "search", "timeline", "calendar", "projects", "stats", "log", "settings"]
+ORDER = ["today", "calendar", "review", "chat", "search", "timeline", "projects", "stats", "log", "settings"]  # moved on purpose (calendar edit and Talk, 2026-11-28): Calendar is the second tab
 SECTIONS = ["review", "voice", "notifications", "inputs", "accounts", "outputs", "claude", "web", "handoff", "machines", "passkeys",
             "stats", "connections"]
 BAD = "<img src=x onerror=alert(1)> &quot; ' \" $&"

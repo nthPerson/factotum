@@ -2049,6 +2049,12 @@ pre.resumetext { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 100%
 .calln.gone .calnm { text-decoration: line-through; }
 .calmore { font: inherit; font-size: 10px; color: var(--muted); background: none; border: 0; padding: 1px 5px; margin-top: 2px; align-self: flex-start; cursor: pointer; }
 .calmore:hover { color: var(--fg); }
+.calmore.t-due { color: var(--warn); }
+.calmore.t-due.hard { color: var(--crit); font-weight: 600; }
+.calmore.t-planned { color: var(--accent); }
+.calmore.t-events { color: var(--muted); }
+.calmores { display: flex; flex-wrap: wrap; gap: 0 2px; align-self: flex-start; }
+.calmores .calmore { align-self: auto; }
 .calfoot { margin-top: auto; padding-top: 4px; display: flex; flex-wrap: wrap; gap: 1px 8px; font-size: 10px; }
 .calcount { font: inherit; background: none; border: 0; padding: 0; color: var(--muted); white-space: nowrap; cursor: pointer; }      /* a button: lists the day's tasks of that kind in the pop-up (Task 5) */
 .calcount:hover { text-decoration: underline; }

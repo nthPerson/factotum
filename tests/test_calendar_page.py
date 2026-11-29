@@ -36,8 +36,9 @@ def _const(name):
 
 TRY = re.search(r"\n  try \{ Object\.assign\(cal, calClean\(.*", JS).group(0)
 CONSTS = ("CAL_WORD", "cal", "CAL_HOUR_PX", "dayWords", "TABS")
+# moved on purpose (calendar edit and Talk, 2026-11-28): calCut and calOverflowHtml are new helpers of calLines and the cell and strip
 FUNCS = ("calClean", "calSave", "calDate", "calIso", "calAdd", "calFill", "calLongDay", "calSpan", "calMove", "calSpanWords", "calQuery",
-         "calNeeds", "calLoad", "calRedraw", "calLay", "calLines", "calCountsHtml", "calCountWords", "calLineHtml", "calBarHtml", "calCellHtml",
+         "calNeeds", "calLoad", "calRedraw", "calLay", "calCut", "calLines", "calOverflowHtml", "calCountsHtml", "calCountWords", "calLineHtml", "calBarHtml", "calCellHtml",
          "calMonthHtml", "calMin", "calTimed", "calInGrid", "calGridItems", "calHours", "calBlock", "calLanes", "calPoints", "calSecond", "calHeadWords", "calStripHtml", "calPointHtml",
          "calGridHtml", "calWeekHtml", "calLinkWords", "calCardHtml", "calDayHtml", "calShade", "calYearCount", "calMonthTotal", "calYearHtml", "renderCalendar", "wireCalendar",
          "calKey", "calQ", "calRect", "calSelOf", "calTaskNow", "calPopLink", "calPopRows", "calButtonsHtml", "calPickFor", "calEventOf", "calPopHtml",
@@ -193,7 +194,7 @@ def world(conn, cfg, monkeypatch):
 
 
 def test_the_tab_is_after_timeline_and_has_an_address(cfg, tmp_path):
-    order = ["today", "review", "chat", "search", "timeline", "calendar", "projects", "stats", "log", "settings"]
+    order = ["today", "calendar", "review", "chat", "search", "timeline", "projects", "stats", "log", "settings"]  # moved on purpose (calendar edit and Talk, 2026-11-28): Calendar is the second tab
     assert re.findall(r"'(\w+)'", re.search(r"\n  const TABS = \[(.*?)\];", JS).group(1)) == order
     assert list(api.PAGE_TABS) == order
     assert re.findall(r'<button role="tab" data-tab="(\w+)"', HTML) == order
@@ -282,18 +283,18 @@ out.all = show(calLines(day, { due: true, planned: true, created: true, finished
 out.empty = calLines(calLay(DATA.month, new Map(), '2026-11-28')['2026-12-03'], { due: false, planned: false, created: false, finished: false, events: false }, 5).counts;
 """, world)
     ids = world["ids"]
-    assert r["def"]["named"] == ["event:e1", "event:e2", f"due:{ids['hard']}", f"planned:{ids['p1']}", f"planned:{ids['p2']}"] or \
-        r["def"]["named"] == ["event:e1", "event:e2", f"due:{ids['hard']}", f"planned:{ids['p2']}", f"planned:{ids['p1']}"]
+    assert r["def"]["named"] == [f"due:{ids['hard']}", f"planned:{ids['p1']}", f"planned:{ids['p2']}", "event:e1", "event:e2"] or \
+        r["def"]["named"] == [f"due:{ids['hard']}", f"planned:{ids['p2']}", f"planned:{ids['p1']}", "event:e1", "event:e2"]  # moved on purpose (calendar edit and Talk, 2026-11-28): lines are due, planned, events, finished, created
     assert r["def"]["more"] == 0
     assert r["def"]["counts"] == [{"kind": "finished", "n": 3, "hard": False}, {"kind": "created", "n": 44, "hard": False}]
     assert "✓ 3 finished" in r["defFoot"] and "＋44 made" in r["defFoot"]
-    assert [x.split(":")[0] for x in r["made"]["named"]] == ["event", "event", "due", "planned", "planned"]
+    assert [x.split(":")[0] for x in r["made"]["named"]] == ["due", "planned", "planned", "event", "event"]  # moved on purpose (calendar edit and Talk, 2026-11-28): lines are due, planned, events, finished, created
     assert r["made"]["more"] == 44 and r["made"]["counts"] == [{"kind": "finished", "n": 3, "hard": False}]
     assert r["off"]["named"] == [] and r["off"]["more"] == 0
     assert [(c["kind"], c["n"], c["hard"]) for c in r["off"]["counts"]] == [("events", 2, False), ("due", 1, True), ("planned", 2, False),
                                                                             ("finished", 3, False), ("created", 44, False)]
     kinds = [x.split(":")[0] for x in r["all"]["named"]]
-    assert kinds == ["event"] * 2 + ["due"] + ["planned"] * 2 + ["finished"] * 3 + ["created"] * 44
+    assert kinds == ["due"] + ["planned"] * 2 + ["event"] * 2 + ["finished"]  * 3 + ["created"] * 44
     assert r["empty"] == [{"kind": "due", "n": 1, "hard": False}]
 
 
@@ -1333,7 +1334,7 @@ out.calls = calls.length;
     assert r["sel"] == "2026-12-01" and 'class="calcell calpc sel" data-cal-sel="2026-12-01"' in m1
     sel = m1[m1.index('<section class="calsel">'):]
     assert '<h3 class="calselh">Tue Dec 1 · 1 planned · 1 due</h3>' in sel
-    assert re.findall(r'class="calln [^"]*two"[^>]*data-cal-kind="(\w+)"', sel) == ["event", "event", "due", "planned"]
+    assert re.findall(r'class="calln [^"]*two"[^>]*data-cal-kind="(\w+)"', sel) == ["due", "planned", "event", "event"]  # moved on purpose (calendar edit and Talk, 2026-11-28): lines are due, planned, events, finished, created
     assert '>＋1 made</button>' in sel
     w = r["w"]
     assert w.count("data-cal-sel=") == 7 and 'data-cal-hours="sel|2026-12-01|1"' in w and '<div class="calsg">all day</div>' in w

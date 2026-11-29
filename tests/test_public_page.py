@@ -40,7 +40,7 @@ const detailCache = new Map();
 let renders = 0, phone = false;
 const render = () => { renders++; };
 const PHONE = () => phone;
-const TABS = ['today', 'review', 'chat', 'search', 'timeline', 'calendar', 'projects', 'stats', 'log', 'settings'];      // the Calendar tab, stage 2 (moved on purpose)
+const TABS = ['today', 'calendar', 'review', 'chat', 'search', 'timeline', 'projects', 'stats', 'log', 'settings'];      // moved on purpose (calendar edit and Talk, 2026-11-28): Calendar is the second tab
 const vguide = { open: false };
 const voiceGuideOpen = () => {}, voiceGuideClose = () => {}, openNew = () => {}, jumpTo = () => 'row', openTask = () => {};
 const cardsOpened = [], opened = [], closes = [];
