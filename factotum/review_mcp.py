@@ -1584,8 +1584,24 @@ def _claude_words(k: str, e: dict, m: dict, today: date) -> list[str]:
     if op in ("pin_top", "unpin"):
         return [SAID["s_pin" if op == "pin_top" else "s_unpin"]]
     if op == "plan":                                                    # the plan by voice (stage 3): the server's day, never a model's
-        return [EDIT_WORDS["plan"].format(day=day_said(f.get("day"), today)) if f.get("day") else EDIT_WORDS["no_plan"]]
+        return [_plan_words(f.get("day"), today)]
     return [SAID.get({"link": "s_linked", "unlink": "s_not_related", "merge": "s_merged"}.get(op, "s_other"))]
+
+
+def _plan_words(day, today: date) -> str:
+    """A `plan` row's read-back: "planned for Friday, November twentieth" for a real YYYY-MM-DD, "its plan cleared" for None, and
+    the generic "staged" (SAID["s_other"]) for anything else a hand-made row may hold (fix round 1), never "planned for " alone."""
+    if day is None:
+        return EDIT_WORDS["no_plan"]
+    if isinstance(day, str) and _ISO_DAY.fullmatch(day):
+        try:
+            return EDIT_WORDS["plan"].format(day=day_said(date.fromisoformat(day), today))
+        except ValueError:                                              # "2026-02-30": no such day
+            pass
+    return SAID["s_other"]
+
+
+_ISO_DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 
 
 def _claude_staged(w, today: date) -> tuple[str | None, int]:
@@ -1792,11 +1808,12 @@ def plan_entry(task_id: int, day: str | None) -> dict:
 
 
 def _plan_value(v, today: date) -> str | None:
-    """A plan's day for review_edit, from the owner's words on the OWNER's day `today` (never the context's): None, "" or a
-    PLAN_CLEAR word clears it (None); else the YYYY-MM-DD `dates.resolve_spoken` reads, checked by `plans.problem` only to say a
-    refusal sooner in the op's own sentences (plans.PAST, plans.FAR; the op's check at Apply stays the last word). A ToolError
+    """A plan's day for review_edit, from the owner's words on the OWNER's day `today` (never the context's): None or a PLAN_CLEAR
+    word clears it (None); "" and whitespace are no day (the unclear-day refusal, as `_due_day` answers them), so a filler value
+    never clears his plan (fix round 1); else the YYYY-MM-DD `dates.resolve_spoken` reads, checked by `plans.problem` only to say
+    a refusal sooner in the op's own sentences (plans.PAST, plans.FAR; the op's check at Apply stays the last word). A ToolError
     with one fixed sentence otherwise, which never repeats the value."""
-    if v is None or (isinstance(v, str) and (not v.strip() or v.strip().lower() in PLAN_CLEAR)):
+    if v is None or (isinstance(v, str) and v.strip() and v.strip().lower() in PLAN_CLEAR):
         return None
     if not isinstance(v, str):
         raise _fail(SAID["edit_refused"].format(why=SAID["why_text"].format(field=FIELD_SAID["plan"])))
@@ -2002,7 +2019,8 @@ def edit(ctx, args: dict) -> dict:
             nobody = False
         if "plan" in vals:                                                  # the plan by voice (stage 3): the `plan` op BESIDE, under
             staged = T.get(str(tid)) or {}                                  # `<id>:plan`; it decides nothing, in either mode
-            if t.get("status") != "open" or staged.get("op") in ("done", "drop"):
+            going = any(e.get("op") == "merge" and e.get("task_id") == tid for e in T.values())     # merged away when applied: its
+            if t.get("status") != "open" or staged.get("op") in ("done", "drop") or going:          # plan would stay on a closed record
                 raise _fail(SAID["cant_field"].format(field=FIELD_SAID["plan"]))
             key = f"{tid}{plans.SUFFIX}"
             if vals["plan"] == plans.live_day(w, tid):                     # as the task is: a staged plan is taken out (the editor's rule)
