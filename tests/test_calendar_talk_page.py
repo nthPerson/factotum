@@ -285,3 +285,13 @@ def test_the_new_page_code_names_nothing_of_the_voice_controller():
     assert nxt[0].startswith("  if (typeof MutationObserver === 'function' && document.body) new MutationObserver(calTalkSeen)")
     assert not CONTROLLER.search(nxt[0])
     assert "pickDay: 'Select {day}'" in _const("CAL_WORD")
+
+
+def test_a_change_staged_while_a_box_elsewhere_holds_the_page_is_drawn_on_the_calendar():
+    """The lead's rehearsal, 2026-11-29: a plan the voice staged was in the tray's bar but not on its day while Talk's typed box had the focus
+    (trayRedraw draws the tray alone then). It now asks calRedraw, which draws the tab's own box in place and keeps what is typed; the guard is for
+    the harnesses that cut trayRedraw without the calendar."""
+    body = _fn("trayRedraw")
+    assert "if (same || typingNow()) { renderTray(); bottomRule(); placePageBar(); placeReviewBar(); if (!same && typeof calRedraw === 'function') calRedraw(); }" in body
+    red = _fn("calRedraw")
+    assert red.index("if (ui.tab !== 'calendar' || ui.page !== null) return;") < red.index("if (!typingNow()) { render(); return; }")

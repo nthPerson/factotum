@@ -1206,7 +1206,7 @@
     const same = traySig() === was;
     if (same && trayMetaSig() === wasMeta) { trayBar(); return; }
     afterPress('tray', () => {
-      if (same || typingNow()) { renderTray(); bottomRule(); placePageBar(); placeReviewBar(); }
+      if (same || typingNow()) { renderTray(); bottomRule(); placePageBar(); placeReviewBar(); if (!same && typeof calRedraw === 'function') calRedraw(); }      // the Calendar tab draws what was staged while a box elsewhere holds the page (Talk's typed box): in place, keeping what is typed
       else render();
     });
   }

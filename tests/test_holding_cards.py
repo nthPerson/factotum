@@ -514,10 +514,14 @@ def test_the_cards_table_is_additive(old_tree, tmp_path):
             {("table", t) for t in PUBLIC_TABLES} | {("index", "idx_highlights_task")} | {("table", t) for t in PLAN_TABLES} |    # and task stats 2 two; the planned day one (moved on purpose: new additive tables)
             {("table", t) for t in CAL_TABLES} | {("index", "idx_calendar_events_start")})    # the Calendar tab, stage 2 (moved on purpose: a new additive table)
         RA = ("table", "assistant_read")                                                         # stage 5 adds its column runs_json
-        assert {k: v for k, v in after_master.items() if k in before_master and k != RA} == {k: v for k, v in before_master.items() if k != RA}
+        AT = ("table", "aloud_turns")      # moved on purpose (calendar edit and Talk, 2026-11-28): the screen in a turn adds its column screen_json
+        assert {k: v for k, v in after_master.items() if k in before_master and k not in (RA, AT)} == {k: v for k, v in before_master.items() if k not in (RA, AT)}
+        assert "screen_json" in after_master[AT] and "screen_json" not in before_master[AT]
         new = ("cards", "lookups", "egress", "handoffs", "handoff_tokens", "assistant_read", "passkeys", "handoff_requests", *STATS_TABLES,
                "assistant_stats", *TAG_TABLES, *PUBLIC_TABLES, *PLAN_TABLES, *CAL_TABLES)    # task stats 1v's table, 1b's four, 2's two, the planned day's one, the Calendar tab's one (moved on purpose)
-        assert {t: v for t, v in _dump(c).items() if t not in new} == {t: v for t, v in before.items() if t != "assistant_read"}   # and every row
+        assert {t: v for t, v in _dump(c).items() if t not in new + ("aloud_turns",)} == {t: v for t, v in before.items() if t not in ("assistant_read", "aloud_turns")}   # and every row
+        now_turns, old_turns = _dump(c)["aloud_turns"], before["aloud_turns"]      # moved on purpose (calendar edit and Talk, 2026-11-28): its columns as before, then screen_json; its rows untouched
+        assert now_turns[0] == old_turns[0] + ["screen_json"] and len(now_turns[1]) == len(old_turns[1])
         ra_cols, ra_rows = _dump(c)["assistant_read"]
         assert ra_cols == before["assistant_read"][0] + ["runs_json"] and [tuple(r)[:-1] for r in ra_rows] == [tuple(r) for r in before["assistant_read"][1]]
         assert [r[1] for r in c.execute("PRAGMA table_info(cards)")] == CARD_COLS
@@ -552,7 +556,7 @@ def test_the_read_only_commands_name_cards_on_a_file_from_before_stage_3(old_tre
     try:
         assert _not_migrated(c) == ("it has no cards, lookups, egress, handoffs, handoff_tokens, passkeys, handoff_requests, " + ", ".join(STATS_TABLES)
                                     + ", assistant_stats, " + ", ".join(TAG_TABLES) + ", " + ", ".join(PUBLIC_TABLES) + ", " + ", ".join(PLAN_TABLES)
-                                    + ", " + ", ".join(CAL_TABLES) + ", assistant_read.runs_json")   # stage 4's and 5's and hand-off approval's after it; task stats 1v's assistant_stats, 1b's four, 2's two, the planned day's one, the Calendar tab's one (moved on purpose)
+                                    + ", " + ", ".join(CAL_TABLES) + ", assistant_read.runs_json, aloud_turns.screen_json")   # stage 4's and 5's and hand-off approval's after it; task stats 1v's assistant_stats, 1b's four, 2's two, the planned day's one, the Calendar tab's one (moved on purpose)
     finally:
         c.close()
 

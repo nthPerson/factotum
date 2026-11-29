@@ -518,7 +518,9 @@ def test_the_top_rail_is_not_drawn_on_the_calendar_tab():
     body = block.group(1)
     assert "main:has(#panel .cal) aside.rail { display: none; }" in body
     assert "main:has(#panel .cal), main.rail-min:has(#panel .cal) { grid-template-columns: minmax(0, 1fr); }" in body
-    assert text.count(":has(#panel .cal)") == 4
+    assert text.count(":has(#panel .cal)") == 10      # moved on purpose (calendar edit and Talk, 2026-11-28): Talk on the tab gives the stack its column inside the same block, six more uses
+    assert "body.assist-on main:has(#panel .cal), body.assist-on main.rail-min:has(#panel .cal) { grid-template-columns: minmax(0, 1fr) 340px; }" in body
+    assert "body.assist-on main:has(#panel .cal) .assist { grid-column: 2; grid-row: 1; }" in body and "body.assist-on main:has(#panel .cal) .panel { grid-column: 1; grid-row: 2; }" in body
     assert "renderRail" not in _fn("renderCalendar") and "rail" not in _fn("wireCalendar")
 
 
