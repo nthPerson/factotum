@@ -200,7 +200,7 @@ A new tool for a session in Assist mode, `assistant_edit`:
  "planned_on": "friday", "changes": {"plan": "saturday"}}
 ```
 
-- `edits`: tasks by number, each with the fields `focus_edit` takes in Assist mode. `planned_on` with `changes`:
+- `edits`: tasks by number (as built: each entry names its task by `name`, the words he used, or by `task`, a number Factotum gave, exactly one, and the server finds a named task among the open tasks), each with the fields `focus_edit` takes in Assist mode. `planned_on` with `changes`:
   every open task whose plan is that day gets those changes. Either or both; a task named twice is refused.
 - At most 10 tasks in all. Every task must be open. Every value is checked exactly as `focus_edit` checks it
   (the same functions), a plan on the owner's day.
@@ -219,7 +219,7 @@ Fixed sentences: "That is more than ten tasks. I can change ten at a time." · "
 named twice, so nothing was staged."
 
 `prompts/assistant.md` gains its lines: when to use `assistant_edit` (a task he names that is not the focus; several
-tasks at once), that it finds a named task with the read tools first and asks when two fit (as built: "Find a task he names with `tasks_search` or `tasks_query` first, not `task_get`; when two tasks fit, ask him which in one sentence and change nothing."), that it never applies,
+tasks at once), that it finds a named task with the read tools first and asks when two fit (as built: Factotum finds the task, not the model: each entry names its task by `name`, the words he used, or by `task`, a number Factotum gave; "Do not look a task up before `assistant_edit`: pass his words in `name` and Factotum finds it; when it says more than one fits, ask him for more of the name in one sentence."; the server's sentences are "No open task has that name, so nothing was staged." and "More than one open task has that name, so nothing was staged. Say more of its name."), that it never applies,
 and that the focus rule of `focus_edit` is unchanged.
 
 ## 6. Approaches considered
