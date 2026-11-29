@@ -3456,7 +3456,7 @@ unless linger has been seen; and your own backup through the backup API (the sou
 **The deploy.** The release changes no data, so there is no stop-first rule. The one guarded line of "The deploy, step by step" (the merge pinned to the reviewed commit, its full SHA, never the branch name, and the restart on ONE guarded line, written out above
 for "This release: hand-off approval" and used as it stands for the release sections since) is a step to be run as it stands. `CHECKOUT` is the main checkout the service runs from and `DB=$CHECKOUT/data/factotum.db`; check that the main checkout is clean and at the deployed
 commit (stage 2's release, once it has happened) and that the reviewed commit follows it, then run the line. **Not deployed yet (2026-11-28): the release waits for the owner's word, and comes after stage 1's and stage 2's.** The reviewed code commit is
-`76be6cf` (the whole-stage review's fix pass); the commit to pin is the head of `plan-voice` whose only changes after it are documents. [LEAD: the full SHA to pin, and the day and time of the deploy, once the owner gives his word.] The after-checks are the list under "After the deploy".
+`76be6cf` (the whole-stage review's fix pass); the commit to pin is the head of `plan-voice` whose only changes after it are documents. **Not deployed yet (2026-11-28): the release waits for the owner's word, and comes after stages 1 and 2.** Its full SHA and the day and time of the deploy are written here at the release. The after-checks are the list under "After the deploy".
 
 **After the deploy** (all GETs and read-only queries; nothing writes):
 
@@ -3475,7 +3475,7 @@ not planning by phrase or by sentence (the edit tool's `plan` field is gone). A 
 **The checks of this release** (2026-11-28; what the lead saw).
 
 **The suite's whole runs.** The baseline, stage 1's final code (`f5f00d5`): **6643 passed, 2 skipped**; stage 2's final code: **6716 passed, 2 skipped**. On `db3ca26` (all three stages together, before the fix pass): **6803 passed, 2 skipped** in 10 min 20 s with `-n 8`.
-After the fix pass, on the final head: [LEAD: the second whole-suite run's count on the final head, and whether anything failed only in parallel.] The protected files (`tests/golden/`, `tests/frozen/`, `tests/js/`, `tests/review_parity.py`,
+After the fix pass, on the final head: **6809 passed, 2 skipped** in 10 min 1 s with `-n 8` on `5c9f076` (the fix pass `76be6cf` and the documents: all three stages together), no failure and no test that failed only in parallel. The protected files (`tests/golden/`, `tests/frozen/`, `tests/js/`, `tests/review_parity.py`,
 `tests/review_said.py`, `factotum/aloud/turns.py`, `tests/test_aloud_page.py`, `tests/test_aloud_page_parity.py`) are untouched; the said recording, the golden walk, the differential, `TYPED_STMTS` and `VOICE_STMTS`, the `review_*` tools' hashes and the connector's
 and the skills' `tools/list` bytes pass unedited.
 
