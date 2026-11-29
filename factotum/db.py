@@ -380,6 +380,11 @@ CREATE TABLE IF NOT EXISTS stats_publishes (       -- what was public when (task
 CREATE TABLE IF NOT EXISTS task_plans (            -- a task's planned day, one row per task that has one (the planned day, stage 1; written only by batches' plan op)
   task_id INTEGER PRIMARY KEY REFERENCES tasks(id), day TEXT NOT NULL, set_at TEXT NOT NULL, batch_id INTEGER
 );
+CREATE TABLE IF NOT EXISTS calendar_events (       -- Google Calendar events kept for the Calendar tab (stage 2; written only by gcal.store and gcal.prune)
+  id TEXT PRIMARY KEY, summary TEXT, start_at TEXT NOT NULL, end_at TEXT NOT NULL, all_day INTEGER NOT NULL DEFAULT 0,
+  self_status TEXT, link TEXT, seen_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_calendar_events_start ON calendar_events(start_at);
 """
 
 TASK_FIELDS = [

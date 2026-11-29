@@ -82,7 +82,7 @@ def _not_migrated(conn) -> str | None:
     missing = [t for t in re.findall(r"CREATE TABLE IF NOT EXISTS (\w+)", SCHEMA) if t not in have]
     missing += [f"{t}.{c}" for t, cols in MIGRATIONS.items() if t in have
                 for c in cols if c not in {r[1] for r in conn.execute(f"PRAGMA table_info({t})")}]
-    return f"it has no {', '.join(missing[:27])}" if missing else None   # twenty-seven: a bb3ab54 file's nine tables, stage 1a's eight, stage 1v's assistant_stats, stage 1b's four tables, stage 2's highlights and stats_publishes, the planned day's task_plans, then chat_messages.about and aloud_sessions.mode
+    return f"it has no {', '.join(missing[:28])}" if missing else None   # twenty-eight: a bb3ab54 file's nine tables, stage 1a's eight, stage 1v's assistant_stats, stage 1b's four tables, stage 2's highlights and stats_publishes, the planned day's task_plans, the Calendar tab's calendar_events, then chat_messages.about and aloud_sessions.mode
 
 
 def _highlight_shape(v):

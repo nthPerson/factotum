@@ -230,6 +230,8 @@ sources:
     calendar_id: primary        # Settings → Inputs
     days_ahead: 14              # how far ahead events are read
     sweep_minutes: 30           # Settings → Inputs: how often passed events are checked and the look-ahead refreshed
+    keep_days_back: 90          # file only: how many days back the Calendar tab's events are kept (one wide fetch a day)
+    keep_days_ahead: 370        # file only: how many days ahead
 
 sinks:
   notion_notes:                 # one Notion page per recording (§5); NOTION_TOKEN in .env

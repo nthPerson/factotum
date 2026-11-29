@@ -112,7 +112,8 @@ def test_handoffs_and_tokens_are_additive(tmp_path, base_tree):
     try:
         assert _tables(c) == tables | {"handoffs", "handoff_tokens", "passkeys", "handoff_requests", "stats_days", "stats_day_counts", "stats_day_tasks", "canvas_states", "task_time", "followups", "task_answers", "recordings", "assistant_stats",
                                        "task_tags", "tag_attempts", "tag_suggestions", "tag_checks",
-                                       "highlights", "stats_publishes", "task_plans"}   # assistant_stats: task stats 1v; the four tag tables: 1b; the two of 2; task_plans: the planned day (moved on purpose)
+                                       "highlights", "stats_publishes", "task_plans",   # assistant_stats: task stats 1v; the four tag tables: 1b; the two of 2; task_plans: the planned day (moved on purpose)
+                                       "calendar_events"}   # the Calendar tab, stage 2 (moved on purpose: a new additive table)
         for t, rows in before.items():
             assert [tuple(r)[:len(rows[0])] if rows else tuple(r) for r in c.execute(f"SELECT * FROM {t}")] == rows, t
         assert c.execute("SELECT runs_json FROM assistant_read").fetchall() == [(None,)]
@@ -191,7 +192,8 @@ def test_passkeys_requests_and_the_handoffs_columns_are_additive(tmp_path, appro
     try:
         assert _tables(c) == tables | {"passkeys", "handoff_requests", "stats_days", "stats_day_counts", "stats_day_tasks", "canvas_states", "task_time", "followups", "task_answers", "recordings", "assistant_stats",
                                        "task_tags", "tag_attempts", "tag_suggestions", "tag_checks",
-                                       "highlights", "stats_publishes", "task_plans"}   # assistant_stats: task stats 1v; the four tag tables: 1b; the two of 2; task_plans: the planned day (moved on purpose)
+                                       "highlights", "stats_publishes", "task_plans",   # assistant_stats: task stats 1v; the four tag tables: 1b; the two of 2; task_plans: the planned day (moved on purpose)
+                                       "calendar_events"}   # the Calendar tab, stage 2 (moved on purpose: a new additive table)
         assert [tuple(r)[:len(before[0])] for r in c.execute("SELECT * FROM handoffs")] == before
         assert c.execute(f"SELECT {', '.join(NEW_HANDOFF_COLS)} FROM handoffs").fetchall() == [(None,) * len(NEW_HANDOFF_COLS)]
         c.execute("INSERT INTO passkeys (credential_id, public, label, added_at) VALUES ('abc', 'p', 'l', 't')")

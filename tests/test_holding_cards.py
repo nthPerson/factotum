@@ -37,6 +37,7 @@ STATS_TABLES = ("stats_days", "stats_day_counts", "stats_day_tasks", "canvas_sta
 TAG_TABLES = ("task_tags", "tag_attempts", "tag_suggestions", "tag_checks")      # task stats 1b's four tables (moved on purpose)
 PUBLIC_TABLES = ("highlights", "stats_publishes")     # task stats 2's two additive tables (moved on purpose)
 PLAN_TABLES = ("task_plans",)                         # the planned day, stage 1: one additive table (moved on purpose)
+CAL_TABLES = ("calendar_events",)                     # the Calendar tab, stage 2 (moved on purpose: a new additive table)
 
 def _make(c, cfg, title="Call the plumber about the leak", body=None, now=HERE, **kw):
     begin_write(c)
@@ -510,11 +511,12 @@ def test_the_cards_table_is_additive(old_tree, tmp_path):
             {("table", t) for t in STATS_TABLES} | {("index", "idx_task_time_live"), ("index", "idx_task_answers_live")} |
             {("table", "assistant_stats"), ("index", "assistant_stats_session")} |    # and task stats 1a eight; 1v one (moved on purpose: a new additive table)
             {("table", t) for t in TAG_TABLES} | {("index", "idx_task_tags_key")} |     # and task stats 1b four (moved on purpose: new additive tables)
-            {("table", t) for t in PUBLIC_TABLES} | {("index", "idx_highlights_task")} | {("table", t) for t in PLAN_TABLES})    # and task stats 2 two; the planned day one (moved on purpose: new additive tables)
+            {("table", t) for t in PUBLIC_TABLES} | {("index", "idx_highlights_task")} | {("table", t) for t in PLAN_TABLES} |    # and task stats 2 two; the planned day one (moved on purpose: new additive tables)
+            {("table", t) for t in CAL_TABLES} | {("index", "idx_calendar_events_start")})    # the Calendar tab, stage 2 (moved on purpose: a new additive table)
         RA = ("table", "assistant_read")                                                         # stage 5 adds its column runs_json
         assert {k: v for k, v in after_master.items() if k in before_master and k != RA} == {k: v for k, v in before_master.items() if k != RA}
         new = ("cards", "lookups", "egress", "handoffs", "handoff_tokens", "assistant_read", "passkeys", "handoff_requests", *STATS_TABLES,
-               "assistant_stats", *TAG_TABLES, *PUBLIC_TABLES, *PLAN_TABLES)    # task stats 1v's table, 1b's four, 2's two, the planned day's one (moved on purpose)
+               "assistant_stats", *TAG_TABLES, *PUBLIC_TABLES, *PLAN_TABLES, *CAL_TABLES)    # task stats 1v's table, 1b's four, 2's two, the planned day's one, the Calendar tab's one (moved on purpose)
         assert {t: v for t, v in _dump(c).items() if t not in new} == {t: v for t, v in before.items() if t != "assistant_read"}   # and every row
         ra_cols, ra_rows = _dump(c)["assistant_read"]
         assert ra_cols == before["assistant_read"][0] + ["runs_json"] and [tuple(r)[:-1] for r in ra_rows] == [tuple(r) for r in before["assistant_read"][1]]
@@ -550,7 +552,7 @@ def test_the_read_only_commands_name_cards_on_a_file_from_before_stage_3(old_tre
     try:
         assert _not_migrated(c) == ("it has no cards, lookups, egress, handoffs, handoff_tokens, passkeys, handoff_requests, " + ", ".join(STATS_TABLES)
                                     + ", assistant_stats, " + ", ".join(TAG_TABLES) + ", " + ", ".join(PUBLIC_TABLES) + ", " + ", ".join(PLAN_TABLES)
-                                    + ", assistant_read.runs_json")   # stage 4's and 5's and hand-off approval's after it; task stats 1v's assistant_stats, 1b's four, 2's two, the planned day's one (moved on purpose)
+                                    + ", " + ", ".join(CAL_TABLES) + ", assistant_read.runs_json")   # stage 4's and 5's and hand-off approval's after it; task stats 1v's assistant_stats, 1b's four, 2's two, the planned day's one, the Calendar tab's one (moved on purpose)
     finally:
         c.close()
 

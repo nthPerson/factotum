@@ -7,6 +7,7 @@ the review time or turning the brief off takes effect at the next tick.
     morning_brief   once a day at notify.morning_brief.time when switched on (off when the key is absent) (brief.send)
     expire          once a day at lifecycle.expire_time (03:30): fade / lapse what Review has shown
     calendar_sweep  every sources.calendar.sweep_minutes when the calendar is on
+    calendar_keep   once a day when the calendar is on: the wide fetch that keeps the Calendar tab's events (gcal.keep_job)
     slack_sweep     every sources.slack.sweep_minutes when Slack is on: @-mentions of the user into evidence
     mail_triage     when the mail sweep left new mail to read (mail_triage.pending) and sources.mail.suggest.enabled:
                     one light run that turns it into Review suggestions, no more often than sources.mail.suggest.minutes
@@ -98,6 +99,7 @@ class Scheduler:
         self._daily("stats_stale", C.get(ecfg, "notify.review_time", "19:30"), now, st, did,
                     lambda: stats_publish.stale_job(self.conn, ecfg, today, device_push=self.device_push, push=self.push))
         if C.get(ecfg, "sources.calendar.enabled") and self.calendar:
+            self._daily("calendar_keep", "00:00", now, st, did, lambda: self.calendar.keep_job(self.conn, ecfg, now))
             self._every("calendar_sweep", int(C.get(ecfg, "sources.calendar.sweep_minutes", 30)), now, st, did, lambda: self.calendar.sweep_job(self.conn, ecfg, now))
         if C.get(ecfg, "sources.canvas.enabled") and self.canvas:
             self._every("canvas_sweep", int(C.get(ecfg, "sources.canvas.sweep_minutes", 60)), now, st, did, lambda: self.canvas.sweep_job(self.conn, ecfg, now))
