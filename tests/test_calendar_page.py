@@ -43,7 +43,7 @@ FUNCS = ("calClean", "calSave", "calDate", "calIso", "calAdd", "calFill", "calLo
          "calKey", "calQ", "calRect", "calSelOf", "calTaskNow", "calPopLink", "calPopRows", "calButtonsHtml", "calPickFor", "calEventOf", "calPopHtml",
          "calPopSync", "calPopFits", "calPopPlace", "calPopWire", "calPopOpen", "calPopDrop", "calPopClose", "calHover", "calLeave", "calTap", "calOpen",
          "calChipWire", "calDropWire", "calDraggable", "calDrop", "calUnplanned", "calSideLines", "calSideHtml", "calMarks", "calPhoneHtml", "calSelHtml",
-         "calBottomHtml", "calDocClick", "parseAddress", "load")
+         "calBottomHtml", "calDocClick", "calPopLabel", "calDragDone", "parseAddress", "load")
 # Stage 1's plan on the page, which Task 5 consumes as built (cut whole: PLAN_WORD spans two lines).
 STAGE1 = ("PLAN_WORD", "PLAN_AHEAD", "PLAN_DAY", "PLAN_TAP_MS", "isoPlus")
 STAGE1_FUNCS = ("planRefusal", "stagePlan", "planPickHtml", "wirePlan", "unstage")
@@ -101,7 +101,7 @@ function hostEl() {
   h.querySelectorAll = s => h.p.querySelectorAll(s); h.querySelector = s => h.p.querySelector(s);
   return h;
 }
-const document = { getElementById: id => (id === 'signedout' ? signedout : id === 'today-label' ? { textContent: '' } : id === 'cal-pop' ? popHost : null), querySelector: () => null,
+const document = { activeElement: null, getElementById: id => (id === 'signedout' ? signedout : id === 'today-label' ? { textContent: '' } : id === 'cal-pop' ? popHost : null), querySelector: () => null,
   createElement: () => (popHost = hostEl()), body: { appendChild: () => {} } };
 const render = () => { renders++; if (ui.tab === 'calendar' && ui.page === null) { html = renderCalendar(); panel = panelOf(html); wirePlan(panel); wireCalendar(panel); } };
 const settle = async () => { for (let i = 0; i < 20; i++) await new Promise(r => setImmediate(r)); };
@@ -1043,7 +1043,8 @@ def test_the_calendar_code_names_nothing_of_the_voice_controller_and_sits_where_
     for f in FUNCS[:-2]:
         assert f"\n  function {f}(" in block or f"\n  async function {f}(" in block, f
         assert not CONTROLLER.search(_fn(f)), f
-    assert "\n  document.addEventListener('keydown', calKey);\n  document.addEventListener('click', calDocClick);" in block
+    assert ("\n  document.addEventListener('keydown', calKey);\n  document.addEventListener('click', calDocClick);\n"
+            "  document.addEventListener('dragend', calDragDone);\n  document.addEventListener('drop', calDragDone);") in block
     assert not CONTROLLER.search(_const("CAL_WORD")) and not CONTROLLER.search(_const("cal"))
     clean = _fn("calClean")
     assert not re.search(r"\b(cal|CAL_WORD|data|ui|tray|staged)\b\.", clean)
@@ -1422,3 +1423,85 @@ def test_the_task5_code_says_no_forbidden_word_and_names_nothing_of_the_voice():
     for f in ("calPopRows", "calPopHtml", "calSideLines", "calSideHtml", "calSelHtml", "calBottomHtml", "calMarks"):
         assert "innerhtml" not in _fn(f).lower(), f
     assert "taskOpened" not in "".join(_fn(f) for f in FUNCS[:-2]) and "/api/tasks" not in "".join(_fn(f) for f in FUNCS[:-2])
+
+
+# ---- Task 5's fix round (the review and the lead's look) ----
+
+def test_the_popup_stays_above_the_tray():
+    r = _run(POP + r"""
+show(); chip(212, 'planned').onclick();
+const trayEl = { classList: { contains: c => c === 'on' && trayUp }, offsetHeight: 120 }, base = document.getElementById;
+let trayUp = false;
+document.getElementById = id => (id === 'tray' ? trayEl : base(id));
+const at = (rect, up, h) => { trayUp = up; if (h) trayEl.offsetHeight = h; cal.pop.sel = ''; cal.pop.rect = rect; calPopPlace(popHost, false); return [popHost.style.left, popHost.style.top]; };
+out.low = at({ left: 100, right: 220, top: 500, bottom: 516 }, false);
+out.lowTray = at({ left: 100, right: 220, top: 500, bottom: 516 }, true, 120);
+out.high = at({ left: 100, right: 220, top: 100, bottom: 116 }, true, 120);
+out.squeezed = at({ left: 100, right: 220, top: 250, bottom: 266 }, true, 400);
+out.right = at({ left: 1300, right: 1420, top: 100, bottom: 116 }, false);
+trayUp = true; trayEl.offsetHeight = 120; calPopPlace(popHost, true); out.sheet = popHost.style.bottom;
+trayUp = false; calPopPlace(popHost, true); out.sheetNoTray = popHost.style.bottom;
+""", env=EN)
+    assert r["low"] == ["100px", "520px"]
+    assert r["lowTray"] == ["100px", "196px"]
+    assert r["high"] == ["100px", "120px"]
+    assert r["squeezed"] == ["100px", "192px"]
+    assert r["right"] == ["1040px", "120px"]
+    assert r["sheet"] == "120px" and r["sheetNoTray"] == ""
+
+
+def test_an_answer_waits_while_a_box_in_the_tab_has_the_focus():
+    r = _run(POP + r"""
+show(Object.assign({}, RES, { from: '2026-12-01', to: '2026-12-01' }), 'day', '2026-12-01');
+let swaps = 0;
+const box = mkEl('input', { 'data-plan-box': '212' }); box.value = '2026-12-09';
+const calEl = { contains: x => x === box, set outerHTML(v) { swaps++; } };
+document.querySelector = sel => (sel === '#panel .cal' ? calEl : null);
+const base = document.getElementById; document.getElementById = id => (id === 'panel' ? panelOf('') : base(id));
+typing = true; document.activeElement = box;
+answer = () => Object.assign({}, RES, { from: '2026-12-01', to: '2026-12-01', rev: 1 });
+await calLoad(calQuery('day', '2026-12-01', 0)); await settle();
+out.held = [swaps, cal.owed, box.value, cal.res.rev];
+await calLoad(calQuery('day', '2026-12-01', 0)); await settle();
+out.again = [swaps, (box.on.blur || []).length];
+document.activeElement = null; box.fire('blur', {});
+out.drawn = [swaps, cal.owed];
+document.activeElement = null; await calLoad(calQuery('day', '2026-12-01', 0)); await settle();
+out.free = swaps;
+""", env=EN)
+    assert r["held"] == [0, True, "2026-12-09", 1]
+    assert r["again"] == [0, 1]
+    assert r["drawn"] == [1, False]
+    assert r["free"] == 2
+
+
+def test_the_double_click_key_the_label_esc_in_the_picker_and_a_lost_dragend():
+    r = _run(POP + r"""
+fakeTimers(); show();
+const el = chip(212, 'planned');
+now += 5000; calTap(212, 'planned', '2026-12-01', el); now += 100; calTap(212, 'due', '2026-12-08', el);
+out.twoChips = [jumps.length, cal.pop && cal.pop.pinned];
+now += 100; calTap(212, 'due', '2026-12-08', el); out.sameChip = [jumps.slice(), cal.pop];
+now += 5000; el.onclick(); out.label = popHost.attrs['aria-label'];
+popHost.p.click('data-cal-plan'); out.picking = popHost.innerHTML.includes('data-plan-box="212"');
+const e = { key: 'Escape', prevented: false, preventDefault() { this.prevented = true; } };
+popHost.fire('keydown', e); out.escBox = [cal.pop, e.prevented, ui.planOpen, popHost.hidden];
+now += 5000; panel.els.find(x => x.attrs['data-cal-kind'] === 'event').onclick(); out.evLabel = popHost.attrs['aria-label']; calPopClose();
+cal.drag = { id: 212, from: 'plan' }; calDragDone(); out.done = cal.drag;
+cal.drag = { id: 212, from: 'plan' }; el.fire('pointerenter', { pointerType: 'mouse' }); out.stale = cal.drag; runTimers(); out.hoverAfter = !!cal.pop;
+phone = true; touch = true; show(); out.bar = html.startsWith('<div class="cal hasbar" ');
+staged.set('5:plan', { op: 'plan', fields: { day: '2026-12-02' } }); render(); out.noBar = html.startsWith('<div class="cal" ');
+""", env=EN)
+    assert r["twoChips"] == [0, True]
+    assert r["sameChip"] == [[[212, False]], None]
+    assert r["label"] == "Task-212 Made-up slides for the reading group talk on drift correction" and r["picking"] is True
+    assert r["escBox"] == [None, True, None, True]
+    assert r["evLabel"] == "Calendar event"
+    assert r["done"] is None and r["stale"] is None and r["hoverAfter"] is True
+    assert r["bar"] is True and r["noBar"] is True
+
+
+def test_the_phone_bar_joins_the_bottom_rules_with_plain_selectors():
+    css = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "factotum", "web", "app.css"), encoding="utf-8").read()
+    assert "  body.kb-open .calbottom, body.tray-on .calbottom, body.sheet-on .calbottom { display: none; }" in css
+    assert "  .cal.hasbar { padding-bottom: 64px; }" in css and "  .cal { padding-bottom" not in css

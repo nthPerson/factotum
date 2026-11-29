@@ -2252,10 +2252,10 @@ button.calwh:hover { background: var(--surface-2); }
   .calday { grid-template-columns: minmax(0, 1fr); }
   .calphone .calcell { min-height: 46px; padding: 3px 2px; }
   .calphone.wk .calcell { min-height: 52px; }
-  .cal { padding-bottom: 64px; }
+  .cal.hasbar { padding-bottom: 64px; }      /* room under the content only while the bar is drawn */
   .calbottom { display: flex; align-items: center; justify-content: space-between; gap: 10px; position: fixed; left: 0; right: 0; bottom: 0; z-index: 4;
     background: var(--surface); border-top: 1px solid var(--line); padding: 8px 16px calc(8px + env(safe-area-inset-bottom, 0px)); font-size: 14px; }
   .calbottom .btn { min-height: 40px; padding: 6px 14px; }
-  body[class~="kb-open"] .calbottom, body[class~="tray-on"] .calbottom, body[class~="sheet-on"] .calbottom { display: none; }      /* one thing at the bottom: the tray, the sheet, a box's keyboard (class selectors written as attributes: tests/test_assist_page.py holds the page's own bottom rules' lines equal to 8fb301c) */
+  body.kb-open .calbottom, body.tray-on .calbottom, body.sheet-on .calbottom { display: none; }      /* one thing at the bottom: the tray, the sheet, a box's keyboard */
   .calpop .calpbtns .btn, .calpop .planpick .btn { min-height: 40px; }
 }

@@ -176,13 +176,13 @@
   // Stats stage 3: the resume context's fixed words (Stats tab, "Resume context"); the text itself is the server's, drawn as text.
   const RESUME_WORD = { open: 'Resume context', hide: 'Hide the resume context', head: 'Resume context for {span}', sub: 'Private: built from your own records for the period above. Check it before pasting it anywhere.', loading: 'Building the resume context…', failed: 'The resume context could not be read: {why}', retry: 'Try again', copy: 'Copy', copied: 'Copied.', copyFailed: 'Copying did not work here. Select the text and copy it.', download: 'Download', refused: 'The resume context cannot be built until this is put right in your config file:', conflicts: 'These names would have named a project you do not name in the resume: give the entry a public_name in your tag lists, or retire it.', highlights: 'Highlights for the resume are approved on the public page\'s preview.', previewLink: 'Open the preview' };
   // The Calendar tab (stage 2, design 2026-11-28 §6): every fixed word of the tab; names, titles and labels drawn beside them are others' text, through esc.
-  const CAL_WORD = { title: 'Calendar', today: 'Today', prev: 'Back', next: 'Forward', legend: '✓ named · # counted', legendYear: '✓ shaded · # left out', hardDay: 'hard due date', zooms: { day: 'Day', three: '3 days', week: 'Week', month: 'Month', year: 'Year' }, pills: { due: 'Due', planned: 'Planned', created: 'Created', finished: 'Finished', events: 'Events' }, counts: { dueHard: '⚑ {n} due', dueSoft: '⚐ {n} due', planned: '▸ {n} planned', created: '＋{n} made', finished: '✓ {n} finished', events: '{n} events', event: '1 event' }, more: '+{n} more', kept: 'Events are kept from {from} to {to}.', loading: 'Reading the calendar…', failed: 'The calendar could not be read: {why}', retry: 'Try again', behind: '{n} behind', ahead: '{n} ahead', allDay: 'all day', head: '{day} · {n} planned', headNone: '{day}', notPlanned: 'not planned', dueOn: '⚐ due {day}', dueHardOn: '⚑ due {day}', plannedOn: '▸ planned {day}', kinds: { dueHard: 'Hard due date', dueSoft: 'Soft due date', planned: 'Planned', earlier: 'Planned earlier', plannedToday: 'Planned today', created: 'Created', finished: 'Finished', event: 'Event' }, origin: { recording: 'from a recording', canvas: 'from Canvas', mail: 'from a mail', hand: 'by hand', chat: 'from Chat', claude: 'by Claude', calendar: 'from the calendar', planner: 'by the planner' }, bell: '🔔', made: 'made {day}', finishedOn: '✓ finished {day}', took: 'took {took}', whyNow: 'Why now: {x}', links: { stepAt: 'step {n} of {of} of “{name}”', stepOf: 'a step of “{name}”', steps: '{open} of {total} steps open', waitsOn: 'waits on “{name}”', frees: 'frees “{name}”' }, reminderAt: '{bell} {day}, {time}', noCards: 'No task is named on this day.', rows: { project: 'Project', due: 'Due', created: 'Created', whyNow: 'Why now', planned: 'Planned', linked: 'Linked', reminder: 'Reminder', finished: 'Finished' }, soft: 'soft date', hard: 'hard date', effort: 'effort {e}', noPlan: 'Not on a day yet', earlierPlan: 'planned earlier', open: 'More ▾', less: 'Less ▴', otherLink: 'and 1 other link', otherLinks: 'and {n} other links', otherRem: 'and 1 other reminder', otherRems: 'and {n} other reminders', link: { stepOf: 'Step {n} of {of} of “{name}”', stepAny: 'A step of “{name}”', steps: '{done} of {total} steps done', waitsOn: 'Waits on “{name}”', waitedOn: 'Waited on “{name}”, now closed', frees: 'Frees “{name}”', mergedInto: 'Merged into “{name}”', mergedFrom: 'Merged from “{name}”' }, done: '✓ Done', openTask: 'Open', inGoogle: 'Open in Google Calendar', eventAllDay: 'All day', side: 'Not on a day yet · {n}', sideSub: 'Open tasks with no planned day, most pressing first. Drag one onto a day.', sideSubPhone: 'Tap one to plan it.', showMore: 'Show more', noDate: 'no date', fold: 'Hide', unfold: 'Not on a day yet', bottom: '{n} not on a day yet', planSome: 'Plan some ›', close: 'Close', back: '‹ Back', listHead: '{day} · {kind}', selPlanned: '{n} planned', selDue: '{n} due' };
+  const CAL_WORD = { title: 'Calendar', today: 'Today', prev: 'Back', next: 'Forward', legend: '✓ named · # counted', legendYear: '✓ shaded · # left out', hardDay: 'hard due date', zooms: { day: 'Day', three: '3 days', week: 'Week', month: 'Month', year: 'Year' }, pills: { due: 'Due', planned: 'Planned', created: 'Created', finished: 'Finished', events: 'Events' }, counts: { dueHard: '⚑ {n} due', dueSoft: '⚐ {n} due', planned: '▸ {n} planned', created: '＋{n} made', finished: '✓ {n} finished', events: '{n} events', event: '1 event' }, more: '+{n} more', kept: 'Events are kept from {from} to {to}.', loading: 'Reading the calendar…', failed: 'The calendar could not be read: {why}', retry: 'Try again', behind: '{n} behind', ahead: '{n} ahead', allDay: 'all day', head: '{day} · {n} planned', headNone: '{day}', notPlanned: 'not planned', dueOn: '⚐ due {day}', dueHardOn: '⚑ due {day}', plannedOn: '▸ planned {day}', kinds: { dueHard: 'Hard due date', dueSoft: 'Soft due date', planned: 'Planned', earlier: 'Planned earlier', plannedToday: 'Planned today', created: 'Created', finished: 'Finished', event: 'Event' }, origin: { recording: 'from a recording', canvas: 'from Canvas', mail: 'from a mail', hand: 'by hand', chat: 'from Chat', claude: 'by Claude', calendar: 'from the calendar', planner: 'by the planner' }, bell: '🔔', made: 'made {day}', finishedOn: '✓ finished {day}', took: 'took {took}', whyNow: 'Why now: {x}', links: { stepAt: 'step {n} of {of} of “{name}”', stepOf: 'a step of “{name}”', steps: '{open} of {total} steps open', waitsOn: 'waits on “{name}”', frees: 'frees “{name}”' }, reminderAt: '{bell} {day}, {time}', noCards: 'No task is named on this day.', rows: { project: 'Project', due: 'Due', created: 'Created', whyNow: 'Why now', planned: 'Planned', linked: 'Linked', reminder: 'Reminder', finished: 'Finished' }, soft: 'soft date', hard: 'hard date', effort: 'effort {e}', noPlan: 'Not on a day yet', earlierPlan: 'planned earlier', open: 'More ▾', less: 'Less ▴', otherLink: 'and 1 other link', otherLinks: 'and {n} other links', otherRem: 'and 1 other reminder', otherRems: 'and {n} other reminders', link: { stepOf: 'Step {n} of {of} of “{name}”', stepAny: 'A step of “{name}”', steps: '{done} of {total} steps done', waitsOn: 'Waits on “{name}”', waitedOn: 'Waited on “{name}”, now closed', frees: 'Frees “{name}”', mergedInto: 'Merged into “{name}”', mergedFrom: 'Merged from “{name}”' }, done: '✓ Done', openTask: 'Open', inGoogle: 'Open in Google Calendar', eventAllDay: 'All day', side: 'Not on a day yet · {n}', sideSub: 'Open tasks with no planned day, most pressing first. Drag one onto a day.', sideSubPhone: 'Tap one to plan it.', showMore: 'Show more', noDate: 'no date', fold: 'Hide', unfold: 'Not on a day yet', bottom: '{n} not on a day yet', planSome: 'Plan some ›', close: 'Close', back: '‹ Back', listHead: '{day} · {kind}', eventLabel: 'Calendar event', selPlanned: '{n} planned', selDue: '{n} due' };
   // The Calendar tab's state: `zoom`, `pills` (on: named, off: counted; D7), `yearPills` (Year's own: on: shaded, off: left out), `fold` (Task 5's panel) and
   // `ws` (the week's first day, 0 Monday) are kept in this browser under `factotum.calendar`; `anchor` the day the span is built around (the tab opens at
   // today); `res` GET /api/calendar as last answered, `key` the span it answered, `seq` the newest ask (an older answer is dropped); `gen` moved by load()
   // after every Apply and Undo, `resGen` the `gen` the held answer was asked under (calNeeds asks again when they differ); `failed` the key whose ask
-  // failed (asked again only by Try again or a new key); `hours` the hour grid's scroll kept across redraws of one view ({key, min}: the minute at its top); `dayMore` the day whose Day view shows every card; `sel` the phone's selected day, `more` the panel's Show more, `pop` the pop-up in front ({kind, id, day, listKind, pinned, more, rect, sel, back}) and `popHtml` its markup as last drawn, `tap` the last click on a chip (the hand-rolled double-click), `hoverT` / `leaveT` the hover's timers, `drag` the drag in progress ({id, from}).
-  const cal = { zoom: 'month', anchor: '', pills: { due: true, planned: true, events: true, created: false, finished: false }, yearPills: { due: true, planned: true, created: true, finished: true, events: false }, fold: false, ws: 0, res: null, key: '', seq: 0, loading: false, error: '', failed: '', gen: 0, resGen: 0, hours: null, dayMore: '', sel: null, more: false, pop: null, popHtml: '', tap: { id: null, at: 0 }, hoverT: 0, leaveT: 0, drag: null };
+  // failed (asked again only by Try again or a new key); `hours` the hour grid's scroll kept across redraws of one view ({key, min}: the minute at its top); `dayMore` the day whose Day view shows every card; `sel` the phone's selected day, `more` the panel's Show more, `pop` the pop-up in front ({kind, id, day, listKind, pinned, more, rect, sel, back}) and `popHtml` its markup as last drawn, `tap` the last click on a chip (the hand-rolled double-click), `hoverT` / `leaveT` the hover's timers, `drag` the drag in progress ({id, from}), `owed` an answer held while a box inside the tab has the focus.
+  const cal = { zoom: 'month', anchor: '', pills: { due: true, planned: true, events: true, created: false, finished: false }, yearPills: { due: true, planned: true, created: true, finished: true, events: false }, fold: false, ws: 0, res: null, key: '', seq: 0, loading: false, error: '', failed: '', gen: 0, resGen: 0, hours: null, dayMore: '', sel: null, more: false, pop: null, popHtml: '', tap: { id: null, at: 0 }, hoverT: 0, leaveT: 0, drag: null, owed: false };
   try { Object.assign(cal, calClean(JSON.parse(localStorage.getItem('factotum.calendar') || '{}'))); } catch (_) {}
   // The hour grid of Week, 3 days and Day (Task 4): pixels per hour; app.css reads it as --cal-hour, set on the grid by the script.
   const CAL_HOUR_PX = 40;
@@ -9619,12 +9619,19 @@
     afterPress('calendar', calRedraw);
   }
   // An answer arrived: the tab drawn again while it is in front. With something typed elsewhere only the tab's own box is drawn again in place, so
-  // no box anywhere loses its text and the answer is not held back by a draft.
+  // no box anywhere loses its text and the answer is not held back by a draft. While a box INSIDE the tab has the focus (a Day card's picker date
+  // box) the answer is held (`cal.owed`; it is already in `cal.res`) and drawn when that box loses the focus, after the press that moved it; a
+  // picker that closes draws it anyway (render).
   function calRedraw() {
     if (ui.tab !== 'calendar' || ui.page !== null) return;
     if (!typingNow()) { render(); return; }
     const el = document.querySelector('#panel .cal');
     if (!el) return;
+    const inTab = document.activeElement;
+    if (inTab && inTab !== el && typeof el.contains === 'function' && el.contains(inTab)) {
+      if (!cal.owed) { cal.owed = true; inTab.addEventListener('blur', () => { if (!cal.owed) return; cal.owed = false; afterPress('calendar', calRedraw); }, { once: true }); }
+      return;
+    }
     el.outerHTML = renderCalendar();
     wirePlan(document.getElementById('panel'));
     wireCalendar(document.getElementById('panel'));
@@ -10002,11 +10009,12 @@
   // the page's staged rows laid over (calLay). An answer held for another span draws as reading.
   function renderCalendar() {
     if (!cal.anchor) cal.anchor = data.today;
+    cal.owed = false;
     const q = calQuery(cal.zoom, cal.anchor, cal.ws);
     if (calNeeds(q)) calLoad(q);
     const w = CAL_WORD, res = cal.res && cal.key === q.key ? cal.res : null, failed = cal.error && cal.failed === q.key;
     const err = failed ? `<p class="hint warn calerr" role="status">${esc(calFill(w.failed, { why: cal.error }))} <button type="button" class="btn small" data-cal-retry>${esc(w.retry)}</button></p>` : '';
-    let body;
+    let body, bar = '';
     if (!res) body = failed ? err : `<div class="empty">${esc(w.loading)}</div>`;
     else {
       const phone = PHONE(), opts = { today: data.today, pills: cal.pills, ws: cal.ws, dayMore: cal.dayMore, zoom: cal.zoom, drag: !phone && !TOUCH(), staged, pick: calPickFor() };
@@ -10016,10 +10024,11 @@
         const view = phone && (cal.zoom === 'month' || cal.zoom === 'week') ? calPhoneHtml(res, days, w, opts)
           : cal.zoom === 'month' ? calMonthHtml(res, days, w, opts) : cal.zoom === 'day' ? calDayHtml(res, days, w, opts)
           : calWeekHtml(res, days, w, Object.assign({}, opts, { wide: cal.zoom === 'three' }));
-        body = err + (phone ? view + calBottomHtml(res, w) : `<div class="calmain"><div class="calview">${view}</div>${calSideHtml(res, w, opts)}</div>`);
+        if (phone) bar = calBottomHtml(res, w);
+        body = err + (phone ? view + bar : `<div class="calmain"><div class="calview">${view}</div>${calSideHtml(res, w, opts)}</div>`);
       }
     }
-    return `<div class="cal" data-cal-zoomed="${cal.zoom}">${calBarHtml(cal.res, w, q)}${body}</div>`;
+    return `<div class="cal${bar ? ' hasbar' : ''}" data-cal-zoomed="${cal.zoom}">${calBarHtml(cal.res, w, q)}${body}</div>`;
   }
   // The tab's controls (wire() calls it beside wireStats): the arrows and Today, a zoom, a pill (Year's own set while the zoom is Year), Try again, a
   // day's number, a Week or 3 days header or a "+N more" (Day view of that day), a month's name (Month at its first day), Day's "+N more" under its
@@ -10229,6 +10238,7 @@
       host.setAttribute('role', 'dialog');
       host.addEventListener('pointerenter', e => { if (!e.pointerType || e.pointerType === 'mouse') { clearTimeout(cal.leaveT); cal.leaveT = 0; } });
       host.addEventListener('pointerleave', calLeave);
+      host.addEventListener('keydown', e => { if (e.key === 'Escape' && cal.pop) { e.preventDefault(); calPopClose(); } }, true);
       document.body.appendChild(host);
     }
     const p = cal.pop;
@@ -10242,9 +10252,19 @@
     const fresh = html !== cal.popHtml;
     if (fresh) { host.innerHTML = html; cal.popHtml = html; calPopWire(host); }
     host.classList.toggle('calsheet', sheet);
+    host.setAttribute('aria-label', calPopLabel(cal.pop, cal.res, CAL_WORD));
     host.hidden = false;
     calPopPlace(host, sheet);
     if (fresh) calPopFits(host);
+  }
+  // The pop-up's name for a screen reader (pure, plain text: the host's aria-label is set as an attribute's value, never parsed as markup): a task's
+  // number and name, "Calendar event", a list's heading, the panel's heading.
+  function calPopLabel(pop, res, w) {
+    const p = pop || {}, t = p.kind === 'task' ? ((res && res.tasks) || {})[String(p.id)] : null;
+    if (t) return 'Task-' + t.id + ' ' + (t.name || '');
+    if (p.kind === 'event') return w.eventLabel;
+    if (p.kind === 'list') return calFill(w.listHead, { day: dayWords(p.day), kind: w.pills[p.listKind] || '' });
+    return calFill(w.side, { n: res && res.unplanned ? calUnplanned(res, staged).n : 0 });
   }
   // A cut row whose text fits in its two lines and that hides no other item needs no More: its foot is hidden (measured, so after the draw).
   function calPopFits(host) {
@@ -10253,17 +10273,17 @@
       if (c && f && c.scrollHeight <= c.clientHeight + 1) f.hidden = true;
     });
   }
-  // Where the pop-up stands: a sheet at the bottom (lifted above the tray when it is up), or beside its anchor inside the window.
+  // Where the pop-up stands: a sheet at the bottom (lifted above the tray when it is up), or beside its anchor inside the window less the tray when
+  // the tray is up (it stands above the pop-up's layer at the bottom): under the chip, else above it, else as low as fits above the tray.
   function calPopPlace(host, sheet) {
-    const p = cal.pop, s = host.style;
+    const p = cal.pop, s = host.style, tr = document.getElementById('tray'), up = tr && tr.classList && tr.classList.contains('on') ? tr.offsetHeight || 0 : 0;
     if (sheet) {
-      const tr = document.getElementById('tray'), up = tr && tr.classList && tr.classList.contains('on') ? tr.offsetHeight : 0;
       s.left = ''; s.top = ''; s.bottom = up ? up + 'px' : '';
       return;
     }
     const a = p.sel && typeof document.querySelector === 'function' ? document.querySelector('#panel ' + p.sel) : null;
     if (a) p.rect = calRect(a) || p.rect;
-    const r = p.rect || { left: 16, right: 16, top: 80, bottom: 80 }, vw = window.innerWidth || 1024, vh = window.innerHeight || 768;
+    const r = p.rect || { left: 16, right: 16, top: 80, bottom: 80 }, vw = window.innerWidth || 1024, vh = (window.innerHeight || 768) - up;
     s.bottom = ''; s.left = '0px'; s.top = '0px';
     const W = host.offsetWidth || 380, H = host.offsetHeight || 300;
     let x = r.left, y = r.bottom + 4;
@@ -10317,9 +10337,11 @@
   }
   // Closes the pop-up.
   function calPopClose() { calPopDrop(); calPopSync(); }
-  // The pointer rests on a chip or a panel line (a desktop's mouse only, never during a drag): after a short pause its pop-up shows, unless one is pinned.
+  // The pointer rests on a chip or a panel line (a desktop's mouse only): after a short pause its pop-up shows, unless one is pinned. The browser sends
+  // no pointer event during a drag, so one here means any drag is over: a `cal.drag` a lost dragend left behind is forgotten.
   function calHover(e, make) {
-    if ((e && e.pointerType && e.pointerType !== 'mouse') || TOUCH() || PHONE() || cal.drag) return;
+    if ((e && e.pointerType && e.pointerType !== 'mouse') || TOUCH() || PHONE()) return;
+    cal.drag = null;
     clearTimeout(cal.leaveT); cal.leaveT = 0;
     if (cal.pop && cal.pop.pinned) return;
     const p = make();
@@ -10335,10 +10357,10 @@
     clearTimeout(cal.leaveT);
     cal.leaveT = setTimeout(() => { cal.leaveT = 0; if (cal.pop && !cal.pop.pinned) calPopClose(); }, 200);
   }
-  // One click on a chip or a panel line pins its pop-up; a second click on the same task within 400 ms is the double-click and opens the task
+  // One click on a chip or a panel line pins its pop-up; a second click on the same chip (task, kind and day) within 400 ms is the double-click and opens the task
   // (calOpen), tracked by hand because a redraw can replace the node between the two. On a touch screen or a phone a tap opens the sheet; no double-tap.
   function calTap(id, kind, day, el) {
-    const ev = kind === 'event', key = (ev ? 'e:' : 't:') + id, now = Date.now(), touch = TOUCH() || PHONE();
+    const ev = kind === 'event', key = [ev ? 'e' : 't', id, kind, day || ''].join(':'), now = Date.now(), touch = TOUCH() || PHONE();
     if (!touch && !ev && cal.tap.id === key && now - cal.tap.at < 400) { cal.tap = { id: null, at: 0 }; calOpen(+id); return; }
     cal.tap = { id: key, at: now };
     calPopOpen({ kind: ev ? 'event' : 'task', id: ev ? String(id) : +id, day: day || '', rect: calRect(el), sel: el && el.dataset ? calSelOf(el.dataset) : '' }, true);
@@ -10489,9 +10511,14 @@
     if (typeof t.closest === 'function' && t.closest('#cal-pop, [data-cal-id], [data-cal-count], [data-cal-sheet]')) return;
     calPopClose();
   }
-  // The Calendar tab's two document listeners (calKey, calDocClick), registered once at load; they name nothing of the voice controller.
+  // A drag of the page ended (dropped or not): the Calendar tab's drag in progress is forgotten, even when a redraw took its chip away mid-drag and
+  // the chip's own dragend never came.
+  function calDragDone() { cal.drag = null; }
+  // The Calendar tab's document listeners (calKey, calDocClick, calDragDone), registered once at load; they name nothing of the voice controller.
   document.addEventListener('keydown', calKey);
   document.addEventListener('click', calDocClick);
+  document.addEventListener('dragend', calDragDone);
+  document.addEventListener('drop', calDragDone);
   // An answer from the list: one batch through the task's time route ({bucket, how: 'later'}), said "Saved" with an Undo that names that
   // batch (the Apply's Undo, lastBatch, is left as it was); a 409 is a task not finished any more. Then the list and the panels read again.
   async function statsAnswer(id, bucket) {

@@ -1063,7 +1063,9 @@ def test_nothing_of_the_voice_sits_at_the_bottom_of_a_phone():
     if old.returncode or oldjs.returncode:
         pytest.skip("8fb301c is not in this checkout")
     bottom = re.compile(r"body\.kb-open|body\.kb-note|body\.fab-on|\.rvbar|\.pagebar|\.bulk\b|\.tray\b")
-    assert [x for x in CSS.splitlines() if bottom.search(x)] == [x for x in old.stdout.splitlines() if bottom.search(x)]
+    # the Calendar tab, stage 2 (2026-11-28): its phone bar joins the bottom rules; it is no part of the voice, and no other line may differ
+    calbar = lambda x: "{" in x and all(s.strip().endswith(".calbottom") for s in x.split("{")[0].split(","))
+    assert [x for x in CSS.splitlines() if bottom.search(x) and not calbar(x)] == [x for x in old.stdout.splitlines() if bottom.search(x)]
     def fn(src, name):
         i = src.index(f"\n  function {name}(")
         return src[i:src.index("\n  }\n", i)]
