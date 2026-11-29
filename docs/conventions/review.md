@@ -312,3 +312,8 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
   `tests/test_plans_op.py::test_a_planned_task_neither_fades_nor_is_warned_and_clearing_restores_both`, `::test_with_no_plans_review_reads_as_before`, `::test_the_nightly_snapshot_reads_the_plan_as_review_does`.
 - **`<id>:plan` in the tray decides nothing** (2026-11-28; `tray.decides_of` answers None for it, and a plan is no option of `review_pass.options`): it may ride beside any decision (keep, and plan it for
   Thursday) and only the server sets `decides`. Test: `tests/test_plans_op.py::test_a_plan_row_in_the_tray_decides_nothing_and_applies`.
+- **Review's spoken card names a plan only for a task that has one, and a voice plan is `review_mcp.plan_entry`** (2026-11-28, the plan by voice, stage 3; `spoken.plan_fact`, `spoken._line`, `_task_sentences`): the card
+  says ", planned for Thursday" (", it was planned for Tuesday" for a passed day, never "overdue", "slipped" or "late") after the task's date, and `plan_fact` says nothing for a row without a plan or whose status is not open,
+  so the said recording stands word for word; a card at the 45-word cap can lose its last sentence to the plan's three words (pinned as said). A plan set by voice is written only through
+  `review_mcp.plan_entry` under `<id>:plan`, never through `review_decide`. Tests: `tests/test_plan_voice_hear.py::test_a_task_with_no_plan_is_said_word_for_word_as_before`,
+  `::test_reviews_card_names_a_plan_only_when_the_task_has_one`, `::test_the_longest_cards_with_a_plan_are_said_as_pinned_here`, `tests/test_plan_voice_edit.py::test_the_label_is_the_pages`.

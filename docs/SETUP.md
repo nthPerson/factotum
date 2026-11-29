@@ -3434,6 +3434,84 @@ first real wide fetch is the first time it runs), your own phone and the install
 7. **A once-a-day job** in Log, `calendar_keep`, that reads your Google Calendar from 90 days back to 370 ahead; free.
 8. **Defaults you can change in a line:** `sources.calendar.keep_days_back` and `keep_days_ahead` in your file; the tab itself has no setting.
 
+**This release: the plan by voice (stage 3 of three; built 2026-11-28, branch `plan-voice`, made from `planned-day` beside stage 2 and rebased onto `calendar-tab`; design `docs/superpowers/specs/2026-11-28-calendar-and-planned-day-design.md` §7 and C13, plan
+`docs/superpowers/plans/2026-11-28-plan-by-voice-stage-3.md`).** A plan, the day he means to work on a task, is now heard, asked for and set by voice: a task's line says "planned for Friday"; "what's planned this week" lists
+what he planned; in Assist mode "plan it for Friday" and "clear the plan" stage a plan; and in both voice modes a sentence Claude reads can set one. **This release comes AFTER "This release: the planned day (stage 1)" and
+"This release: the Calendar tab (stage 2)"**: the branch holds both stages' commits beneath its own (6fe5df8, the plan, to 76be6cf, the fix pass), and stage 3 reads stage 1's plans, so release stage 1 and stage 2 first (or merge
+all three in order) and check their lists before this one. **What ships:** only code, one prompt line and the voice guide's entries. **Nothing is paid beyond what a voice sentence already costs** (no Claude run kind, no budget, the existing
+`aloud-turn` line), **there is no Settings key and no config key**, **no table and no column** (the plan's table and op are stage 1's; `PRAGMA user_version` stays 3 and `__main__._not_migrated` is unchanged), **no backup is needed** (the habit only), and
+**no connector's or skill's tool list changed: nothing to upload** (the connector's and the skills' `tools/list` bytes are the ones stage 1 left, pinned by `tests/test_assist_schema.py`; `assistant_view`'s new view name is Assist
+mode's only and in neither list). The page is not touched; a live voice session ends at the restart. Nothing the voice guide shows was edited by hand: `/help/voice` is built from the matcher's tables, so it already lists the new
+phrases. The one prompt line (`prompts/assistant.md`) is read at the next voice session.
+
+**FOR THE OWNER: nothing to configure.** Nothing is added to your file and nothing is uploaded. What you can now say: in Assist mode, **"what's planned"** (today), **"what's planned tomorrow"**, **"what's planned this week"**; **"plan it for Friday"**,
+**"plan that for Friday"**, **"plan the second one for Friday"** (it asks first, and needs the list you just heard) and **"clear the plan"** (or "clear its plan"); and **"I meant Monday"** right after a plan corrects the plan, not the due date.
+In both modes, with sentences through Claude on (`review.aloud.sentences`, on unless you turned it off in Settings → Review and lifecycle), a sentence such as "I'll work on this one on Thursday" sets the plan: **Review aloud's own short-answer table has no plan row**,
+so with sentences switched off, "plan it for Friday" at a Review item is answered "I heard “plan it for friday”, which isn't an answer here." exactly as "make it due Friday" is. A plan is never a deadline: it is never said to be overdue,
+slipped or late, and setting one never changes the due date.
+
+**Before the deploy.** The usual two checks: no Claude run in flight (`ps -eo pid,args | grep '[c]laude -p'`, ONE look) and no local hand-off live (`curl -s http://127.0.0.1:8750/api/handoff/live` lists none)
+unless linger has been seen; and your own backup through the backup API (the source opened read-only) into `data/backups/`, checked to open at version 3.
+
+**The deploy.** The release changes no data, so there is no stop-first rule. The one guarded line of "The deploy, step by step" (the merge pinned to the reviewed commit, its full SHA, never the branch name, and the restart on ONE guarded line, written out above
+for "This release: hand-off approval" and used as it stands for the release sections since) is a step to be run as it stands. `CHECKOUT` is the main checkout the service runs from and `DB=$CHECKOUT/data/factotum.db`; check that the main checkout is clean and at the deployed
+commit (stage 2's release, once it has happened) and that the reviewed commit follows it, then run the line. **Not deployed yet (2026-11-28): the release waits for the owner's word, and comes after stage 1's and stage 2's.** The reviewed code commit is
+`76be6cf` (the whole-stage review's fix pass); the commit to pin is the head of `plan-voice` whose only changes after it are documents. [LEAD: the full SHA to pin, and the day and time of the deploy, once the owner gives his word.] The after-checks are the list under "After the deploy".
+
+**After the deploy** (all GETs and read-only queries; nothing writes):
+
+- `systemctl show -p MainPID -p NRestarts -p ActiveState factotum`: a new PID, `NRestarts` one higher, `active`, the same PID 20 s later; `journalctl -u factotum -n 30 --no-pager`: "Application startup complete" and no `Traceback`.
+- `PRAGMA user_version` is still `3`: `.venv/bin/python -c "import sqlite3;c=sqlite3.connect('file:$DB?mode=ro',uri=True);print(c.execute('pragma user_version').fetchone()[0])"` prints `3`. `curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8750<route>` prints `200` for
+  `/api/tasks`, `/api/lists`, `/api/review`, `/api/tray`, `/calendar` and `/api/voice/guide`.
+- The guide: `GET /api/voice/guide` (the route `/help/voice` reads) lists "plan it for Friday", "clear the plan", "plan the second one for Friday", "what's planned" and "what's planned this week", each with its line; opening `/help/voice` shows them under Changes and Lists.
+- The new view, read-only: `.venv/bin/python -m factotum view planned --window "this week" --say` (never migrates) prints the sentence the voice would say ("Nothing is planned …" or "N planned in the next seven days. …"); it never names an event.
+- By your own hand, the one step that writes: in Assist mode on a task you have heard, say "plan it for Friday"; it says "Staged for <name>: planned for Friday, <date>."; the tray holds `<id>:plan` and no due row; Apply and History says "Planned for <day>."; Undo takes it away.
+
+**Back out** if something is wrong after the start. ONE step FIRST: no Claude run in flight (`ps -eo pid,args | grep '[c]laude -p'`, one look). THEN the previous commit and a restart: `git -C "$CHECKOUT" status --porcelain` (it must print nothing),
+`git -C "$CHECKOUT" reset --hard <the deployed commit>`, then end the service's main PID on the guarded line. **Nothing is restored**: the stage 2 build (the deployed commit before this release) reads every row stage 3 writes, `<id>:plan` tray rows and
+`task_plans` rows included, because they are stage 1's own; a plan staged and not yet applied stays in the tray and is drawn on the page as before, and one already applied stays. The voice goes back to not saying a plan, not asking "what's planned" and
+not planning by phrase or by sentence (the edit tool's `plan` field is gone). A live session ends at the restart.
+
+**The checks of this release** (2026-11-28; what the lead saw).
+
+**The suite's whole runs.** The baseline, stage 1's final code (`f5f00d5`): **6643 passed, 2 skipped**; stage 2's final code: **6716 passed, 2 skipped**. On `db3ca26` (all three stages together, before the fix pass): **6803 passed, 2 skipped** in 10 min 20 s with `-n 8`.
+After the fix pass, on the final head: [LEAD: the second whole-suite run's count on the final head, and whether anything failed only in parallel.] The protected files (`tests/golden/`, `tests/frozen/`, `tests/js/`, `tests/review_parity.py`,
+`tests/review_said.py`, `factotum/aloud/turns.py`, `tests/test_aloud_page.py`, `tests/test_aloud_page_parity.py`) are untouched; the said recording, the golden walk, the differential, `TYPED_STMTS` and `VOICE_STMTS`, the `review_*` tools' hashes and the connector's
+and the skills' `tools/list` bytes pass unedited.
+
+The pins moved on purpose (the builders' reports): the views' count 17 to 18 (`tests/test_views.py`); Review mode's refusal sentence that lists the fields a change may name, which gained "plan" (`tests/test_mcp_assist.py`); the edit tool's key count 9 to 10
+(`tests/test_review_edit.py`); the prompt's line count +13 to +14 (`tests/test_assist_assistant.py`); and `CHANGES_63` gaining `plan` and `clear_plan` (`tests/test_assist_match.py`), the last by the lead's ruling, because the plan had wrongly listed that file whole
+under pins that must not move. No `tools/list` hash, byte pin or statement count moved and no frozen file was touched.
+
+**The free rehearsal** (a fresh backup-API copy outside the repository, migrated from the worktree with `init-db`; the typed-voice command `factotum assistant … --db COPY --task ID --json`, no `--sentences`, the short `PATH`, the owner's config read and never edited; no task's name is written here).
+Every sentence said, with the task's name left out: "plan it for friday" → "Staged for <name>: planned for Friday, December fourth." (no question: the focus was heard); "yes" → "Nothing is being asked right now."; "what's planned this week" → "One planned in the next seven days.
+<name>, on Friday."; "clear the plan" → "Taken back for <name>: its plan left as it was."; "undo" → "Nothing to undo here. An Apply is undone with Undo on the screen."; "plan it for friday" then "i meant monday" → "Staged for <name>: planned for Monday, November
+thirtieth."; "back to review" → "Back to Review."; then at the Review item "plan it for friday" → "I heard “plan it for friday”, which isn't an answer here." (C13 holds). The copy's tray then held exactly one row, `<id>:plan`, op `plan`, the Monday; no run was added to the copy.
+
+**The one paid check** (the lead, on a second fresh copy; no Review item was waiting on the owner's data, so on the COPY one open task was given a passed soft date and a fresh pass opened, and the item in front was that task; ONE run of `factotum assistant` with three sentences, one saying he
+will work on this one next Thursday, "back to review", and one saying he will get to this one on Monday, `--sentences --ceiling 0.45 --json`): two model turns on Sonnet, **$0.0811 and $0.0070, $0.0882 in all at API prices, inside the $0.45 ceiling** (the design's cap is $0.50). In Assist
+mode the server said "Staged: planned for Thursday, December third."; in Review mode "Staged: planned for Monday, November thirtieth." followed by the item's own question again. The copy's tray held exactly two rows, each `<id>:plan`, op `plan` with the right day, origin
+`assistant`, `decides` NULL; there was no `<id>:due` row; nothing was applied (`task_plans` empty, no change written); the Review item stayed undecided. The model set no due date and claimed nothing in its own words beyond a short acknowledgement.
+
+**The whole-stage review and its fix pass.** One Opus reviewer read `6fe5df8..db3ca26` against the design and judged it ready for release after one fix pass, with no must-fix finding. Should fix (2), both fixed in `76be6cf`: "I meant <day>" after a plan Claude staged moved the due date at once (it now corrects the plan when the
+task's own `<id>:plan` row is the tray's newest write and this session's own walk recorded it; a plan the page or an earlier session staged still leaves "I meant" a due move); and three differentials of `tests/test_plan_voice_edit.py` compared with a commit the rebase had dropped (now 866f23c on `main`, each asserting its
+literal results first and naming the guard it skips where the commit is missing). Five points that can wait are in OPEN_POINTS "Known open points after the plan by voice, stage 3". Every ruling of the lead was judged sound. The task reviews found, and each task's one round fixed: a task staged done or dropped was still said as planned and a list over
+several days named no plan day (Task 1); an empty string cleared a plan, a task with a merge staged for it could keep a plan on the merged record, and a plan row whose day is no real date was read back as a plan (Task 2); "I meant" read a record other writers never updated, a barred task was asked about before it was
+refused, and a staged plan taken back was not said so (Task 3).
+
+**What cannot be rehearsed free, said plainly:** his own voice through the real speech models and his phone (a test never loads the models; the typed-voice command takes the same turns as the say route, but not the sound); a plan at a REAL Review item (none was waiting on his data, so the paid check made one on a copy);
+and the first time he says "plan it for Friday" at a real focus. The sentence path was run once, paid, on a copy: two turns.
+
+**What you will hear** (each sentence checked against the code of this release):
+
+1. **A task's line** says its plan after its date: "Draft the poster, due Friday, planned for Thursday." and, for a day that has passed, "…, it was planned for Tuesday". Review's card says it too, for a task that has a plan only. A task staged done or dropped is not said as planned.
+2. **"What's planned"** (Assist mode): "One planned today. …"; "Nothing is planned today."; over a longer window each task's day follows its name ("Draft the poster, today. And Order the banner, on Saturday."). It only looks forward: a plan that passed is not listed.
+3. **"Plan it for Friday"**: "Staged for <name>: planned for Friday, December fourth." When the focus was not heard, or for "plan the second one for Friday", it asks first ("Plan it for Friday, December fourth? Yes or no."). "Clear the plan": "Staged for <name>: its plan cleared."
+   A day that has passed is "A plan is for today or a later day."; a day over a year ahead is "A plan is at most a year ahead."; a task staged done, dropped or merged away is "That plan can't be staged."
+4. **"I meant Monday"** right after a plan corrects the plan ("Staged for <name>: planned for Monday, November thirtieth."); after anything else it moves the due date as before.
+5. **By a sentence** (both modes, sentences on): "Staged: planned for Friday, November twentieth." read from the tray, never in Claude's words; at a Review item the question comes back, as the plan decided nothing.
+6. **Nothing else changes**: a session in which nobody says "plan", and a database with no plans, answer word for word as before.
+
 ## 19. Notifications from the app
 
 Factotum can send reminders and the evening review nudge as its own notifications, to every device

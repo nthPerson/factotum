@@ -2101,7 +2101,7 @@ Settings key is added; it does nothing until a project has a `resume:` line, and
 **The planned day, stage 1 of three** (built 2026-11-28; `factotum/plans.py`; design `docs/superpowers/specs/2026-11-28-calendar-and-planned-day-design.md` §5; plan
 `docs/superpowers/plans/2026-11-28-planned-day-stage-1.md`; conventions `docs/conventions/core.md`, `review.md`, `page.md`, `inputs.md`; the table and the op are in §4 above). One optional day per task on which
 he means to work on it, set from Review, the editor, a row, the add line, a command, Chat and the Claude app, drawn on Today and in the brief; and a Soft / Hard choice beside every date the page sets. The Calendar tab
-(stage 2) and the plan by voice (stage 3) are not built. Nothing is paid and no Claude run kind is new.
+(stage 2, §9) and the plan by voice (stage 3, the next section) are built after it. Nothing is paid and no Claude run kind is new.
 - **What it means.** A planned day is a date in his calendar read against `definitions.today(cfg)`; it has no time, a task has at most one, and setting another replaces it. It is an intention, not a deadline:
   `definitions.due_class`, scoring and everything that says overdue never read it, and the words "overdue", "slipped" and "late" are never said of a plan. The word for a passed plan is "planned earlier".
   Every fixed sentence is in `plans.WORDS`, `brief.PLAN_WORDS`, `mcp_server.PLAN_HELP` or the page's `PLAN_WORD`, each read by a forbidden-words test.
@@ -2141,6 +2141,42 @@ he means to work on it, set from Review, the editor, a row, the add line, a comm
   Nothing about what hard and soft mean changes; the voice and the connectors are unchanged.
 - **Words in the tray, History and the Log**: "Task-N planned for Mon Nov 30" staged; History "Planned for Mon Nov 30." and "Its plan cleared."; the Log "planned for Mon Nov 30" and "its plan cleared".
 - **What nothing does.** A plan does not ping (a reminder is how to be pinged at an hour), is not in the Notion mirror, the planner's input, Search's index or Stats, and no paid run reads or writes it.
+
+**The plan by voice, stage 3 of three** (built 2026-11-28, not yet released; design `docs/superpowers/specs/2026-11-28-calendar-and-planned-day-design.md` §7 and C13; plan `docs/superpowers/plans/2026-11-28-plan-by-voice-stage-3.md`;
+`factotum/spoken.py` `plan_fact`, `views.py` `planned`, `aloud/match.py`, `aloud/assist.py`, `aloud/confirm.py`, `aloud/guide.py`, `review_mcp.py` `plan_entry`; conventions `docs/conventions/voice.md`, `assistant.md`,
+`review.md`; tests `tests/test_plan_voice_hear.py`, `test_plan_voice_edit.py`, `test_plan_voice_fast.py`). A plan is heard in a task's line and on Review's card, asked for in Assist mode, and set by a fixed phrase there or
+by a sentence Claude reads in either voice mode. It needs only stage 1. Nothing is paid beyond the existing `aloud-turn` budget, no Claude run kind is new, no table, config key, connector or skill changed, and `aloud/turns.py`
+and every frozen file are untouched. A database with no plans, and a session in which nobody says "plan", answer word for word as before (the said recording, the golden walk and the differential pass unedited).
+- **What is said of a plan.** A task's line says it after the date, in the short day (`dates.say_day`): "Draft the poster, due Friday, planned for Thursday." and, for a day that has passed, "…, it was planned for Tuesday";
+  never "overdue", "slipped" or "late" (`spoken.TEMPLATES` `v_f_planned`, `v_f_planned_past`). Review's spoken card says the same after the task's date (only for a task that has a plan, so the said recording stands; a 44-word card at
+  the 45-word cap can lose its last sentence to the plan's three words, pinned as said). A task staged done or dropped, or not open in the table, is not said as planned (`spoken.plan_fact` says nothing of a row whose status is
+  not open); a staged reopen lays nothing in `views.overlay`, so a closed task's plan is not said until the reopen is applied. An edit's read-back says the day the long way, as a due date's: "planned for Friday, November twentieth",
+  "its plan cleared" (`review_mcp.day_said`, `EDIT_WORDS`); a plan row whose day is not a real date is read back as "staged".
+- **Asking: the view `planned`** (`views.VIEWS["planned"]`, the eighteenth view; Assist mode only: `match.VIEW_ASKS` "what's planned", "what's planned <window>", "what's planned for <window>", all in `_NOT_IN_REVIEW`, and in the
+  `assistant_view` description). It lists the open tasks, as applied (a staged plan counts), whose plan falls in the window (today when none is said), ordered by plan day then importance, Later ones left out and counted.
+  "One planned in the next seven days. <name>, on Friday." When the window is longer than one day each task's plan day is said after its name in the days views' full-stop form (`spoken.TEMPLATES` `v_d_planned`);
+  an empty window is "Nothing is planned {window}." in the existing window words. It looks forward only: a plan that passed with its task still open is not heard by this view (OPEN_POINTS).
+- **Assist mode's fixed phrases** (`match.CHANGES`, never loose, never tried in Review mode): "plan it for <day>", "plan that for <day>", "plan the <nth> one for <day>", "plan the <nth> for <day>" and "clear the plan", "clear its plan".
+  The day is `dates.resolve_spoken`'s, checked on the owner's day (`plans.problem`): "A plan is for today or a later day.", "A plan is at most a year ahead."; the row is `review_mcp.plan_entry` under `<id>:plan`, origin `said`, never
+  a `set` and never through `review_decide`; the answer is "Staged for <name>: planned for Friday, December fourth." or "Staged for <name>: its plan cleared."; a staged plan the new day undoes is "Taken back for <name>: its
+  plan left as it was."; the same plan as the task has is "That's how it is already. Nothing was staged." A focus not heard and the two compounds are asked first ("Plan it for Friday, November twentieth? Yes or no."); a task
+  the tray bars from a plan (a staged done or drop, or a staged merge of it) or that is closed is refused ("That plan can't be staged.", "That task is closed. Reopen it on the screen first.") in place of the question. The two
+  compounds are the only two-slot patterns (`match._PATTERN2`, `_fit2`). **"I meant <day>"** right after a plan or a clear on the same task corrects the plan and never the due date, while that act is still the newest thing on the
+  tray (its recorded revision is the tray's) or the task's own `<id>:plan` row is the newest write and this session's own walk recorded it (a plan Claude staged); in every other case (a plan the page or an earlier session staged,
+  anything written after it, a session that never planned) it moves the due date as before. The voice guide (`/help/voice`, `GET /api/voice/guide`) is built from the matcher's tables, so it lists "what's planned", "plan it for Friday",
+  "clear the plan", "plan the second one for Friday" and Claude's own way ("I'll work on this one on Thursday") with no guide source edited by hand.
+- **A sentence through Claude, both modes** (C13). The edit tool both voice modes use (`review_mcp.edit`; the aloud mode's `focus_edit`) takes `plan` (ten fields): the day he means to work on it in his words, today or later and within
+  a year, never a deadline, or none to clear. It stages only `<id>:plan` for the task in focus, beside any decision and deciding nothing (a Review item stays undecided), checked on the owner's day and refused in the op's own
+  sentences. An empty or blank string is the unclear-day refusal; null and the schema's word clear; a closed task, a task staged done or dropped and a task named by a staged merge are "That plan can't be staged." (the merge's
+  survivor may take one: a plan applied first would otherwise stay on the merged record unsaid). The read-back comes from the tray, never from the model's words. **Review aloud's fixed table is not extended:** with sentences
+  through Claude off, "plan it for Friday" at a Review item is "I heard “plan it for friday”, which isn't an answer here.", as "make it due Friday" is. One line in `prompts/assistant.md` tells Claude to use `plan` and to leave
+  `due` alone unless he names a deadline. Review mode's refusal sentence that lists the fields a change may name gained "plan".
+- **What the build changed from the design and the plan.** The read-back is the long day and the line the short one (as a due date's). An empty window is said in the existing window words, not "next week". "I meant" first
+  corrected only the fast path's own plan; the whole-stage review found that a plan Claude staged was moved to the due date, and the fix pass made it the rule above. A task staged done or dropped, or merged away, takes no plan
+  (found while proving the end-to-end apply). `tests/test_assist_match.py` was listed by the plan under pins that must not move; its one pin (`CHANGES_63`) moved on purpose by ruling, since the feature is two new changes in the
+  confirm table.
+- **Pins moved on purpose**: the views' count 17 to 18 (`tests/test_views.py`); Review mode's refusal sentence (`tests/test_mcp_assist.py`); the edit tool's key count 9 to 10 (`tests/test_review_edit.py`); the prompt's line count +13 to +14
+  (`tests/test_assist_assistant.py`); `CHANGES_63` gaining `plan` and `clear_plan` (`tests/test_assist_match.py`). No `tools/list` hash, byte pin or statement count moved and no frozen file was touched.
 
 ## 6. Inputs (each with an `enabled` flag)
 

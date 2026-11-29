@@ -477,6 +477,23 @@ closed task's due date is not drawn and a dropped task is not drawn as finished;
 events from his Google Calendar (when the calendar input is on), the panel of tasks with no day and the pop-up with Done, Move plan… and Open; the deploy, its checks and back-out are SETUP §18 "This release: the Calendar tab (stage 2)"; what is left
 open is "Known open points after the Calendar tab, stage 2". Still to come: the plan by voice (stage 3).
 
+The plan by voice, stage 3 of three (built 2026-11-28, not yet released and to be released after stages 1 and 2; design `docs/superpowers/specs/2026-11-28-calendar-and-planned-day-design.md` §7 and C13; plan
+`docs/superpowers/plans/2026-11-28-plan-by-voice-stage-3.md`, built on the branch `plan-voice`, made from `planned-day` beside stage 2 and rebased onto `calendar-tab` before the documents; commits 6fe5df8 (the plan) to 76be6cf (the fix
+pass)). A plan is now heard, asked for and set by voice, and a database with no plans, or a session that never says "plan", answers word for word as before. Nothing is paid beyond the existing `aloud-turn` budget and no Claude run
+kind is new. Task 1 (7b688b1, fix round 49b30ca) made a task's line and Review's card say "planned for Thursday" (or "it was planned for Tuesday") and added the view `planned` ("what's planned today, tomorrow, this week", Assist mode only,
+the views' count pinned 17 to 18); its review found that a task staged done or dropped was still said as planned (fixed where the plan is spoken, not in the overlay) and that a list over several days named no plan day (it now says each).
+Task 2 (305ec75, fix round c1a6c3b) gave the edit tool both voice modes use a `plan` field, staged only as `<id>:plan` for the task in focus and read back from the tray; its review found that an empty string cleared a plan (now the
+unclear-day refusal), and the proof of a merge exposed a fault, fixed: a task with a merge staged for it takes no plan. Task 3 (64bd252, fix round db3ca26) added the fixed phrases ("plan it for <day>", "plan the second one for <day>",
+"clear the plan"), the two-slot reader for the two compounds, their confirmations and the guide's entries; the builder stopped before building because `tests/test_assist_match.py` pinned the confirm table's changes, and the lead
+ruled that one pin moves on purpose. Its review found that "I meant <day>" decided plan or due from a record other writers never updated (now the tray's revision rule), that a barred task should be refused in place of the question, and
+that a staged plan taken back was not said so. The whole suite on db3ca26 (all three stages together): 6803 passed, 2 skipped, in 10 min 20 s (stage 2's final code: 6716 passed, 2 skipped). The free rehearsal on a copy and the one
+paid check (two model turns on Sonnet, $0.0882 at API prices, ceiling $0.45; two tray rows, each `<id>:plan`, origin `assistant`, deciding nothing, no due row, nothing applied) found nothing to fix. The whole-stage review (one Opus
+reviewer) judged it ready after one fix pass (76be6cf): "I meant <day>" after a plan Claude staged moved the due date, and three of the edit tool's tests compared against a commit the rebase had dropped (now 866f23c on `main`, each
+asserting its literal results first). [LEAD: the whole suite's count on the final head, after the fix pass.] What changed from the design while building: the read-back says the long day and a line the short one; an empty window is said
+in the existing window words; a task barred from a plan is refused in Task 2's sentence; the plan wrongly listed `tests/test_assist_match.py` under pins that must not move. What the owner sees once released: a task's line says "planned for
+Friday"; "what's planned this week" lists what he planned; "plan it for Friday" and "clear the plan" stage a plan in Assist mode; at a Review item, with sentences through Claude on, he says it in a sentence. The deploy, its checks and back-out are
+SETUP §18 "This release: the plan by voice (stage 3)"; what is left open is "Known open points after the plan by voice, stage 3". The design's three stages are all built; none is released.
+
 **The task-stats design is built out with this stage** (1a, 1f, 1s, 1v, 1b, 1t, 2 and 3). What the design still leaves open is only what OPEN_POINTS lists under each stage, above
 all "Known open points after task stats 3": two figures the design names and does not define (elapsed days for dated deliverables, the catalogue's F5), the reading of the resume's
 floors for large tasks, no egress row for the export, and what was not rehearsed.

@@ -367,3 +367,28 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
   rules (OPEN_POINTS "after task stats 1v").
 - **`assistant_stats` is pruned with its session** (2026-11-27; `report.ASSISTANT_PRUNED` gains `"stats"`): the pruning bullet above lists it
   (`tests/test_assist_prune.py`).
+- **A plan by a fixed phrase is a change in `match.CHANGES`, never loose, never in Review mode** (2026-11-28, the plan by voice, stage 3; `match.CHANGES` "plan it for <day>", "plan that for <day>", "plan the <nth> one for <day>",
+  "plan the <nth> for <day>" (all `plan`), "clear the plan", "clear its plan" (`clear_plan`); `confirm.OTHERS` asks them like any change that is no close; `assist._payload`, `_stage`): the day is `dates.resolve_spoken`'s,
+  checked on the owner's day with `plans.problem` ("A plan is for today or a later day.", "A plan is at most a year ahead."); the row is `review_mcp.plan_entry` under `<id>:plan`, origin `said`, never a `set`, never
+  through `review_decide`; read back "Staged for <name>: planned for Friday, December fourth." or "…its plan cleared."; a staged plan taken back is "Taken back for <name>: its plan left as it was.". A task the tray bars
+  (a staged done or drop, or a staged merge of it: `assist._plan_barred`) is "That plan can't be staged." in place of the question, and again inside the write as the last word. Plan words inside other phrases are never a
+  plan ("plan it", "plan for friday", "what's the plan", "and plan it for friday"). Tests: `tests/test_plan_voice_fast.py::test_the_plan_rows_and_what_they_take`,
+  `::test_plan_words_inside_other_phrases_are_never_a_plan`, `::test_a_barred_task_is_refused_in_place_of_the_question`, `::test_a_staged_plan_taken_back_is_said_so_and_undo_has_nothing_left`; the one pin moved on purpose:
+  `tests/test_assist_match.py` `CHANGES_63` gained `plan` and `clear_plan` (the lead's ruling: the confirm table must hold them, and the guide's coverage check reads it).
+- **`_fit` reads two slots for the two plan compounds only** (2026-11-28; `match._PATTERN2`, `_fit2`): a pattern holds no slot, one slot (as before, byte for byte) or two; three raise `ValueError`. The compounds need the
+  working list and are always asked first. `guide._fill` fills every slot. Tests: `tests/test_plan_voice_fast.py::test_two_slots_only_for_the_plan_compounds`, `::test_an_unheard_focus_or_a_compound_asks_first`,
+  `::test_the_guide_lists_the_plan_phrases`, `::test_the_guides_other_entries_are_as_at_the_base`.
+- **"I meant <day>" corrects a plan, never the due date, only while the plan is the newest thing on the tray** (2026-11-28; `assist._plan_act`, `_plan_newest`, in `_change`'s `meant` branch): the session's newest act is a plan
+  or a clear on that task and its recorded revision is still the tray's (`_undo`'s own rule), or the task's own `<id>:plan` row is the newest write and one of this session's walks recorded it as its own doing at that revision
+  (a plan Claude staged from a sentence). The correction goes through the fixed phrase's own staging, day checks and read-back. In every other case (a session that never planned, a plan the page or an earlier session staged,
+  anything written after the plan, a due Claude staged after it) "I meant" moves the due date, as before. Tests: `tests/test_plan_voice_fast.py::test_i_meant_after_a_plan_corrects_the_plan_and_never_the_due`,
+  `::test_i_meant_after_another_origins_tray_write_moves_the_due_as_before`, `::test_i_meant_after_a_plan_the_models_edit_tool_staged_corrects_the_plan`, `::test_i_meant_after_a_plan_the_page_staged_moves_the_due`,
+  `::test_i_meant_in_a_session_that_never_planned_is_the_due_as_at_the_base`.
+- **The view `planned` is Assist mode's only and says each day when the window is longer than one day** (2026-11-28; `views.VIEWS["planned"]`, `_select`, `match.VIEW_ASKS` "whats planned", "whats planned <window>",
+  "whats planned for <window>" in `_NOT_IN_REVIEW`; `spoken.view_words`' `planned` branch, `v_d_planned`): open tasks only (as applied, so a staged plan counts and a task staged done or dropped does not), Later ones left out and
+  counted, today when no window is said; "One planned in the next seven days. <name>, on Friday." A passed plan falls inside no forward window. Tests: `tests/test_plan_voice_hear.py::test_whats_planned_lists_a_window`,
+  `::test_whats_planned_by_voice_in_assist_mode_only`, `::test_a_list_over_several_days_says_each_plans_day`, `::test_a_task_staged_closed_is_not_said_or_listed_as_planned`.
+- **The edit tool takes `plan` in both modes and stages only `<id>:plan` for the task in focus** (2026-11-28; `review_mcp.edit`, `plan_entry`, `_plan_value`, `_plan_words`, `EDIT_FIELDS` ten keys; `prompts/assistant.md` one
+  line): a day in the owner's words or none; an empty or blank string is the unclear-day refusal, never a clear (null and the schema's word clear); a closed task, a task staged done or dropped and a task named by a staged
+  merge are "That plan can't be staged." (the merge's survivor may take one); a plan row whose day is not a real date is read back as "staged". Tests: `tests/test_plan_voice_edit.py::test_the_plan_value`,
+  `::test_a_task_about_to_be_merged_away_takes_no_plan`, `::test_a_plan_row_with_no_real_day_is_read_back_in_the_generic_word`, `::test_a_voice_staged_plan_is_applied_by_the_voices_apply_in_assist_mode`.

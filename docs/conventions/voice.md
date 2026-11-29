@@ -312,3 +312,8 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
   right." (as the typed path's `o_not_right`), and the filed kind named reads "Staged: right." (the rule stages Right's own row for it), so the two paths cannot drift.
 - **A kind's forms hold its name and key as `normalise` reads them** (`match._kind_forms`; `::test_a_kind_named_with_a_filler_word_or_a_dashed_key_is_taken`): a
   name with a filler word ("Just admin") or a dashed key is taken bare and after "it was"; one match or none.
+- **Review aloud's fixed table has no plan row; a plan at a Review item is a sentence Claude reads** (2026-11-28, the plan by voice, stage 3, C13; `aloud/turns.py` untouched, `match.CHANGES`' plan rows are
+  Assist mode's only and `_NOT_IN_REVIEW` holds the three "what's planned" asks): with sentences through Claude on, the edit tool's `plan` field (`review_mcp.edit`, the aloud mode's `focus_edit`) stages
+  `<id>:plan` beside any decision and decides nothing (the item in front stays undecided); with sentences off, "plan it for Friday" at a Review item is "I heard “plan it for friday”, which isn't an answer here.", as "make it due Friday" is.
+  Tests: `tests/test_plan_voice_edit.py::test_focus_edit_plans_in_review_mode_and_decides_nothing`, `::test_with_sentences_off_plan_it_at_a_review_item_is_not_understood`,
+  `tests/test_plan_voice_fast.py::test_review_mode_never_tries_a_plan_row`.
