@@ -131,6 +131,7 @@ FACTOTUM_DB=COPY .venv/bin/python -m factotum init-db   # migrate an OLDER copy 
                                                    # resume; 1 with each reason on its own line when a setting or the last walk refuses (the reasons may name your projects: it is your terminal);
                                                    # 2 for any other stats flag ("stats --resume takes only --from and --to"), a bad span or no database
 # every sweep and the planner at once: Refresh on the Today tab (the scheduler runs it; a `refresh` row in the Log)
+# `plan 212 fri` and `plan 212 none` are page commands (the grammar of `done 389 392` and `defer 388 to next week`, typed in the add / command line, SPEC §6 "Commands"), not `python -m factotum` ones; no terminal command plans a task
 sudo systemctl restart factotum                    # after code changes; see the restart rule below
 journalctl -u factotum -n 20
 ```

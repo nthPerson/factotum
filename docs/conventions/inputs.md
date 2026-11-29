@@ -201,3 +201,12 @@ public page; nothing is shown until the owner approves it.
   `tests/test_highlights.py::test_the_command_dry_run_writes_only_its_run_row_and_keeps_its_ceiling`.
 - **The task view's `highlight`** (2026-11-27; `api.get_one`, `highlights.of_task`): `GET /api/tasks/{id}` carries `highlight` except under `peek`, so Review's
   editor reads key for key as before.
+- **The add line reads `@day` and the grammar has `plan`** (2026-11-28, the planned day, stage 1; `commands._plan_at`, `VERBS["plan"]`, `by_hand.add`): an `@` followed by a day word, an ISO day, `@next fri` /
+  `@next week` or `@dec 10` is a plan, anywhere `#project` is read; a bare `@`, an address (`dana@example.org`) and any other word stay in the name; the day word of an `@day` is its own and never also a due date
+  (`@next fri` is no due Friday), and `plan fri` at the end of a name still means due. A second plan and a past day are refused in the add line's usual way (`plans.problem`). The add with a plan is ONE batch: the
+  `create` takes `ref: "new"` and the `plan` op names it, one undo. The command is `plan 212 fri` and `plan 212 none`; an ISO day after the ids is read as ids, so `plan 212 2026-12-03` is not a command
+  (`push` has the same limit). Tests: `tests/test_planned_add.py::test_the_add_line_reads_an_at_day_anywhere`, `::test_an_address_a_bare_at_and_another_word_stay_in_the_name`,
+  `::test_plan_fri_at_the_end_still_means_due`, `::test_a_past_day_and_a_second_plan_are_refused_and_kept`, `::test_an_add_with_a_plan_is_one_batch_and_one_undo`, `::test_plan_command_sets_and_clears`.
+- **The brief names the plans** (2026-11-28; `brief.PLAN_WORDS`, `earlier_line`): a section "Planned today" after Top and one line "{n} planned earlier and still open." counted and never listed; with no plans the
+  brief is byte for byte as before and its Review count reads `plans.open_rows`. Tests: `tests/test_planned_brief.py::test_with_no_plans_the_brief_is_byte_for_byte_as_before`,
+  `::test_planned_today_follows_top_with_the_earlier_line`, `::test_every_plan_word_passes_the_forbidden_words` (the file loads the base brief from commit 8e9a256, which the checkout must hold).

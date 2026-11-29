@@ -394,3 +394,24 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
 - **`GET /api/stats/resume` is a read route** (2026-11-27, task stats 3; `api.stats_resume_read`): on `_read_conn()` with `eff_cfg()`, never the shared connection or
   `commit_lock`, so no `PRESS_ROUTES` / `NOT_PRESS` entry; no table, column or Settings key was added (`user_version` 3, `_not_migrated` still 26). Test:
   `tests/test_resume_surfaces.py::test_the_route_answers_400_and_409_and_never_401`.
+- **`task_plans` is written only by the `plan` op, and `planned` is never a change to the task** (2026-11-28, the planned day, stage 1; `batches._plan_op`, `_plan_write`, `_undo_plan`):
+  `_plan_write` (the op and a merge's carry) and `_undo_plan` are the only writers of the table, the op writes no `tasks` column (`edited_at` included), queues no ripple (`ripple._what` gives
+  `planned` no tag) and no mirror push, and `planned` is in `batches.NOT_CHANGES` with its SQL twin in `aloud/assist.py::changed_since`, which a test holds equal. C5 (today to 366 days ahead) is
+  checked in the op, the one place every caller passes; the page, the add line, the command and the connectors' validator check first only to say it sooner, in the same sentences; undo and a
+  merge's carry restore or move what was and skip C5. A new write of the table, or a new reader of "changed since", names itself in these tests. Tests:
+  `tests/test_plans_op.py::test_only_batches_writes_task_plans`, `::test_neither_reader_calls_it_changed_since` (and `tests/test_tags_op.py::test_neither_reader_calls_it_changed_since`, whose list gained `planned`),
+  `::test_the_op_writes_the_row_and_one_change_and_no_task_column`, `::test_the_day_is_checked_in_the_op`.
+- **`planned` is attached only through `plans.open_rows` and `plans.attach`, only for an open task, and never in `relations.annotate`** (2026-11-28; `factotum/plans.py`): a row without a live plan carries
+  no `planned` key, so a database with no plans answers every reader key for key and in order as before. The readers (C17) are `/api/tasks`, `/api/lists`, `/api/tasks/{id}`, Review's items, the review tools,
+  `task_get`, `tasks_query`, `tasks_search`, the brief, the nightly expire and snapshot; they call `plans.<name>(...)` as a module attribute, never `from .plans import`, so one monkeypatch reaches every call
+  (`::test_the_readers_call_plans_as_a_module_attribute`). The planner run, the Today summary and the Notion mirror read no plan. A row is live while its batch is not undone; a closed task's row is a record and
+  is not read. Tests: `tests/test_planned_today.py::test_with_no_plans_every_reader_answers_as_before`, `::test_a_planned_task_gains_exactly_one_key_everywhere`,
+  `::test_a_closed_task_is_not_read_as_planned_and_a_reopen_brings_it_back`, `tests/test_plans_op.py::test_open_rows_is_the_old_read_with_the_key_only_where_a_plan_lives`.
+- **`__main__._not_migrated` names the first TWENTY-SEVEN missing items** (2026-11-28; `task_plans` is the new one: no column, `user_version` stays 3, no backup): the exact table-set pins of
+  `tests/test_holding_cards.py`, `tests/test_assist_schema.py` and `tests/test_handoff_schema.py` gained the table on purpose; `tests/test_stats_schema.py::test_not_migrated_names_nineteen` did not move (it
+  drops only stats 1a's eight tables) and `::test_nothing_was_added_to_tasks` is unedited. Tests: `tests/test_holding_cards.py::test_the_cards_table_is_additive`,
+  `tests/test_assist_schema.py::test_a_database_made_by_bb3ab54_gains_the_columns_and_keeps_its_rows`.
+- **The connectors' `tools/list` pin compares the whole `stage_changes` and `apply_changes` entry** (2026-11-28; `mcp_server.PLAN_HELP`, `STAGE_OPS`): with the description (the one `PLAN_HELP` insertion) and the `op`
+  enum (`plan` added) put back, each new entry must equal the old one as a whole and sit at the same place among the names both lists hold, so a third difference cannot pass. The skill's version moved to
+  2026-11-28 (SETUP says the zips are uploaded again). Tests: `tests/test_assist_schema.py::test_the_connectors_and_the_skills_tools_list_is_bb3ab54s_byte_for_byte`,
+  `tests/test_planned_connectors.py::test_the_validator_takes_a_plan_and_refuses_what_the_op_would`, `::test_one_apply_changes_call_creates_a_task_and_plans_it_by_its_ref`.

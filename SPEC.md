@@ -761,6 +761,31 @@ gained the two on purpose). Neither holds a task's text beyond what the owner ap
   `visibility_json` every configured project's settings (local, never leaves), `egress_id`): one row per Publish and per Download. The settings
   `state.stats.publish_token` (only the token's SHA-256), `state.stats.published`, `state.stats.stale_told` and `state.highlights.since` are rows of `settings`.
 
+**The table of the planned day, stage 1** (built 2026-11-28; `db.SCHEMA`; design `docs/superpowers/specs/2026-11-28-calendar-and-planned-day-design.md` §5.2). One additive table,
+no column on any table (`tasks` included: `tests/test_stats_schema.py::test_nothing_was_added_to_tasks` is unedited), no migration, `user_version` stays 3, no backup, no config key;
+the build before runs beside it without reading it (`__main__._not_migrated` names twenty-seven, and the exact table-set pins of `tests/test_holding_cards.py`,
+`test_assist_schema.py` and `test_handoff_schema.py` gained `task_plans` on purpose). It holds no task text.
+- `task_plans` (`task_id` INTEGER PRIMARY KEY REFERENCES `tasks`, `day` `YYYY-MM-DD`, `set_at`, `batch_id`): one row per task that has a plan (C1: the plan is a record beside the task, not a
+  `tasks` column). A row is **live** only while its batch is not undone (`batch_id` NULL reads as live; an older build's undo marks the batch and leaves the row), and only an **open**
+  task is read as planned (C8). It is written by exactly two functions, `batches._plan_write` (the `plan` op and a merge's carry) and `batches._undo_plan`
+  (`tests/test_plans_op.py::test_only_batches_writes_task_plans`), and read only by `factotum/plans.py`; no Review module names the table
+  (`::test_no_review_module_names_task_plans`).
+- **The `plan` op** (`batches._plan_op`, `_plan_write`, `_undo_plan`): `{"op": "plan", "task_id": N, "fields": {"day": "2026-12-03"}}`, or `"day": null` to clear. `task_id` is an id or the
+  `ref` of a `create` earlier in the same batch (the add line's `@day` is one batch of a create and its plan, one undo). It is not in `SETTABLE`, `CREATABLE` or `RECORD_OPS`
+  (`::test_plan_is_an_op_and_nothing_else`). It writes the `task_plans` row and ONE `changes` row (field `planned`, `old` and `new` the live day as JSON or null), and **no `tasks` column**
+  (`edited_at` included): so no ripple (`ripple._what` gives `planned` no tag), no mirror push, not "changed since" for either reader (`batches.NOT_CHANGES` holds `planned`, and
+  `aloud/assist.py::changed_since`'s SQL twin lists the same four fields: `::test_neither_reader_calls_it_changed_since`, `tests/test_tags_op.py` its pin), and not counted by Stats (C9, below).
+  **C5 is checked in the op**, the one place every caller passes: a day before today (the batch's `today`) is refused with "A plan is for today or a later day." (`plans.PAST`), a day more than 366
+  days ahead with "A plan is at most a year ahead." (`plans.FAR`), anything that is not a `YYYY-MM-DD` string or null with `plans.SHAPE`; a task that is not open with
+  `plans.CLOSED`. The page, the add line, the command and the connectors' validator check first only to say it sooner, in the same sentences. A plan to the day it already has, or a clear of
+  no plan, writes nothing and no batch. **Undo** puts the row back as it was (day, `set_at` and batch id) only while the row is still this batch's write, else skips with "Task-N: its plan was
+  changed after this batch; left as it is" (`batches.PLAN_CHANGED`); it restores what was and is not checked against C5, so a passed plan comes back. **A merge** carries the duplicate's live plan to a
+  survivor that has none (C8, as it carries the due date), also a passed one, and leaves the duplicate its row as its record; a survivor's own plan stands. A **closed** task keeps its row as a
+  record and is not read as planned; a reopen brings the plan back as it was.
+- **Stats leaves it out** (C9): `stats._people` and `stats._claude` skip the field as they skip `tags`, and `stats._rhythm`'s "Apply" count leaves out a batch whose changes are all plans
+  (`stats.read` marks it `plan_only`); the nightly snapshot reads its open rows through `plans.open_rows`, so a planned fading task is recorded as the Review it is in. No other panel, public figure or
+  resume figure moves (`::test_a_plan_moves_no_stats_figure`, `::test_a_plan_moves_no_public_or_resume_figure`).
+
 **Migrations.** The schema version is `PRAGMA user_version`; `db.VERSIONED` lists the migrations in
 order and `db.migrate` runs those above it. A migration that changes data declares `needs_backup(conn)`
 and gets a copy made with the SQLite backup API in `data/backups/` (next to the database,
@@ -2062,6 +2087,47 @@ Settings key is added; it does nothing until a project has a `resume:` line, and
 - **The export, the tool and the command** (§7 "The resume export", §15 `stats_resume`, §6 `stats --resume`), **the route and the Stats tab's section** (§9). Highlights for the resume
   are approved on the public page's preview (also when no project is public); an approval answers to the hidden list of every audience it names.
 - **What nothing can do**: the export is not in the publish folder, the bundle or the voice, and no tool writes. A tool refusal is one fixed sentence.
+
+**The planned day, stage 1 of three** (built 2026-11-28; `factotum/plans.py`; design `docs/superpowers/specs/2026-11-28-calendar-and-planned-day-design.md` §5; plan
+`docs/superpowers/plans/2026-11-28-planned-day-stage-1.md`; conventions `docs/conventions/core.md`, `review.md`, `page.md`, `inputs.md`; the table and the op are in §4 above). One optional day per task on which
+he means to work on it, set from Review, the editor, a row, the add line, a command, Chat and the Claude app, drawn on Today and in the brief; and a Soft / Hard choice beside every date the page sets. The Calendar tab
+(stage 2) and the plan by voice (stage 3) are not built. Nothing is paid and no Claude run kind is new.
+- **What it means.** A planned day is a date in his calendar read against `definitions.today(cfg)`; it has no time, a task has at most one, and setting another replaces it. It is an intention, not a deadline:
+  `definitions.due_class`, scoring and everything that says overdue never read it, and the words "overdue", "slipped" and "late" are never said of a plan. The word for a passed plan is "planned earlier".
+  Every fixed sentence is in `plans.WORDS`, `brief.PLAN_WORDS`, `mcp_server.PLAN_HELP` or the page's `PLAN_WORD`, each read by a forbidden-words test.
+- **Reading it.** A row with a live plan carries one more key, `planned` (the day); a row without carries no such key, so a database with no plans answers every reader key for key and byte for byte as before
+  (`tests/test_planned_today.py::test_with_no_plans_every_reader_answers_as_before`, `tests/test_plans_op.py::test_with_no_plans_review_reads_as_before`). It is attached only through `plans.open_rows` (ONE statement: the plan read
+  is folded into the open-tasks read, so Review's statement counts do not move) and `plans.attach` / `plans.of`, called as module attributes so one monkeypatch reaches every call, and never in
+  `relations.annotate`: for `GET /api/tasks`, `GET /api/lists`, `GET /api/tasks/{id}`; Review's items, hence `/api/review`, the pass and the review tools; `task_get`, `tasks_query` and `tasks_search`
+  (open tasks only); the brief; the nightly expire and the review push; the nightly snapshot; the `review` and `expire` commands. It is not given to the planner run, the Today summary's fingerprint or the
+  Notion mirror (C17).
+- **The fade rule (C6).** `lifecycle.fade_at` returns None for a row that has `planned`: a planned open task neither fades nor is offered as fading, for as long as the plan stands, passed or not; clearing the plan
+  restores both (`tests/test_plans_op.py::test_a_planned_task_neither_fades_nor_is_warned_and_clearing_restores_both`). `last_call_at` and lapsing do not read the plan. This is the one way a plan changes what
+  Review offers. The planner's own `review_n` reads no plan (OPEN_POINTS).
+- **Today's two groups.** `definitions.GROUPS` gains `today:planned` ("Planned today", `plans.group_of` is `planned_today`, ordered `important`) and `today:planned_earlier` ("Planned earlier", `planned_earlier`, ordered
+  oldest plan first), after Due today. A task under Overdue or Due today is not repeated in them (its row carries the mark); a task set for Later is in neither (C7); a task planned today and due tomorrow or within the week
+  is listed under both its plan group and its due group, as the design says. `views.screen_lists` answers every group, so its answer gains the two keys even with no plans: the declared difference **PD1**
+  (`tests/test_screen_parity.py`, `tests/test_screen_page.py`), and the page draws no header for an empty group, so with no plans Today looks as before. Timeline gains no group.
+- **The staged plan (C15).** A plan staged in the tray is laid over its row by `views.overlay` and the page's `view()` together, from the key `<id>:plan` and only from the op `plan` with an ISO day (ASCII digits) or null;
+  the declared difference **P1** (`tests/test_as_applied_parity.py`). The key never rides in a `set` under the bare id, and a `plan` row decides nothing (`tray.decides_of` answers None).
+- **The mark.** Every row of a planned task (Today, Timeline, Projects, Search, the task page) carries a chip after the due chip: `▸ today`, `▸ Thu` for a plan within the next seven days, `▸ Dec 10` beyond,
+  and `▸ planned Tue` in the muted dashed style for a passed one; a staged plan draws filled. It is not clickable.
+- **The brief** (`brief.PLAN_WORDS`): a section "Planned today" after Top, listing those tasks as the other sections do, and, when any plan has passed, one line "{n} planned earlier and still open." ("One planned earlier
+  and still open."), counted and never listed; with no plans the brief is byte for byte as before (`tests/test_planned_brief.py`). The brief's Review count reads its rows through `plans.open_rows`.
+- **Where it is set.** Each stages a `plan` op in the tray, except the command and the add line, which apply it as they apply their other words:
+  the opened task's editor (a Planned date box in the row with Due, and **Clear plan**, the one control that clears by a button; emptying the box clears nothing); "Plan for…" (or "Move plan…") on an opened row and on a
+  Review card's extras row, opening one picker (Today, Tomorrow, five day names, a date box with its Set button); the add line's `@day` anywhere `#project` is read (`@thu`, `@2026-12-01`, `@next fri`, `@next week`, `@dec 10`; a bare
+  `@`, an address or any other word stays in the name; a past day or a second plan is refused in the add line's usual way, and the add with a plan is one batch with one undo); the command `plan 212 fri` and
+  `plan 212 none` (an ISO day after the ids is read as ids, so `plan 212 2026-12-03` is not a command); and Chat's proposals, `stage_changes` and `apply_changes` (the validator says the op's own sentences, names any
+  field other than `day` as ignored, and takes a create's ref), with `plan` listed in `OPS_HELP` (`mcp_server.PLAN_HELP`), the chat prompt and the planner skill (version 2026-11-28). `task_get`, `tasks_query` and
+  `tasks_search` carry `planned` for a planned open task only. The connectors' `tools/list` changes only in the `stage_changes` and `apply_changes` entries (the description and the `op` enum), pinned as a whole entry
+  (`tests/test_assist_schema.py`).
+- **Soft or hard beside every date.** Every form on the page that sets a due date shows two buttons, Soft and Hard, with the task's present value pressed (an undated task starts Soft): the quick due form on a row and on a Review
+  card, the bulk bar and its short phone bar (neither pressed, "each keeps its own"), the phone's New task sheet once a day is chosen; in the editor and a suggested task's form the Hard deadline box moves into the row with the
+  date. A press only flips the button (a typed date survives), and the choice is sent with the date as `hard`. A choice staged with a date survives the editor, and whichever control was touched last is what Apply writes.
+  Nothing about what hard and soft mean changes; the voice and the connectors are unchanged.
+- **Words in the tray, History and the Log**: "Task-N planned for Mon Nov 30" staged; History "Planned for Mon Nov 30." and "Its plan cleared."; the Log "planned for Mon Nov 30" and "its plan cleared".
+- **What nothing does.** A plan does not ping (a reminder is how to be pinged at an hour), is not in the Notion mirror, the planner's input, Search's index or Stats, and no paid run reads or writes it.
 
 ## 6. Inputs (each with an `enabled` flag)
 

@@ -252,3 +252,20 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
 - **The public preview draws its highlights section also when nothing is public** (2026-11-27; `publicPreviewHtml`'s `nothing_visible` state calls `publicHighlightsHtml`, which
   returns '' when the listing is null): a highlight for a project that is `detail` for the resume only could not be approved otherwise. Test:
   `tests/test_resume_page.py::test_the_preview_shows_highlights_with_nothing_public`.
+- **A plan on the page** (2026-11-28, the planned day, stage 1; `app.js` `PLAN_WORD`, `view()`, `stageKey`, `planChipHtml`, `stagePlan`, `planPickHtml`, `wirePlan`, `edPlan`; `app.css` `.chip.plan`, `.planpick`): a staged
+  plan is the tray key `<id>:plan` (op `plan`, `fields.day` an ISO day or null), never a `set` under the bare id; `view()` lays it over the row as `views.overlay` does, from an ISO day only, and the tray, History and the Log
+  say it through `changeWords` and `fieldSaid` ("planned for Mon Nov 30", "its plan cleared"). The mark is drawn by `chipsHtml` after the due chip and is **not clickable** (the due chip's click stays the only chip that acts).
+  Every path that stages a plan (the picker, the date box, the editor, the command) goes through `stagePlan`, which refuses a past or far day with the server's own sentence and a malformed day with none; a refusal after
+  a count is said after it ("Staged 1 change · A plan is for today or a later day."). The picker's Set is a button beside its date box (the box's own change fires while a phone's wheel turns), and a day pressed within 400 ms of
+  Plan for… opening it is ignored, because Today is drawn where the opener was. Emptying the editor's Planned box clears nothing: Clear plan is the one control. Tests: `tests/test_planned_page.py::test_view_lays_a_staged_plan_over_and_clears_it`,
+  `::test_the_mark_is_drawn_after_the_due_chip_and_is_not_wired`, `::test_the_picker_stages_a_day_and_the_opener_only_opens`, `::test_a_past_or_far_day_is_refused_with_the_servers_sentence`,
+  `::test_the_editors_planned_field_and_clear_plan`, `::test_every_plan_word_passes_the_forbidden_words`.
+- **Soft / Hard sits beside every date the page sets, and a press never re-renders an open form** (2026-11-28; `softHardHtml`, `softHardShow`, `stageDue(id, due, quiet, hard)`, `dueForm`, `edDue`, `edHard`): the press sets
+  `ui.dueHard` (or `ui.bulkHard`) and flips `aria-pressed` in place, so a date typed in the box survives. `stageDue` without a `hard` sends the date alone as before. A Soft / Hard choice staged with a date survives the editor
+  (`edDue` keeps it, and when the date goes back to the server's the choice stays staged as `<id>:edit-hard`), the editor's Hard deadline box rewrites an `<id>:due` entry that carries one, and whichever control was touched
+  last is what Apply writes. `editRefresh` redraws Clear plan's slot only when the plan comes or goes, so a press is not lost. Tests: `tests/test_planned_page.py::test_the_due_form_has_soft_and_hard_with_the_tasks_value_pressed`,
+  `::test_the_editor_keeps_a_soft_or_hard_staged_with_the_date`, `::test_the_last_choice_wins_between_the_editor_and_the_due_form`, `::test_a_refresh_with_the_plan_unchanged_keeps_clear_plans_button`.
+- **A Review card's Plan for… is wired like the due form, outside `data-opt`** (2026-11-28; `taskItemHtml`'s extras row, `wirePlan(panel)` beside `wireDue(panel)`): it is a row beside the decision, not an option, and the
+  frozen voice controller, its glue and `RV_FREE` are untouched (`tests/test_aloud_page.py`, `tests/test_aloud_page_parity.py` unedited and green; the new code names no controller name:
+  `tests/test_planned_page.py::test_the_new_code_names_nothing_of_the_voice_controller`). The settle guard does not hold it, as it does not hold its neighbours (OPEN_POINTS). The two Today groups draw nothing when
+  empty and the declared differences are PD1 and P1 (`tests/test_screen_parity.py`, `tests/test_screen_page.py`, `tests/test_as_applied_parity.py`).

@@ -3229,6 +3229,92 @@ stats stand at $0.9329 of the $1.25 the owner approved).
 3. **A refusal** says what is wrong in your own words on the page (a setting to put right, or a kind, skill or signal name to rename); a conversation is told only that the settings need putting right.
 4. **Defaults you can change in a line**: which projects are `detail`, `aggregate` or `none`, their resume names and descriptions, and your tag lists' `public_name`s.
 
+**This release: the planned day (stage 1 of three; built 2026-11-28, branch `planned-day` from 866f23c; design `docs/superpowers/specs/2026-11-28-calendar-and-planned-day-design.md` §5 and §10, plan
+`docs/superpowers/plans/2026-11-28-planned-day-stage-1.md`).** One optional day per task on which you mean to work on it, drawn on Today and in the morning brief, set from Review, the task editor, a row, the add line,
+a command, Chat and the Claude app; and a Soft / Hard choice beside every date the page sets. **What ships:** one additive table (`task_plans`); the batch op `plan`; Today's two groups "Planned today" and "Planned earlier"; the
+`▸` mark on a planned task's rows; "Plan for…" on a row and on a Review card; a Planned field and Clear plan in the editor; the brief's section and line; the add line's `@day` and the command `plan 212 fri` / `plan 212 none`;
+the op in `stage_changes` and `apply_changes` (so **the connectors' tool descriptions change**) and in the planner skill (`skill-version: 2026-11-28`); `planned` on `task_get`, `tasks_query` and `tasks_search`. **A plan is not a
+deadline:** it never makes a task overdue, slipped or late; the word for a passed plan is "planned earlier"; a planned open task does not fade while the plan stands. **Nothing is paid** (no Claude run kind, no budget), **there is
+no Settings key and nothing to add to your file**, and **no backup is needed** (the habit only). **The migration is additive**: `task_plans` is created at the start (`db.SCHEMA`), no column is added to any table,
+`PRAGMA user_version` stays 3, `__main__._not_migrated` now names twenty-seven, and the build before runs beside the table without reading it. The page reloads (`app.js`, `app.css`) and a live voice session ends at the restart.
+
+**FOR THE OWNER: the skill and the connector.** The connector's `tools/list` changes (the descriptions of `stage_changes` and `apply_changes` and the `op` choice `plan`), and the planner skill gains a row for a plan.
+After the deploy: (1) zip `skills/factotum-planner` and upload it again under Settings → Capabilities → Skills in claude.ai / Claude Desktop (§14: "After a deploy that changes `skills/`"); ask "which skill-version is loaded", the answer
+is `2026-11-28`; (2) reconnect the connector so it reloads the tool list (§16); (3) pull on every other machine that has the repository, whose `~/.claude/skills` links point into it (§18 step 7 above). An old planner skill does not
+offer the plan op; nothing else about it changes.
+
+**Before the deploy.** The usual two checks: no Claude run in flight (`ps -eo pid,args | grep '[c]laude -p'`, ONE look) and no local hand-off live (`curl -s http://127.0.0.1:8750/api/handoff/live` lists none)
+unless linger has been seen; and your own backup through the backup API (the source opened read-only) into `data/backups/`, checked to open at version 3.
+
+**The deploy.** The migration is additive, so there is no stop-first rule. The one guarded line of "The deploy, step by step" (the merge pinned to the reviewed commit `[LEAD: the reviewed commit's full SHA]`, its full SHA, never the branch
+name, and the restart on ONE guarded line, written out above for "This release: hand-off approval" and used as it stands for the release sections since) is used as it stands. `CHECKOUT` is the main checkout the service runs
+from and `DB=$CHECKOUT/data/factotum.db`; check that the main checkout is clean and at the deployed commit and that the reviewed commit follows it, then run the line. [LEAD: the day and time it was deployed, and that the line was
+pinned to this release's final commit.] The after-checks are the list under "After the deploy".
+
+**After the deploy** (all GETs and read-only queries; nothing writes):
+
+- `systemctl show -p MainPID -p NRestarts -p ActiveState factotum`: a new PID, `NRestarts` one higher, `active`, the same PID 20 s later; `journalctl -u factotum -n 30 --no-pager`: "Application startup complete" and
+  no `Traceback`.
+- `PRAGMA user_version` is `3`, and the table exists and is empty: `.venv/bin/python -c "import sqlite3;c=sqlite3.connect('file:$DB?mode=ro',uri=True);print(c.execute('pragma user_version').fetchone()[0], c.execute('select count(*) from task_plans').fetchone()[0])"` prints `3 0`.
+  `curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8750<route>` prints `200` for `/api/tasks`, `/api/lists`, `/api/review` and `/api/tray`.
+- With no plans yet, every answer is as before: no task in `/api/tasks` or `/api/review` has a `planned` key, and `/api/lists` has the two new groups `today:planned` and `today:planned_earlier`, both empty (the page draws no
+  header for an empty group, so Today looks as it did). The morning brief (`python -m factotum brief` is NOT run on the live database from a new checkout; read the next brief, or `brief` on a copy) has no "Planned today" section.
+- The connector's `tools/list` holds the same names as before and its `stage_changes` description now names `plan (fields: day = YYYY-MM-DD`; no tool was added. **If your file sets `server.mcp_http_tools` to a list of its own,
+  nothing is added to it**: no name is new.
+- The first plan, by your own hand: on Today open a row, "Plan for…", press a day, Apply in the tray. The row then shows `▸ <day>`; History says "Planned for <day>."; Undo takes it away. (This writes one batch; it is the
+  one step of this list that is not a read.)
+
+**Back out** if something is wrong after the start. ONE step FIRST: no Claude run in flight (`ps -eo pid,args | grep '[c]laude -p'`, one look). THEN the previous commit and a restart: `git -C "$CHECKOUT" status
+--porcelain` (it must print nothing), `git -C "$CHECKOUT" reset --hard <the deployed commit>`, then end the service's main PID on the guarded line. **Nothing is restored**: the table `task_plans` stays in place, unused, with
+whatever plans were made (a later release reads them again), and no state row or file was made. The build before answers every route as it did, shows no mark and no Planned group, lists no `plan` op in the connector's
+descriptions, and fades a task that has a plan as it fades any task; a plan made while this release ran is therefore not protected from fading after a back-out. Upload the skill and reconnect the connector again to get
+the older text back. A live session ends at the restart. [LEAD: the back-out as tried, below.]
+
+**The checks of this release** (2026-11-28; what the lead saw).
+
+**The suite's whole runs.** The baseline on 866f23c: **6553 passed, 2 skipped**. On a9f51ff (Tasks 1 to 5, before the fix round of Task 5 and the documents): **6630 passed, 2 skipped** in 9 min 24 s with `-n 8`, no failure.
+[LEAD: the second whole run, on the final head, its count and time, and any test that failed only in parallel and was run again alone.] The protected files (`tests/golden/`, `tests/frozen/`, `tests/js/`,
+`tests/review_parity.py`, `tests/review_said.py`, `factotum/aloud/turns.py`) are untouched and `TYPED_STMTS` 265 and `VOICE_STMTS` 155 did not move.
+
+The pins moved on purpose (the builders' reports): `tests/test_tags_op.py::test_neither_reader_calls_it_changed_since` (its list gained `planned`); the table-set pins of `tests/test_holding_cards.py`,
+`tests/test_assist_schema.py::test_a_database_made_by_bb3ab54_gains_the_columns_and_keeps_its_rows` and `tests/test_handoff_schema.py` (two tests), each gaining `task_plans`; `__main__._not_migrated` (27);
+`tests/test_assist_schema.py::test_the_connectors_and_the_skills_tools_list_is_bb3ab54s_byte_for_byte` (the whole `stage_changes` and `apply_changes` entry compared with the description and the `op` enum put back);
+`tests/test_stage4_agent.py::test_the_planner_skill_names_the_new_tools_and_phrases` (`skill-version: 2026-11-28`); and the parity declarations PD1 (`tests/test_screen_parity.py`, `tests/test_screen_page.py`) and P1
+(`tests/test_as_applied_parity.py`). `tests/test_stats_schema.py::test_nothing_was_added_to_tasks` is unedited and green.
+
+**The rehearsal.** [LEAD: the rehearsal on a backup-API copy of the live database: what was run (served from the worktree with `--no-scheduler --no-claude` and `PATH=/usr/bin:/bin`, never `tick`), the migration's result on the copy, the
+routes' answers with no plans and with plans, and what it found.]
+
+**The looks** (the lead, on a copy, a9f51ff, served from the worktree on port 8751). Desktop width: Today draws "Planned today" and "Planned earlier" in order with the marks (`▸ today`, dashed `▸ planned Thu`, `▸ Dec 8`); an opened
+row's actions line has "Plan for…" and the picker (Today, Tomorrow, Mon to Fri, a date box with its minimum and maximum, Set, Cancel); a pressed day stages "Task-N planned for Mon Nov 30" in the tray and the row leaves Planned today at
+once; the due form shows Soft and Hard with the task's value pressed (a Review card's undated task: Soft); the editor shows Due with Hard deadline beside it and Planned with Clear plan under it; a Review card's extras row holds
+the due form and the picker; Apply wrote one `planned` change and left `edited_at` alone; History says "Planned for Mon Nov 30.", the Log "planned for Mon Nov 30"; Timeline carries the marks. 390 px, dark: no sideways scroll, the
+tray shows the change. No console or page error in any step. Found and left (OPEN_POINTS): at 1280 px the editor's Planned field wraps under Due and Hard deadline, and the picker's Cancel wraps to its own line on a Review card.
+[LEAD: the looks after the fix round, if repeated.]
+
+**The back-out as tried.** [LEAD: the older build (main before this release) on the rehearsal's copy: which routes answered, that `task_plans` stayed unread, and any first step.]
+
+**The whole-stage review and its fix pass.** [LEAD: the whole-stage reviewer's findings by severity, the fix pass's commit and its items.] The per-task reviews (one round each) found: Task 1, that the nightly snapshot read open rows
+without the plan (a planned fading task was recorded as fading), fixed; Task 2, that the name S3 already meant something else in this repository (renamed PD1) and that the page's own parity test needed the declaration, fixed; Task 3, nothing
+that needed a fix; Task 4, that the `tools/list` pin as planned let any third difference in `stage_changes` / `apply_changes` pass, tightened to the whole entry; Task 5, that the editor dropped or overrode a Soft / Hard choice staged with
+the date and that `editRefresh` rebuilt Clear plan so a press could be lost, both fixed with two smaller items.
+
+**What cannot be rehearsed free, said plainly:** a plan made from the Claude app through the real connector, a plan on your own phone and in the installed app, and a morning brief with a real plan in it (the brief is read from a
+copy). Paid checks: none belong to this stage. [LEAD: anything else the rehearsal could not do.]
+
+**What you will see** (each line checked against the code of this release):
+
+1. **Nothing, until you plan a task.** No setting, no new tab, no new Log row; Today has two groups that draw nothing while they are empty, and every date form gains the two buttons Soft and Hard.
+2. **After you plan a task**, its rows (Today, Timeline, Projects, Search, the task page) carry a small `▸` mark after the due chip: `▸ today`, `▸ Thu` within the next seven days, `▸ Dec 10` beyond, `▸ planned Tue` in a muted
+   dashed style once the day has passed with the task still open. The mark is not a button. On the day, the task sits under "Planned today" near the top of Today and in the morning brief's "Planned today"; after it, under
+   "Planned earlier" (oldest plan first), where it waits until you plan it again or clear the plan. The brief adds one line "{n} planned earlier and still open."
+3. **Where you set one:** "Plan for…" (or "Move plan…") on an opened row and on a Review card (it does not decide the card; Keep, and plan it for Thursday); the editor's Planned field, and **Clear plan** there, the only button that
+   clears; the add line, `add Email the lab the dataset @thu #hardware ~S` (an address or a lone `@` stays in the name); the command `plan 212 fri` or `plan 212 none`; and Chat or the Claude app, through the skill.
+4. **A plan is undone like any change**, from the tray before Apply or from History and the Log after. A plan does not ping you and does not change when anything is due; a reminder is still how to be pinged at an hour.
+5. **Soft and Hard** now sit beside the date on the quick due form (a row and a Review card), the bulk bar and its phone bar, the phone's New task sheet, and, in the editor and a suggested task's form, in the row with the date.
+   The words stay "Hard deadline" and "Soft date" in the editor; a date set on an undated task starts Soft.
+6. **Defaults you can change in a line:** none; the plan has no setting. A plan is for today or a later day, at most 366 days ahead, and a past day is refused with "A plan is for today or a later day."
+
 ## 19. Notifications from the app
 
 Factotum can send reminders and the evening review nudge as its own notifications, to every device

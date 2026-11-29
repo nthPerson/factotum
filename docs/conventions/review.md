@@ -305,3 +305,10 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
   `/api/review`, the pass, `/count`, `tray.summary` and every option are equal before and after the model tags every task; every new branch runs
   only for an `f:tag:` key or a tag answer's row. `followups.py`'s allowed names for the Review modules gained `answer_ids`, `tag_stage`, `TAG_LABELS`,
   `KIND` and `TAG_LISTS` (`tests/test_followups.py::test_only_the_job_and_the_toast_route_write_the_table`).
+- **A planned task has no fade day, and Review reads its open rows through `plans.open_rows` in ONE statement** (2026-11-28, the planned day, stage 1; `lifecycle.fade_at` returns None for a row with `planned`,
+  `review_queue.queue`, `items`, `task_item` and `count`, the nightly expire and snapshot read `plans.open_rows`): a planned open task neither fades nor is offered as fading while the plan stands, passed or not,
+  and clearing the plan restores both; `last_call_at` and lapsing do not read it. The plan read is folded into the read Review already made, so `TYPED_STMTS` (265) and `VOICE_STMTS` (155) in
+  `tests/test_assist_api.py` did not move. A database with no plans answers every Review route and tool as before (the row carries no `planned` key). Tests:
+  `tests/test_plans_op.py::test_a_planned_task_neither_fades_nor_is_warned_and_clearing_restores_both`, `::test_with_no_plans_review_reads_as_before`, `::test_the_nightly_snapshot_reads_the_plan_as_review_does`.
+- **`<id>:plan` in the tray decides nothing** (2026-11-28; `tray.decides_of` answers None for it, and a plan is no option of `review_pass.options`): it may ride beside any decision (keep, and plan it for
+  Thursday) and only the server sets `decides`. Test: `tests/test_plans_op.py::test_a_plan_row_in_the_tray_decides_nothing_and_applies`.

@@ -444,6 +444,22 @@ when every real size used is checked; large tasks join the hours at ten answers;
 sees: nothing until he gives a project a `resume:` line (every surface says one fixed sentence), then Stats → Resume context, a command and a tool for a conversation; the deploy,
 its checks and back-out are SETUP §18 "This release: task stats, the resume export"; what is left open is "Known open points after task stats 3".
 
+The planned day, stage 1 of three (built 2026-11-28, not yet released; design `docs/superpowers/specs/2026-11-28-calendar-and-planned-day-design.md` §5; plan `docs/superpowers/plans/2026-11-28-planned-day-stage-1.md`, built
+on the branch `planned-day` from 866f23c). One optional day per task on which he means to work on it, kept in a new table `task_plans` beside the task (no column, no migration, `user_version` 3), written only by the batch op
+`plan` and its undo, and drawn on Today, in the brief and on every row's mark; with Soft / Hard beside every date the page sets. Nothing is paid and nothing is heard. Task 1 (f39c80e, fix round 4a4908a) built the table, `plans.py`,
+the op with its undo and a merge's carry, the fade rule (a planned task has no fade day) and the reads of Review, the expire and the snapshot through `plans.open_rows` in one statement (so `TYPED_STMTS` and `VOICE_STMTS` did
+not move); Stats leaves a plan out (the Apply count is in `stats._rhythm`, not `_lived` as the plan said). Task 2 (68477cd, fix round 8e9a256) added Today's two groups, the overlay's reading of a staged plan, `plans.attach` on the
+routes, and the declared differences (PD1 for the two empty groups, named PD1 after the review found S3 already means something else; P1 for the staged plan; the page's own parity test declares PD1 too). Task 3 (147bd76) added the
+brief's section and line, the command `plan` and the add line's `@day` (one batch for an add with a plan; the day word of an `@day` is never also a due date). Task 4 (2d6662b, fix round 3244f45 and 87f530f) added the op to Chat,
+the connectors and the planner skill (version 2026-11-28), with the `tools/list` pin tightened to compare the whole `stage_changes` / `apply_changes` entry. Task 5 (a9f51ff, fix round d58ad9e) drew it all on the page: the mark, the
+picker, the editor's Planned field and Clear plan, Soft / Hard on every date form, the tray's, History's and the Log's words. The reviews found: Task 1, that the nightly snapshot read plan-less rows (a planned fading task was
+recorded as fading); Task 2, that the name S3 was taken; Task 4, that the first `tools/list` pin let a third difference pass; Task 5, that the editor dropped or overrode a Soft / Hard choice staged with the date and that
+`editRefresh` rebuilt Clear plan so a press could be lost; each fixed in its one round. The whole suite on a9f51ff: 6630 passed, 2 skipped (the baseline on 866f23c: 6553 passed, 2 skipped). [LEAD: the whole-stage review's findings and its fix
+pass, the rehearsal and the back-out trial, the last suite run's count and the release's day and commit.] What changed from the plan while building: `dayWords` already existed on the page and is used as it stands; the picker's Set is a button
+beside its date box; a day pressed within 400 ms of the picker opening is ignored; emptying the editor's Planned box clears nothing (Clear plan is the one control); the connectors' validator also names any `fields` key other than
+`day` as ignored. What the owner sees: a teal `▸ Thu` mark on a planned task's rows, two groups on Today, a line in the brief, "Plan for…" on a row and a Review card, a Planned field in the editor, Soft and Hard beside every date; the
+deploy, its checks and back-out are SETUP §18 "This release: the planned day (stage 1)"; what is left open is "Known open points after the planned day, stage 1". Still to come: the Calendar tab (stage 2) and the plan by voice (stage 3).
+
 **The task-stats design is built out with this stage** (1a, 1f, 1s, 1v, 1b, 1t, 2 and 3). What the design still leaves open is only what OPEN_POINTS lists under each stage, above
 all "Known open points after task stats 3": two figures the design names and does not define (elapsed days for dated deliverables, the catalogue's F5), the reading of the resume's
 floors for large tasks, no egress row for the export, and what was not rehearsed.
