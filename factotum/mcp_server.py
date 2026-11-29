@@ -3274,7 +3274,9 @@ ALOUD_RECORDS: dict[str, Record] = {
     # calendar edit and Talk: the tasks it changed (their numbers, from the result); its `said` names them, so a task of
     # someone else's source marks it as others' words
     "assistant_edit": Record(lambda r: _int_ids(r.get("tasks")) if isinstance(r, dict) and isinstance(r.get("tasks"), list) else [],
-                             False, "task", "tasks changed by name"),       # its answer names tasks in Factotum's words only: no read
+                             False, "task", "tasks changed by name", by_source=True),     # its answer's `said` names the tasks it changed: a task of
+                                                                                         # someone else's source is others' words handed to the model, so it is in the read record (the
+                                                                                         # security review of 6da3c13); resolving a `name` itself still records nothing
 }
 assert set(ALOUD_RECORDS) == set(ASSISTANT_TOOLS) | set(STATS_TOOLS) | set(EDIT_TOOLS) | set(OUTSIDE_TOOLS) | set(HANDOFF_TOOLS), \
     "every tool the aloud mode serves has its record"

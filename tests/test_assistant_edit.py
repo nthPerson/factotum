@@ -1242,7 +1242,11 @@ def test_two_tasks_by_name_in_a_fresh_talk_are_staged_with_no_read(adb, cfg, tmp
     err, res, text = edit(ctx, edits=[{"name": "lab report", "changes": {"effort": "M"}}, {"name": "the plumber", "changes": {"effort": "M"}}])
     want = ["Staged for two tasks.", f"“{NAMES[2]}”: effort M.", f"“{NAMES[5]}”: effort M.", END]
     assert not err and res == {"status": "staged", "said": " ".join(want), "tasks": [2, 5]}, res
-    assert _reads(s) == [] and {k for k, _, _ in s.entries()} == {"2:edit-effort", "5:edit-effort"}
+    # moved on purpose (calendar edit and Talk, 2026-11-28): the security review of 6da3c13: the tool's ANSWER names the tasks it changed, and those
+    # of someone else's source are others' words handed to the model, so the answer is in the read record (kind task, the label below, no
+    # stranger's verbatim text); finding the tasks by name still made no read of its own (one row, the answer's)
+    assert [(x["kind"], x["label"]) for x in _reads(s)] == [("task", "tasks changed by name")] and {k for k, _, _ in s.entries()} == {"2:edit-effort", "5:edit-effort"}
+    assert not s.read(lambda c: c.execute("SELECT COALESCE(strangers, 0) FROM assistant_read WHERE session_id = ?", (s.sid,)).fetchone()[0])
     assert not s.read(lambda c: c.execute("SELECT fed_strangers FROM aloud_turns WHERE session_id = ?", (s.sid,)).fetchone()[0])
 
 
@@ -1340,4 +1344,4 @@ def test_a_model_turn_that_passes_a_name_is_read_back_after_its_words(adb, cfg, 
                       {"delta": "Both are set."}, {"result": {}}]]
     r, out = aw.say("for the plumber task and the lab report task, set the effort to medium")
     assert texts(r) == ["Both are set.", "Staged for two tasks.", f"“{NAMES[5]}”: effort M.", f"“{NAMES[2]}”: effort M.", END], texts(r)
-    assert _reads(aw.s) == []
+    assert [(x["kind"], x["label"]) for x in _reads(aw.s)] == [("task", "tasks changed by name")]      # moved on purpose (as above): the answer's own row, no lookup's
