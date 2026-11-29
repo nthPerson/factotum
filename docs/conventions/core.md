@@ -429,3 +429,10 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
 - **`__main__._not_migrated` names the first TWENTY-EIGHT missing items** (2026-11-28; `calendar_events` is the new one: one additive table and one index, no column, `user_version` stays 3, no backup): the exact
   table-set pins of `tests/test_holding_cards.py`, `tests/test_assist_schema.py` and `tests/test_handoff_schema.py` gained the table on purpose. Tests: `tests/test_calendar_events.py::test_a_fresh_database_has_the_table_and_index`,
   `tests/test_holding_cards.py::test_the_cards_table_is_additive`.
+- **`assistant.edit_named` is a file-only key, on when absent; `aloud_turns.screen_json` is the one additive column** (2026-11-29, the calendar's Edit menu and Talk; `mcp_server.edit_named_on`, `db.MIGRATIONS["aloud_turns"]`,
+  `__main__._not_migrated`): the key is `true` in the three YAML files (`config/factotum.example.yaml`, `config/factotum.starter.yaml`, `tests/fixtures/factotum.fixture.yaml`), read by `C.get(cfg, "assistant.edit_named", True) is True`
+  (only the boolean true is on: `false`, a string, a number or null is off), with its literal default where it is read, as `gcal.KEEP_BACK` does for `sources.calendar.keep_days_back`; there is no registry of file-only keys in
+  `config.py`, it is not in `SETTINGS_KEYS`, `DEFAULTS` or `ON_WHEN_NEW`, and a process started with it off is not offered the `assistant_edit` tool. The column is TEXT, in `MIGRATIONS` only (no `SCHEMA` entry, no version bump, no
+  backup; `user_version` stays 3); `_not_migrated` names it ("it has no aloud_turns.screen_json") for an old file, and the exact column-list pins of `tests/test_aloud_session.py` and `tests/test_holding_cards.py` gained it on purpose.
+  It is on the turn's row and not on `aloud_sessions` for the reason in `voice.md`. Tests: `tests/test_assistant_edit.py::test_the_switch_is_file_only_and_on_when_absent`,
+  `tests/test_screen_voice.py::test_the_screen_is_on_the_turns_row_only_for_a_sentence_to_claude_and_cleared_without_one`, `tests/test_holding_cards.py` (the additive-column pin).

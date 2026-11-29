@@ -37,7 +37,8 @@ One line per feature; the story of each stage is `docs/HISTORY.md`, what each le
 - **Task stats** (`…/2026-11-25-task-stats-design.md`): every stage is live: 1a, 1f, 1s (2026-11-26), 1v, stats by
   voice (2026-11-27), 1b, tags (2026-11-27), 1t, the tag question on Review (2026-11-27), 2 (the public page,
   2026-11-27) and 3 (the resume export, 2026-11-27).
-- **The planned day, the Calendar tab and the plan by voice** (2026-11-28): `…/2026-11-28-calendar-and-planned-day-design.md`.
+- **The planned day, the Calendar tab and the plan by voice** (2026-11-28): `…/2026-11-28-calendar-and-planned-day-design.md`; **the calendar's Edit menu and
+  Talk on the Calendar tab** (2026-11-29): `…/2026-11-28-calendar-edit-and-talk-design.md`.
 
 ## Before you touch an area, read its conventions
 

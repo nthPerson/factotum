@@ -317,3 +317,10 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
   so the said recording stands word for word; a card at the 45-word cap can lose its last sentence to the plan's three words (pinned as said). A plan set by voice is written only through
   `review_mcp.plan_entry` under `<id>:plan`, never through `review_decide`. Tests: `tests/test_plan_voice_hear.py::test_a_task_with_no_plan_is_said_word_for_word_as_before`,
   `::test_reviews_card_names_a_plan_only_when_the_task_has_one`, `::test_the_longest_cards_with_a_plan_are_said_as_pinned_here`, `tests/test_plan_voice_edit.py::test_the_label_is_the_pages`.
+- **Review mode never reads a screen word, never offers `assistant_edit`, and a turn that opened in Review mode is refused it** (2026-11-29, the calendar's Edit menu and Talk; `aloud/match.py` `_screen_words`, `core.turn(screen=)`,
+  `mcp_server.aloud_names`, `assistant_edit`'s `edit_review`, `review_mcp.edit_many`; details in `voice.md` and `assistant.md`): the screen reaches only `assist.take`, so `turns.take` and the Review sentence path never see it, and a
+  Review-only session answers a say the same with and without a `screen`; a session started for Review only is never offered the tool, and a turn that OPENED in Review mode and later became Assist mode (by calling `assistant_view`)
+  is refused it too. `review_mcp.edit` (`focus_edit`) answers key for key and word for word as at `c9cae66` in both modes: its op-building moved into `_edit_ops` and its answers are proven against that commit (7 Review cases). A
+  database without the new column answers every Review route and tool key for key as before (`screen_of` never raises on a file without it). Tests: `tests/test_screen_voice.py::test_review_mode_never_reads_a_screen_word`,
+  `::test_a_review_only_say_is_the_same_with_and_without_a_screen`, `tests/test_assistant_edit.py::test_it_is_refused_in_review_mode_and_with_the_switch_off`, `::test_review_modes_focus_edit_answers_as_at_the_base`,
+  `::test_a_review_only_session_lists_and_answers_as_before`; the golden walk and the said recording pass unedited.

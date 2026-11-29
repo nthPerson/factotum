@@ -494,6 +494,31 @@ in the existing window words; a task barred from a plan is refused in Task 2's s
 Friday"; "what's planned this week" lists what he planned; "plan it for Friday" and "clear the plan" stage a plan in Assist mode; at a Review item, with sentences through Claude on, he says it in a sentence. The deploy, its checks and back-out are
 SETUP §18 "This release: the plan by voice (stage 3)"; what is left open is "Known open points after the plan by voice, stage 3". The design's three stages are all built; none is released.
 
+The calendar's Edit menu and Talk on the Calendar tab (built 2026-11-29, designed 2026-11-28, not yet released; design `docs/superpowers/specs/2026-11-28-calendar-edit-and-talk-design.md`; plan
+`docs/superpowers/plans/2026-11-28-calendar-edit-and-talk.md`; two tracks in two worktrees, the page on the branch `calendar-more` and the voice's server side on `calendar-voice`, joined by the say route's one optional field `screen`; commits
+ce4f451 (the plan) to the head of `calendar-more`). Asked for by the owner on 2026-11-28 after using the released Calendar tab: change a due date or add a reminder from a task's pop-up, talk while looking at the days, Month that says
+what it hides, the Calendar tab second, and a voice that knows the days on screen and can change several tasks he names in one sentence. Nothing is paid beyond the existing `aloud-turn` line, no Claude run kind, Settings key or table
+is new, no data changes, and one additive column (`aloud_turns.screen_json`). Page track: P1 (72381c0) made Calendar the second tab, took the date out of the header, ordered a day's lines due dates, plans, events, finished,
+created and typed the overflow ("+N due", "+N planned", "+N events", "+N more"); P2 (68e8a6c) gave the pop-up and Day view's cards an Edit menu with the due and reminder forms in place and clickable Due and Reminder rows; P3 (e1beb72)
+added selecting a day, Talk and its stack on the tab, the screen sent with each Assist turn and the fold of "Not on a day yet" while a session talks, with the controller's three edits declared as three `EQUIVALENT` entries. P2's review
+found that a Day card's form and the pop-up's form for the same task were both drawn, so `stageReminder` read the wrong one (fixed in fa7c931: `cal.formIn`, a form stays where it was opened) and P3's review found that the tab's own
+one-column CSS rule outweighed the stack's column; the lead fixed that, two missing `ui.card` guards and a finished task's pop-up bringing a closed task into focus (417a872) while looking at the page in a headless browser at 1440, 1100
+and 390 px. Voice track: V1 (00cc9ac) carried the screen through a turn and taught Assist mode's fixed phrases "this day", "that day", "the day on screen", "on screen", "the days on screen", "these days", and found that a column of
+`aloud_sessions` fails both golden walks, so the screen is kept on the Claude turn's own row; the lead ruled after its review that a screen word is a fixed phrase only when the turn carries a screen (off the Calendar tab "plan it for that
+day" must still reach Claude). V2 (8318e73) added the view `day` ("what's on this day": a day's stored calendar events, then what is due or planned) and told Claude the screen in the message and four prompt lines; its review found the
+events sentence unbounded and an unsayable title uncounted (fixed in 0e34d28: each title cleaned as a mail's subject and cut at twelve words and sixty characters, the sentence held to one clip, five, then three, then one event named
+before any task name, an unsayable event counted). V3 (7aab6b8) added `assistant_edit`: up to ten tasks he names (or every task planned for a day) staged all or nothing in one tray write, read back by Factotum, taken back by one "undo", behind
+the file-only switch `assistant.edit_named`; its review found that the model's `add_task` in the same turn overwrote the call's record, that a turn that opened in Review mode could reach the tool through `assistant_view`, that a page
+row the call replaced was replaced silently, and that the ruling to refuse after a turn that read others' words must look only at fetching tools; its fix round (in the `calendar-voice` worktree, merged before the release) made each
+so, refused the tool after such a read in the sentence "I read someone else's words in this turn, so nothing was staged. Say the change again.", and reworded two older prompt lines to name `focus_edit` and `focus_decide`. The two
+tracks were merged (b160700) for the first whole-suite run of both together, which found four pins the work moved (fixed on purpose) and, in a free rehearsal on a copy, that a change staged by the voice was not drawn on the Calendar tab
+while Talk's typed box held the page (811eaa0: the tray's redraw asks `calRedraw`). The whole suite on the final head: <the lead fills the final count>. What changed from the design while building: the screen is on the turn's row, not the
+session's; screen words need a screen on the turn; the multi-task tool is refused after a read of others' words through a fetching tool and after a turn that opened in Review mode; Year selects no day; four sentences were added that
+the design did not name. What the owner sees once released: Calendar is the second tab and the header has no date; the pop-up has Done, Edit, Move plan… and Open, and Edit opens Due date…, Reminder…, Pin to Top, Snooze to tomorrow
+and Drop; a click on a day selects it; Talk works on the Calendar tab and "plan it for this day", "what's due on screen" and "what's on this day" work in Assist mode; and "move everything I planned for Friday to Saturday" is staged,
+read back and waits for Apply. The deploy, its checks and back-out are SETUP §18 "This release: the calendar's Edit menu and Talk on the Calendar tab"; what is left open is "Known open points after the calendar's Edit menu and Talk on
+the Calendar tab".
+
 **The task-stats design is built out with this stage** (1a, 1f, 1s, 1v, 1b, 1t, 2 and 3). What the design still leaves open is only what OPEN_POINTS lists under each stage, above
 all "Known open points after task stats 3": two figures the design names and does not define (elapsed days for dated deliverables, the catalogue's F5), the reading of the resume's
 floors for large tasks, no egress row for the export, and what was not rehearsed.

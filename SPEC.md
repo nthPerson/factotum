@@ -2178,6 +2178,73 @@ and every frozen file are untouched. A database with no plans, and a session in 
 - **Pins moved on purpose**: the views' count 17 to 18 (`tests/test_views.py`); Review mode's refusal sentence (`tests/test_mcp_assist.py`); the edit tool's key count 9 to 10 (`tests/test_review_edit.py`); the prompt's line count +13 to +14
   (`tests/test_assist_assistant.py`); `CHANGES_63` gaining `plan` and `clear_plan` (`tests/test_assist_match.py`). No `tools/list` hash, byte pin or statement count moved and no frozen file was touched.
 
+**The calendar's Edit menu, Talk on the Calendar tab and the voice knowing the screen** (built 2026-11-29, designed 2026-11-28; design `docs/superpowers/specs/2026-11-28-calendar-edit-and-talk-design.md`; plan
+`docs/superpowers/plans/2026-11-28-calendar-edit-and-talk.md`; `web/app.js` `calLines`, `calOverflowHtml`, `calMenuHtml`, `calScreen`, `calTalkTask`; `api.py` `say_body`, `_say_screen`; `dates.py` `screen_word`, `screen_window`;
+`aloud/match.py`, `aloud/assist.py`, `aloud/assistant.py`, `views.py` `day`, `spoken.py`, `review_mcp.py` `edit_many`, `mcp_server.py` `assistant_edit`; conventions `docs/conventions/page.md`, `voice.md`, `assistant.md`, `review.md`, `core.md`;
+tests `tests/test_calendar_more_page.py`, `test_calendar_edit_page.py`, `test_calendar_talk_page.py`, `test_screen_voice.py`, `test_screen_day_view.py`, `test_assistant_edit.py`). Two tracks joined by one optional field of the say route. Nothing is paid
+beyond what a voice sentence already costs, no Claude run kind is new, no Settings key is new, there is no change to data, and one additive column (`aloud_turns.screen_json`, below). Review aloud is untouched: its fixed table, its
+recordings and its one-item rule answer word for word as before (`aloud/turns.py` and every frozen file are not edited).
+- **The tabs and the header.** The Calendar tab is second, between Today and Review (`index.html` and `api.PAGE_TABS`: Today, Calendar, Review, Chat, Search, Timeline, Projects, Stats, Log, Settings). The header no longer shows the date
+  (the `today-label` element and the line that filled it are gone).
+- **Lines and the typed overflow.** A Month cell and the strip above Week and 3 days name their lines in the order due dates, plans, events, then finished and created (`calLines`, `calCut`), cut at the cap, and say what was cut by kind
+  (`hidden`: due, planned, events, rest). The overflow is a button per kind, in that order: "+N due", "+N planned", "+N events" ("+1 event") each list that day's items of that kind in the pop-up frame, as a count does (`data-cal-count`,
+  every item of the kind and not only the hidden ones); "+N more" (finished, created and the strip's reminders) opens the Day view. A hidden reminder line of the strip counts in "+N more".
+- **The pop-up and Day view's cards.** An open task's buttons are Done (one click, left out once a Done or Drop is staged), Edit, Move plan… / Plan for…, Open; a closed task has Open only. Edit opens a menu under the buttons: Due date…,
+  Reminder…, Pin to Top (Unpin when pinned), Snooze to tomorrow, Drop (last; it lets the pop-up go as Done does; Pin and Snooze leave it open and show "Pin to Top · staged" or "Snoozed until {day} · staged"). Due date… and Reminder… open
+  the row's own forms in place (`dueForm`'s controls with only a pressed Soft or Hard sent and Remove due date only with a due date; the reminder form's `stageReminder`, its time 09:00 on the pop-up's day when that day is after today,
+  else tomorrow 09:00), one form at a time, and opening one pins the pop-up. The Due row's value and the Reminder row's value are buttons that open the same forms; an open task with no due date has a row "Add a due date", one with no
+  waiting reminder "Add a reminder". A staged due date, reminder, pin or snooze is laid over the pop-up and the cards at once. A Day card has the same buttons and its forms stay the card's when a pop-up opens for its task
+  (`cal.formIn`). While a form is open the page holds its redraws, and what is typed is kept across an answer. On a phone the pop-up is the sheet, with the menu and the forms inside it.
+- **Selecting a day (desktop).** A click on a Month cell's own space, on a Week or 3 days header beside its Day button, or on a strip's own space selects that day (ringed, `aria-pressed`); a second click lets it go; the day's number still
+  opens the Day view; the selection is forgotten when the span no longer holds it, and it sends nothing. In Year nothing is selected. On a phone the day drawn selected (`cal.sel`) is the one the screen names.
+- **Talk on the tab.** `ALOUD_TALK_TABS` gains `'calendar'`; the Talk button and the stack are drawn there, the stack in its 340 px column beside the calendar from 1280 px and above it from 861 to 1279 px. In Assist mode the task Talk
+  brings into focus is the pinned pop-up's open task (`calTalkTask`), never a row left open on another tab. While a session talks, "Not on a day yet" is drawn folded unless he unfolded it during that session (`cal.talkFold`); his own
+  fold choice comes back when the session ends. What the voice stages is drawn at once, also while Talk's typed box holds the page (the tray's redraw asks `calRedraw`). The three edits of the frozen voice controller are declared as three
+  `EQUIVALENT` entries of the parity net.
+- **The screen in a turn.** `POST /api/aloud/say` takes an optional `screen`: `{from, to, day}`, ISO days, `from <= to`, at most 400 days apart, `day` null or inside the span; anything else is the route's one refusal (`SAY_ONE`). It
+  is sent only by an Assist-mode turn from the Calendar tab with no task page over it and an answer drawn (`calScreen`): `from` and `to` are the span, `day` the first of the selected day, a pinned pop-up's day, Day view's day, else null.
+  A turn from any other tab is byte for byte as before. The server keeps it for a spoken or typed turn only (a tap keeps none), passes it to the matcher in Assist mode alone, and writes it, when a sentence is handed to Claude,
+  on that Claude turn's own row, `aloud_turns.screen_json` (an additive column; **not** the session's row, because a column of `aloud_sessions` changes the row a start returns and the golden walk records it). It stays as long as the
+  turn's row does, as `heard` does; the turn's tools read it by the turn's number (`assist.screen_of`).
+- **Fixed phrases (Assist mode, and only on a turn that carries a screen).** "this day", "that day", "the day on screen" stand where `<day>` stands ("plan it for this day", "move it to this day", "later this day", "I meant this day") and
+  where `<window>` stands; "on screen", "the days on screen", "these days" stand where `<window>` stands ("what's due on screen", "what's planned on screen"); a window's day word may carry a leading "on" ("what's on this day"). Off the
+  Calendar tab no screen is sent and these words are not fixed phrases: they reach Claude as every sentence does, who may know the day from the talk so far. Review mode never reads one. Three refusals are said in fixed words: "No day
+  is selected on the calendar." (a screen with no day; nothing is staged), "The calendar is not on the screen." (reached only through the model's own view call, which carries no screen) and "That day has passed." (an ask for a passed
+  day or a span wholly passed; a span that began before today is read from today). A plan for a passed or too distant day is refused in the plan's own words (`plans.PAST`, `plans.FAR`), a due move by the rule "move it to <day>" has, and
+  a compound ("plan the second one for this day") with no day is refused before the focus moves.
+- **The view `day`** ("what's on this day"; the nineteenth view, Assist mode only; one window of one day, a span is `no_window`). It lists the open tasks due that day (by `definitions.due_day`, whatever their class), then those planned
+  that day and not already listed, Later ones left out and counted, and it carries that day's stored calendar events (`calendar_view.events_in`, empty when `sources.calendar.enabled` is off, a declined event left out). The voice says the
+  events first, on the first page only: "Five events, “Seminar” at 9 AM, “Office hours” at 11 AM, and three more. Four due or planned on Monday." Each title is someone else's text: cleaned as a mail's subject is (HTML tags, brackets, an address,
+  a link, a stop or colon inside it turned to a space, no sentence dropped), quoted, cut at twelve words and sixty characters, commas out; an event whose title cannot be said is not named but is counted in the total and in "and N more"
+  ("One event." or "{n} events." when none can be named); the sentence never passes one clip (600 characters), and a long one names five, then three, then one event before any task name is dropped. The answer is marked as holding
+  others' words. "What's on" with any other window answers `due` as before. A stepped list says the count and the first task only (OPEN_POINTS).
+- **What Claude is told.** The Assist message gains `screen` ({from, to, day}) only when the turn has one, so a turn without it is the message it was; `prompts/assistant.md` gains four lines for the screen (what it is, that "this day" is
+  `screen.day` and "on screen" the span, that those words may be passed to a view, that with no `screen.day` it asks which day) and four for `assistant_edit`. The model's own view call reads the turn's screen the same way
+  (`assistant_view`, and the server's second read of it). The voice guide lists "plan it for this day", "what's due this day", "what's planned on screen", "what's on this day" and Claude's own way ("move everything I planned for Friday
+  to Saturday"), the screen ones only in a state that carries a screen.
+- **Changes on named tasks: `assistant_edit`** (Assist mode and Talk only; listed after the 31 beside the stats tool, never in the connector's or the skill's list). `edits` names up to ten tasks by number, each with the changes
+  `focus_edit` takes in Assist mode; `planned_on` with `changes` takes every open task planned for that day (as applied, so a staged plan counts); either or both, at most ten tasks in all, each named once and open as it will be after
+  Apply. Every value is checked by `focus_edit`'s own functions (`review_mcp._edit_ops`, shared by both; a due date or a reminder by the rule's `plan`), a plan on the owner's day. It stages all or nothing in one tray write, origin
+  `assistant`, never applies, never needs the tasks heard, never moves the focus. A task the model names must be one Factotum gave it in this session (`not_seen`). One staged call a turn (a refused call does not use it up). It is refused
+  in Review mode and in a turn that opened in Review mode, with the file-only switch off ("Changing tasks by name is switched off."), from a turn no longer the newest, and in a turn that read someone else's words through a fetching tool
+  (mail, Slack, Discord, a web lookup, one of his sources, a Plaud recording, the live calendar tool): "I read someone else's words in this turn, so nothing was staged. Say the change again."; reading a task or a view does not
+  refuse it. Refusals are Factotum's fixed sentences after the model's words and name no task and repeat no value: "That is more than ten tasks. I can change ten at a time.", "No open task is planned for {day}.", "One of those tasks is
+  not open, so nothing was staged.", "A task was named twice, so nothing was staged.", "No change was named, so nothing was staged.", "Each task is named by its number with its changes, so nothing was staged.". A call that changes
+  nothing is "That's how it is already; nothing was changed." and writes nothing. When it replaces a change he made on the page, Factotum says once "This replaces a change you made on the page."
+- **The read-back and undo.** Factotum reads the call back in its own words after whatever Claude said, from the tray's rows and the tasks' stored names: one task "Staged for <name>: <changes>."; several "Staged for N tasks.", then "<name>:
+  <changes>." for the first four, "And N more, in the tray." beyond, then "Say apply to save them, or undo to take them back." Each line is held to 140 characters and a name to 60, so the closing sentence is never dropped. The call is ONE
+  act: "undo" (the fixed phrase, which needs no focus) or the model's own take-back takes every row of it back at once, while it is still the tray's newest write, and says it once ("Taken back for <name>: <changes>." or "Taken back the
+  changes to {n} tasks."). Undo does not restore a row of his own the call replaced (OPEN_POINTS), and the model's take-back needs a heard focus as `focus_undo` always did. The model's `add_task` in the same turn leaves the read-back
+  and the one undo whole.
+- **The switch.** `assistant.edit_named` is a file-only key, in the three YAML files as true; absent is on; only the boolean true is on when written (`false`, a string or a number is off). It is not a Settings key and has no entry in
+  `DEFAULTS` or `ON_WHEN_NEW`; a process started with it off is not offered the tool.
+- **What the build changed from the design.** The screen is on the turn's row, not the session's (L7, §5.1). Screen words are fixed phrases only when the turn carries a screen (§5.2). The multi-task tool is refused after a turn that read
+  others' words through a fetching tool, which `focus_edit` is not (§5.5), and after a turn that opened in Review mode. Year selects no day. Four sentences the design did not name were added ("One event.", "{n} events.", the refusal for
+  a call of another shape, "Taken back the changes to {n} tasks."). Two older lines of the prompt were reworded to name `focus_edit` and `focus_decide` so they no longer contradict `assistant_edit`.
+- **Pins moved on purpose** (each edited in place with a dated comment): the order of the tabs; the count of the calendar's layout rules (the CSS `:has` count); the pop-up's bare rows; `ALOUD_TALK_TABS` and the tab sets of
+  `tests/test_settings_nav.py`; the views' count 18 to 19; the prompt's line count; the Assist-only extra tools (38 to 39 where counted); `PROBLEMS`; the exact `aloud_turns` columns in `tests/test_aloud_session.py` and
+  `tests/test_holding_cards.py`; the not-migrated message that names the column. No `tools/list` hash, byte pin or statement count of Review moved and no frozen file was touched.
+
 ## 6. Inputs (each with an `enabled` flag)
 
 **Plaud.** IMAP IDLE on the account with the `plaud_trigger` role (Mailbird has no push), a thread in
@@ -4483,7 +4550,7 @@ lines and a link to the preview. **Log**: the highlight runs, the reminder, `pub
 
 **The Calendar tab** (built 2026-11-28, stage 2 of three; design `docs/superpowers/specs/2026-11-28-calendar-and-planned-day-design.md` §6; `factotum/calendar_view.py`, `api.py` `GET /api/calendar`,
 `web/app.js` `CAL_WORD`, `cal`, the `cal…` functions, `renderCalendar`, `wireCalendar`, `app.css` `.cal…`; `tests/test_calendar_route.py`, `tests/test_calendar_page.py`; the events are in §4 and §6). A picture of
-deadlines, of when work arrived, and a tool for deciding which day work happens. Nothing is paid and nothing is spoken: no Talk on the tab (`ALOUD_TALK_TABS` is unchanged), and no write route.
+deadlines, of when work arrived, and a tool for deciding which day work happens. Nothing is paid and nothing is spoken, and there is no write route; (as built 2026-11-29: Talk is drawn on the tab since the calendar's Edit menu and Talk release, the section above).
 - **The route.** `GET /api/calendar?from=&to=&detail=days|counts`: `calendar_view.read` on a `query_only` connection of its own in one read transaction (so the tray's revision and the rows are one snapshot),
   never `commit_lock`, never Google, never 401, 403 or a redirect. A GET, so it is in neither `PRESS_ROUTES` nor `NOT_PRESS`. The span is at most 400 days; a missing or bad day, a `from` after `to`, a span
   over 400 days or another `detail` is a 400 with its sentence (`calendar_view.WORDS`). **`detail=days`** answers `{from, to, today, detail, rev, week_start, events_on, kept, days, tasks, unplanned}`: `days` holds
@@ -4504,7 +4571,7 @@ deadlines, of when work arrived, and a tool for deciding which day work happens.
   On the page the start day draws it as a block to the grid's end; every later day draws it as a line of the "all day" strip (the title alone, with "until HH:MM" at the right on its end day), never a block and never
   widening the grid; Month and the phone's lists say the same; its pop-up shows its true start and end whichever day's line opened it. Reminders: the waiting reminders of open tasks. A staged plan, clear,
   Done and due date are laid over the answer and marked (`staged`, `gone`), by the server and again by the page (`calLay`) at once, so a drop shows where the task landed before any answer.
-- **The tab.** The tenth, after Timeline, at `/calendar`. It opens at today, at the zoom and pills last used in this browser (`localStorage` key `factotum.calendar`: zoom, pills, Year's pills, the panel's fold,
+- **The tab.** The tenth, after Timeline, at `/calendar` (as built 2026-11-29: the second, between Today and Review). It opens at today, at the zoom and pills last used in this browser (`localStorage` key `factotum.calendar`: zoom, pills, Year's pills, the panel's fold,
   the week start); the first time Month with Due, Planned and Events named and Created and Finished counted. The bar: ‹ Today ›, the span in words, the zoom control (Day, 3 days, Week, Month, Year), the five pills with
   the legend "✓ named · # counted" (Year's own, "✓ shaded · # left out"; the Events pill only when the calendar is on). **The keys** (only on the tab, with nothing open and no box focused): ← → move, Home is Today
   (`t` is a row key), 1 to 5 choose the zoom, Esc closes the pop-up. Month is five weeks (the week before today's, today's and three after; the arrows move four); Week and Day and 3 days move by their span; Year by a year.
@@ -4519,7 +4586,7 @@ deadlines, of when work arrived, and a tool for deciding which day work happens.
   line with 🔔, a timed due date a red or amber line at its minute). **A due date with a time, or a reminder, outside 07:00 to 21:00 is drawn in the all day strip with its time at the right**; only an event outside
   those hours widens the grid (for the whole view), because a 23:59 deadline grew the grid to 24:00 inside a box that opens at 07:00 and put the line out of sight. The grid keeps the minute at its top across redraws of the
   same view. 3 days draws the whole name and a second line (the project and the task's other date). *Day*: the hour grid beside one card per task, whose heading names every kind and time it has that day, with the whole
-  name, project, number, origin, dates, why now, links, next reminder, where it stands, and Done, Move plan… and Open; the first twelve cards, then "+N more" which shows the rest in place without a fetch. *Year*: twelve small
+  name, project, number, origin, dates, why now, links, next reminder, where it stands, and Done, Move plan… and Open (as built 2026-11-29: Done, Edit, Move plan… / Plan for…, Open); the first twelve cards, then "+N more" which shows the rest in place without a fetch. *Year*: twelve small
   months, each day a square shaded in four steps (a teal ramp ahead, a grey one behind), a red dot on a hard due date, each month's total ("{n} behind", "{n} ahead", the current month both). **Year keeps its own remembered pills**
   (`cal.yearPills`): Due, Planned, Created and Finished shaded and Events left out first, because with the other zooms' defaults the past is blank (a weekly class shades every day alike).
 - **The Top list is not drawn on this tab** and the calendar takes the whole width: a CSS rule keyed on the tab's own container (`main:has(#panel .cal)`), inside an `@supports selector(...)` block, so a browser

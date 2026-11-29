@@ -3508,6 +3508,80 @@ and the first time he says "plan it for Friday" at a real focus. The sentence pa
 5. **By a sentence** (both modes, sentences on): "Staged: planned for Friday, November twentieth." read from the tray, never in Claude's words; at a Review item the question comes back, as the plan decided nothing.
 6. **Nothing else changes**: a session in which nobody says "plan", and a database with no plans, answer word for word as before.
 
+**This release: the calendar's Edit menu and Talk on the Calendar tab (built 2026-11-29, branch `calendar-more` with the voice's track merged in; design `docs/superpowers/specs/2026-11-28-calendar-edit-and-talk-design.md`, plan
+`docs/superpowers/plans/2026-11-28-calendar-edit-and-talk.md`).** The Calendar tab becomes the second tab and the header no longer shows the date; a task's pop-up and Day view's cards have Done, Edit, Move plan… / Plan for… and Open,
+with Edit opening Due date…, Reminder…, Pin to Top / Unpin, Snooze to tomorrow and Drop, and the due and reminder forms open in place; Month's cells and the strip above Week and 3 days list due dates, then plans, then events, with a typed
+overflow ("+N due", "+N planned", "+N events", "+N more"); a click on a day selects it; Talk and its stack are drawn on the Calendar tab and each Assist turn sent from it carries the calendar's screen; by voice "plan it for this day",
+"what's due on screen", "what's on this day" and "move everything I planned for Friday to Saturday" now work in Assist mode. **What ships:** code, the page (`app.js`, `app.css`, `index.html`), four prompt lines for the screen and four
+for the multi-task tool, and the voice guide's entries. **Nothing is paid beyond what a voice sentence already costs** (no Claude run kind, no budget, the existing `aloud-turn` line), **there is no Settings key**, **there is NO data change
+and ONE additive column**: `aloud_turns.screen_json` (TEXT, in `db.MIGRATIONS`, created at the start by `init_db`; no version bump, `PRAGMA user_version` stays 3). **The previous build serves the migrated file**: it never names the
+column, so the back-out needs no restore. `__main__._not_migrated` now also names `aloud_turns.screen_json` for an older file. A backup is taken first all the same (the habit, and the only change to the file is the column).
+**No connector's or skill's tool list changed: nothing to upload** (`assistant_edit` is Assist mode's only and in neither list, as the stats tool is; `tests/test_assist_schema.py` pins both lists byte for byte). The page reloads and a live voice
+session ends at the restart.
+
+**FOR THE OWNER: your file.** One optional file-only key, `assistant.edit_named: true`, under `assistant:` in `config/factotum.yaml` (the example file shows it). **Nothing needs adding**: absent is on, as the assistant itself is. Set it
+`false` to take the multi-task tool away (Claude then changes only the task in focus, as before); only the boolean `true` is on when written. What you can now say, in Assist mode with Talk on the Calendar tab: **"plan it for this day"**,
+**"move it to this day"**, **"what's due this day"**, **"what's planned on screen"** and **"what's on this day"** (it says the day's events first, then what is due or planned), where "this day" is the day you selected, else the pop-up's day,
+else Day view's day, and "on screen" is the days drawn; and, by a sentence to Claude, **"move everything I planned for Friday to Saturday"** or **"I learned something new about the poster task, change it to match"** (up to ten tasks; Factotum reads
+every change back and nothing is saved until you say apply). Off the Calendar tab these words go to Claude as before.
+
+**Before the deploy.** The usual two checks: no Claude run in flight (`ps -eo pid,args | grep '[c]laude -p'`, ONE look) and no local hand-off live (`curl -s http://127.0.0.1:8750/api/handoff/live` lists none) unless linger has been seen;
+and a backup through the backup API (the source opened read-only) into `data/backups/`, checked to open at version 3.
+
+**The deploy.** The release changes no data, so there is no stop-first rule. The one guarded line of "The deploy, step by step" (the merge pinned to the reviewed commit, its full SHA, never the branch name, and the restart on ONE guarded line,
+written out above for "This release: hand-off approval" and used as it stands for the release sections since) is a step to be run as it stands. `CHECKOUT` is the main checkout the service runs from and `DB=$CHECKOUT/data/factotum.db`; check
+that the main checkout is clean and at the deployed commit (`c9cae66` or what followed it) and that the reviewed commit follows it, then run the line pinned to `<the lead fills the commit>`. **Not yet deployed** (written at the build; the lead
+edits this paragraph at the release with the commit, the time, the backup's name and what the after-checks showed).
+
+**After the deploy** (all GETs and read-only queries; nothing writes):
+
+- `systemctl show -p MainPID -p NRestarts -p ActiveState factotum`: a new PID, `NRestarts` one higher, `active`, the same PID 20 s later; `journalctl -u factotum -n 30 --no-pager`: "Application startup complete" and no `Traceback`.
+- `PRAGMA user_version` is still `3` and the column is there: `.venv/bin/python -c "import sqlite3;c=sqlite3.connect('file:$DB?mode=ro',uri=True);print(c.execute('pragma user_version').fetchone()[0]);print([r[1] for r in c.execute('pragma table_info(aloud_turns)')][-1])"` prints `3` and `screen_json`.
+  `curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8750<route>` prints `200` for `/api/tasks`, `/api/lists`, `/api/review`, `/api/tray`, `/calendar`, `/api/calendar?from=<a Monday>&to=<the Sunday>` and `/api/voice/guide`.
+- The Calendar tab is second: the tabs along the top of the page read Today, Calendar, Review, Chat, Search, Timeline, Projects, Stats, Log, Settings in that order, and the header shows no date (`curl -s http://127.0.0.1:8750/ | grep -c today-label` prints `0`).
+- `/api/aloud/say` refuses a malformed screen: on a COPY (`serve --port 8751 --no-scheduler --no-claude`, never the live service) a `POST /api/aloud/say` with `Content-Type: application/json` and a body of `{"session_id": 1, "seq": 1, "front": "",
+  "text": "what's due", "screen": {"from": "2026-12-05", "to": "2026-12-01", "day": null}}` answers 400 with the route's one refusal ("Send one of pcm, text or answer."), the same as for any other malformed optional field.
+- The guide: `GET /api/voice/guide` (the route `/help/voice` reads) lists "plan it for this day", "what's due this day", "what's planned on screen", "what's on this day" and "move everything I planned for Friday to Saturday"; the first
+  four are listed in a state that carries a screen.
+- The new view, read-only: `.venv/bin/python -m factotum view day --window friday --say` (never migrates) prints the sentence the voice would say, events first when the calendar is on.
+- By your own hand, the steps that write (each on a task you can spare): on the Calendar tab open a task's pop-up, Edit, Due date…, Set; the tray holds `<id>:due`; Apply and Undo take it away. Start Talk on the tab, select a day and say
+  "plan it for this day": it says "Staged for <name>: planned for …" and the day is drawn planned at once; "undo" takes it back.
+
+**Back out** if something is wrong after the start. ONE step FIRST: no Claude run in flight (`ps -eo pid,args | grep '[c]laude -p'`, one look). THEN the previous commit and a restart: `git -C "$CHECKOUT" status --porcelain` (it must
+print nothing), `git -C "$CHECKOUT" reset --hard c9cae66` (the commit the service ran before this release, or the commit it was at if a later one was deployed first), then end the service's main PID on the guarded line. **The backup is not
+needed**: the build before reads the migrated file unharmed (the column is NULL for every turn and is never read), and the tray rows this release stages are `<id>:plan`, `<id>:due`, `<id>:r` and the like, which every earlier build reads.
+Only if the file itself were damaged: stop the service first, restore the backup taken before the deploy, then start it. The page goes back to the tab order, Month's single "+N more" and a pop-up with Done, Move plan… and Open; the voice
+goes back to not knowing a screen, "what's on this day" and `assistant_edit`. A live session ends at the restart.
+
+**The checks of this release** (2026-11-29; what the lead saw; the lead fills this block at the release).
+
+**The suite's whole runs.** The baseline, `c9cae66`: **6809 passed, 2 skipped**. On `b160700` (both tracks merged, first whole run, `-n 8`): **6942 passed, 4 failed, 2 skipped** in 11 min 15 s; the four were pins the work moved on purpose
+(the calendar CSS's `:has` count, `aloud_turns.screen_json` in two `tests/test_holding_cards.py` tests, and a key of `mcp_server.py` tripping a Review pin that V3's fix round renamed), fixed. On the final head: <the lead fills the final count>.
+The protected files (`tests/golden/`, `tests/frozen/`, `tests/js/`, `tests/review_parity.py`, `tests/review_said.py`, `factotum/aloud/turns.py`, `tests/test_aloud_page.py`) are untouched; the said recording and the golden walk pass unedited;
+`tests/test_aloud_page_parity.py` gained three `EQUIVALENT` entries and nothing else.
+
+**The look in a browser** (the lead, on a backup-API copy, headless; screenshots hold real task text and are deleted after the release): 1440 px Month, the pop-up, the Edit menu, the due form, the reminder form, a picked day, Week, 3 days and
+Day; a REAL Assist session started on the check server (fake microphone, a typed "what's due this week"): the columns `1048px 340px`, "Not on a day yet" folded, unfolding not saved, the panel back when the session stops; 1100 px: the stack above
+the calendar in one column; 390 px touch: the tabs Today, Calendar, Review, the sheet's menu and both forms, every control 44 px high.
+
+**The free rehearsal** (a real Assist session on a copy, typed turns from the Calendar tab, no `--sentences` for the fixed phrases): "what's on this day" said five events (three named, "and two more") then four due or planned; "what's planned
+on screen" read from today to the span's end; "what's due on this day"; "the first one"; "plan it for this day" staged `<id>:plan` for the picked day and "undo" took it back; with no day picked it said "No day is selected on the calendar.".
+It found one fault, fixed in 811eaa0: a change the voice staged was not drawn on its day while Talk's typed box held the page.
+
+**The paid check** (the lead, on a copy, ceiling $1.00 in all): <the lead fills: what was run, the cost, the tray rows>. Planned: a plan for "this day", "what's on this day", a named task changed, and Friday's plans moved to Saturday by a sentence.
+
+**What cannot be rehearsed free, said plainly:** his own voice through the real speech models and his phone (a test never loads the models); the tab and the Edit menu on his phone and in the installed app; dragging a chip with a real mouse;
+and the first time he talks on the Calendar tab at real tasks.
+
+**What you will hear** (each sentence checked against the code of this release):
+
+1. **"What's on this day"**: "Five events, “Seminar” at 9 AM, “Office hours” at 11 AM, “Group lunch” at noon, and two more. Four due or planned on Monday." followed by the tasks; with the calendar input off no event is mentioned; an event that
+   cannot be said is counted ("One event.") and never named.
+2. **"Plan it for this day"** and **"move it to this day"**: as "plan it for Friday" does, on the day selected; with none selected "No day is selected on the calendar."; a passed day "That day has passed." or the plan's own sentence.
+3. **A sentence to Claude that changes tasks by name**: Factotum says after Claude's words "Staged for <name>: <changes>." for one task, or "Staged for three tasks." then each task's line and "Say apply to save them, or undo to take
+   them back."; "undo" takes the whole call back ("Taken back the changes to three tasks."). A turn that read someone's mail, a message or a web page first says "I read someone else's words in this turn, so nothing was staged. Say the change again."
+4. **Nothing else changes**: Review aloud answers word for word as before, and a turn sent from any other tab is the request it was.
+
 ## 19. Notifications from the app
 
 Factotum can send reminders and the evening review nudge as its own notifications, to every device

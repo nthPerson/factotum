@@ -67,7 +67,7 @@ Owner's (O) and the lead's (L).
 | L4 | Drop lets the pop-up go as Done does; Pin and Snooze leave it open and show what was staged. |
 | L5 | Day view's cards share the pop-up's buttons, so they gain Edit and its forms under the card. |
 | L6 | A hidden reminder line of the strip counts in "+N more". |
-| L7 | The screen travels as one optional field `screen` of `POST /api/aloud/say`, sent only from the Calendar tab. Nothing is stored about the screen except on the live session's row for the turn's own tools. |
+| L7 | The screen travels as one optional field `screen` of `POST /api/aloud/say`, sent only from the Calendar tab. Nothing is stored about the screen except on the live session's row for the turn's own tools (as built: on the Claude turn's own row, `aloud_turns.screen_json`, and kept as long as that row is). |
 | L8 | A selected day that has passed: a plan is refused in the plan's own words (`plans.PAST`), a due move follows the rule "move it to <day>" has today, and an ask answers "That day has passed." A span that began before today is read from today. |
 | L9 | The multi-task tool is new and separate (`assistant_edit`); `focus_edit` and its guard are not loosened. It refuses whole: one bad entry stages nothing. It is one act for "undo". |
 | L10 | A file-only switch `assistant.edit_named` (on when absent, as the assistant itself is) turns O10 off. |
@@ -158,7 +158,7 @@ apart) and `day` (null, or an ISO day from `from` to `to`). Anything else is `SA
 fields. It is kept only for a spoken or typed turn of a session in Assist mode.
 
 It travels `aloud_say` → `aloud_core.turn` → `assist.take` → `_T.screen` → `MatchState.screen`, and is written to the
-live session's row (`aloud_sessions.screen_json`, an additive column) when a sentence is handed to Claude, so the
+live session's row (`aloud_sessions.screen_json`, an additive column; as built: the Claude turn's own row, `aloud_turns.screen_json`, because a column of `aloud_sessions` changes the row a start returns and the golden walk records it, and it stays as long as the turn's row does) when a sentence is handed to Claude, so the
 turn's tools read the same value. A turn without the field clears it.
 
 ### 5.2 Fixed phrases (O8), Assist mode only
@@ -173,7 +173,7 @@ Screen-day words: "this day", "that day", "the day on screen". Screen-span words
 - "what's on this day" (the row "whats on <window>" with a screen-day word) answers the new view `day`; with any
   other window it answers `due` as today.
 
-None of these words is tried in Review mode. Each new phrase has its entry in the voice guide.
+None of these words is tried in Review mode. Each new phrase has its entry in the voice guide. (As built: the words are fixed phrases only when the turn carries a screen; off the Calendar tab they reach Claude as before, so "The calendar is not on the screen." is reached only through the model's own view call, and the guide's screen entries run only in states that carry a screen.)
 
 ### 5.3 The view `day` (O8, L11)
 
@@ -208,7 +208,7 @@ A new tool for a session in Assist mode, `assistant_edit`:
 - The rows are written to the tray in one write, origin `assistant`, and noted as the session's own doing; the call
   is ONE act: "undo" takes every row of it back.
 - One `assistant_edit` a turn. It does not need the tasks heard and does not move the focus. It is refused in Review
-  mode, with the switch off, in a turn that read others' words where `focus_edit` would be refused, and from a turn
+  mode, with the switch off, in a turn that read others' words where `focus_edit` would be refused (as built: refused after a read of others' words through a fetching tool, mail, Slack, Discord, a web lookup, a source, a Plaud recording or the live calendar tool, which `focus_edit` is not, and refused in a turn that opened in Review mode), and from a turn
   that is no longer the newest.
 - Factotum reads it back, in its own words, after whatever Claude said: one task "Staged for <name>: <changes>.";
   several "Staged for N tasks." then "<name>: <changes>." for the first four, "And N more, in the tray." beyond, and
