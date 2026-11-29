@@ -2142,7 +2142,7 @@ he means to work on it, set from Review, the editor, a row, the add line, a comm
 - **Words in the tray, History and the Log**: "Task-N planned for Mon Nov 30" staged; History "Planned for Mon Nov 30." and "Its plan cleared."; the Log "planned for Mon Nov 30" and "its plan cleared".
 - **What nothing does.** A plan does not ping (a reminder is how to be pinged at an hour), is not in the Notion mirror, the planner's input, Search's index or Stats, and no paid run reads or writes it.
 
-**The plan by voice, stage 3 of three** (built 2026-11-28, not yet released; design `docs/superpowers/specs/2026-11-28-calendar-and-planned-day-design.md` §7 and C13; plan `docs/superpowers/plans/2026-11-28-plan-by-voice-stage-3.md`;
+**The plan by voice, stage 3 of three** (2026-11-28; design `docs/superpowers/specs/2026-11-28-calendar-and-planned-day-design.md` §7 and C13; plan `docs/superpowers/plans/2026-11-28-plan-by-voice-stage-3.md`;
 `factotum/spoken.py` `plan_fact`, `views.py` `planned`, `aloud/match.py`, `aloud/assist.py`, `aloud/confirm.py`, `aloud/guide.py`, `review_mcp.py` `plan_entry`; conventions `docs/conventions/voice.md`, `assistant.md`,
 `review.md`; tests `tests/test_plan_voice_hear.py`, `test_plan_voice_edit.py`, `test_plan_voice_fast.py`). A plan is heard in a task's line and on Review's card, asked for in Assist mode, and set by a fixed phrase there or
 by a sentence Claude reads in either voice mode. It needs only stage 1. Nothing is paid beyond the existing `aloud-turn` budget, no Claude run kind is new, no table, config key, connector or skill changed, and `aloud/turns.py`
