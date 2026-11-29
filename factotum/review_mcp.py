@@ -181,7 +181,8 @@ SAID = {
     "many_undone": "Taken back the changes to {n} tasks.",                                     # the builder's: "undo" of several tasks
     # V3's fix round (2026-11-29): the lead's ruling on others' words; the builder's one-act choice (an add and named changes are
     # never both in one turn); the owner's own staged row replaced, said once after the tasks
-    "many_read": "I read someone else's words earlier in this talk, so nothing was staged. Stop, tap Talk again, and say the change.",
+    "many_read": "I can change tasks by name only at the start of a talk, before a task, a list or someone else's words come up. "
+                 "Close what is open, stop, tap Talk again, and say the change.",      # the whole-stage fix pass: the rule as it is
     "many_added": "A task was added in this turn, so nothing was staged. Say the change again.",
     "many_replaced": "This replaces a change you made on the page.",
 }

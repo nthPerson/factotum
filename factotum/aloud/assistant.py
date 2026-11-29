@@ -1354,8 +1354,8 @@ class Assistant:
                 conn.close()
             if fail is None and ids:
                 self._seen(t.sid, ids)                           # in a short write of its own, before the line is written
-            if fail is None and fed:
-                self._fed(t.sid, t.seq)                          # V3's security round: likewise, before the line is written
+            if fail is None and fed and t.assist_ok:             # a session that can be in Assist mode only (the fix pass): a
+                self._fed(t.sid, t.seq)                          # Review-only session's turn writes and risks nothing more
             if fail is None:
                 speaker = threading.Thread(target=self._speak_loop, args=(t,), daemon=True, name="aloud-assistant-say")
                 speaker.start()

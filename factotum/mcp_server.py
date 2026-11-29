@@ -2950,10 +2950,17 @@ def _assist_undo(ctx: Context, args: dict) -> dict:
     today = _rv._today(ctx)
     from .aloud import assist
     with _rv._tx(ctx) as w:
-        named = assist.undo_named(w, ctx.session_id, today, origin=ctx.source)     # calendar edit and Talk: the session's newest
-        if named is not None:                                    # act, a call of assistant_edit still the tray's newest write,
-            return {"status": "undone", "say": named, "whole": True}               # is taken back whole (never without one)
-        if not any(m.get("decides") == foc["key"] for _, _, m in tray.read(w)["entries"]):
+        rows_ = tray.read(w)["entries"]
+        la = assist._last_act(w, ctx.session_id)
+        after = int(la.get("rev") or 0) if isinstance(la, dict) and la.get("kind") == "named" and type(la.get("rev")) is int else None
+        own = any(m.get("decides") == foc["key"] for _, _, m in rows_) or (after is not None and any(
+            k.split(":", 1)[0] == str(foc["task_id"]) and m.get("origin") == "assistant" and int(m.get("rev") or 0) > after
+            for k, _, m in rows_))                               # the focus's own: a decision on it, or a row of it the model staged later
+        if not own:                                              # calendar edit and Talk (the whole-stage fix pass): only then is the
+            named = assist.undo_named(w, ctx.session_id, today, origin=ctx.source)     # session's newest act, a call of assistant_edit,
+            if named is not None:                                # taken back whole; never in place of the focus's own
+                return {"status": "undone", "say": named, "whole": True}
+        if not any(m.get("decides") == foc["key"] for _, _, m in rows_):
             return {"status": "nothing", "say": ASSISTANT_SAID["nothing_undone"]}
         try:
             walk.decide(w, ctx.cfg, today, foc["walk_id"], foc["key"], "undecide", origin=ctx.source, by=ctx.driver)
@@ -3311,18 +3318,32 @@ _STRANGER_PARTS = ("say", "why", "evidence", "links")    # a spoken entry's part
                                                          # from_others: a sender, a subject, Slack text; a mail line; a reason)
 
 
-def _strangers(name: str, res) -> bool:
+def _strangers(name: str, res, conn=None) -> bool:
     """V3's security round: the result handed the model a stranger's verbatim text, read from the result itself, never the
     tool's name alone. A task's own fields as Factotum holds them (name, context, why now, dates, project, people's names,
     its links to other tasks) are not; these are: task_get's unjudged evidence, a link's label (a mail's subject, a
     recording's or an event's title) and a nearby task's shared label; a review entry's `from_others` naming `say`, `why`,
     `evidence` or `links`, or `text` on a card (`s:` ref or kind card: mail triage wrote it); what happened on the screen
-    (`elsewhere`: it names items, a card among them); a twin pair's reason; `data` beside `from_others` (a hand-off's report)."""
+    (`elsewhere`: it names items, a card among them); a twin pair's reason; `data` beside `from_others` (a hand-off's report);
+    and (the whole-stage fix pass) a `tasks_search` row's `snippet`, or a `tasks_query` row's `why_now` (its source read on
+    `conn`), of a task whose source is not the owner's own (OWN_SOURCES): its text was written from a stranger's words."""
     if not isinstance(res, dict):
         return False
     if name == "task_get":
         return bool(res.get("evidence")) or any(isinstance(x, dict) and x.get("label") for x in (res.get("links") or [])) \
             or any(isinstance(x, dict) and x.get("label") for x in (res.get("nearby") or [])) or bool(res.get("from_others"))
+    if name == "tasks_search":                               # the fix pass: a snippet of a task not his own (a mail's words)
+        return any(isinstance(x, dict) and x.get("snippet") and str(x.get("source") or "") not in OWN_SOURCES
+                   for x in (res.get("tasks") or []))
+    if name == "tasks_query":                                # its rows carry why_now verbatim; their source is read (`conn`)
+        rows_ = [x for x in (res.get("tasks") or []) if isinstance(x, dict) and x.get("why_now") and type(x.get("id")) is int]
+        if not rows_:
+            return False
+        if conn is None:
+            return True                                      # unknown: the stricter reading
+        ids = json.dumps([x["id"] for x in rows_])
+        return conn.execute(f"SELECT 1 FROM tasks WHERE id IN (SELECT value FROM json_each(?)) AND COALESCE(source, '') NOT IN "
+                            f"({', '.join('?' * len(OWN_SOURCES))}) LIMIT 1", (ids, *OWN_SOURCES)).fetchone() is not None
     if name == "twin_candidates":
         return any(isinstance(p, dict) and p.get("why") for p in (res.get("pairs") or []))
 
@@ -3365,7 +3386,7 @@ def _record(ctx: Context, name: str, rec: Record, args: dict, res) -> None:
         begin_write(w)
         F.seen(w, ctx.session_id, ids, how=f"tool:{name}")
         others = rec.others(res) if callable(rec.others) else bool(rec.others)
-        strangers = _strangers(name, res)                        # V3's security round: what the result itself carried
+        strangers = _strangers(name, res, w)                     # V3's security round: what the result itself carried
         others = others or strangers
         if not others and rec.by_source and ids:
             others = w.execute("SELECT 1 FROM tasks WHERE id IN (SELECT value FROM json_each(?)) AND COALESCE(source, '') NOT IN "
