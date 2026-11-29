@@ -112,11 +112,13 @@ def test_review_mode_never_tries_a_plan_row(projects):
 
 # --- before and after: Review's own tables, and the phrases that meant something else -------------------------------
 
-def _at_base(path: str, name: str, package: str):
-    """`path` as BASE has it, loaded beside today's as a module of `package` (skipped where that commit is missing)."""
+def _at_base(path: str, name: str, package: str, guard: str):
+    """`path` as BASE has it, loaded beside today's as a module of `package`; skipped where that commit is missing (a shallow
+    clone), the reason naming the guard that was not run against BASE (each test asserts its literal results first, so the
+    guard holds without git)."""
     r = subprocess.run(["git", "show", f"{BASE}:{path}"], cwd=ROOT, capture_output=True, text=True)
     if r.returncode != 0:
-        pytest.skip(f"{BASE} is not in this clone")
+        pytest.skip(f"{BASE} is not in this clone: {guard} was checked on its literal results only, not against {BASE}'s {path}")
     spec = importlib.util.spec_from_loader(name, loader=None)
     mod = importlib.util.module_from_spec(spec)
     mod.__package__ = package
@@ -145,12 +147,25 @@ def _script_lines() -> list[str]:
 
 
 def test_reviews_own_tables_are_as_at_the_base(projects):
-    old = _at_base("factotum/aloud/match.py", "factotum.aloud._match_before_plan_fast", "factotum.aloud")
+    now = datetime(2026, 11, 19, 8, 30)
+    opts = task_opts()
+    # the literal results, without git: Review's table answers its own words and none of the new ones
+    assert _plain(M.match("keep", options=opts, state="item", question=False, today=D, now=now)) == \
+        ("Match", dataclasses.asdict(M.Match("decide", option="keep", words="keep")))
+    assert M.match("later friday", options=opts, state="item", question=False, today=D, now=now) == \
+        M.Match("decide", option="later", day="friday", words="later friday")
+    assert M.match("next", options=opts, state="item", question=False, today=D, now=now) == M.Match("move", move="next", words="next")
+    assert M.match("yes", options=opts, state="item", question=True, today=D, now=now) == M.Match("yes", words="yes")
+    assert M.match("undo", options=opts, state="item", question=False, today=D, now=now) == M.Match("undo", words="undo")
+    for t in _review_phrases():
+        for st in STATES:
+            assert M.match(t, options=opts, state=st, question=False, today=D, now=now) is None, (t, st)
+    old = _at_base("factotum/aloud/match.py", "factotum.aloud._match_before_plan_fast", "factotum.aloud",
+                   "Review's own tables and answers as at the base")
     for name in ("COMMANDS", "SYNONYMS", "PHRASES", "TEMPLATE_WORDS", "FIXED", "YES", "NO"):
         assert getattr(old, name) == getattr(M, name), name
     lines = _script_lines()
     assert len(lines) > 20 and "keep" in lines and "later friday" in lines
-    now = datetime(2026, 11, 19, 8, 30)
     for opts in OPTION_SETS.values():
         for state in STATES:
             for q in (False, True):
@@ -164,9 +179,22 @@ def test_nothing_that_meant_something_else_is_taken_as_a_plan(projects):
     """Assist mode, BASE's matcher beside today's: every phrase that is not one of the new forms answers as it did; the new
     forms answered None at BASE (nothing meant them before); the planned views (Task 1, after BASE) are pinned literally above."""
     import datetime as _dt
-    old = _at_base("factotum/aloud/match.py", "factotum.aloud._match_before_plan_fast2", "factotum.aloud")
     now = _dt.datetime(2026, 11, 18, 10, 0)
     st = assist(projects, lst=dict(LIST3, view="due", takes_window=True))
+    # the literal results, without git: what these phrases meant before, they still mean
+    assert mi("move it to friday", st) == M.Ask("change", "move", day="friday", words="move it to friday")
+    assert mi("i meant friday", st) == M.Ask("change", "meant", day="friday", words="i meant friday")
+    assert mi("later friday", st) == M.Ask("change", "later", day="friday", words="later friday")
+    assert mi("drop the second one", st) == M.Ask("change", "drop", nth=2, words="drop the second one")
+    assert mi("the second one", st) == M.Ask("ref", "nth", nth=2, words="the second one")
+    for t, lead in (("add a task plan the party for friday", "add a task"), ("remind me to plan it for friday at nine", "remind me to")):
+        assert (mi(t, st).kind, mi(t, st).what) == ("capture", lead), t
+    for t, said in (("note that plan it for friday", "plan it for friday"), ("note that the plan changed", "the plan changed")):
+        assert (mi(t, st).what, mi(t, st).said) == ("note", said), t
+    for t in NOT_TAKEN + ("and plan it for friday", "and clear the plan", "clear the plan for me", "plan it for friday please now"):
+        assert mi(t, st) is None, t
+    old = _at_base("factotum/aloud/match.py", "factotum.aloud._match_before_plan_fast2", "factotum.aloud",
+                   "the Assist-mode phrases that meant something else, answered as at the base")
     texts = list(NOT_TAKEN) + ["add a task plan the party for friday", "remind me to plan it for friday at nine",
                                "note that plan it for friday", "and plan it for friday", "and clear the plan", "move it to friday",
                                "i meant friday", "later friday", "drop the second one", "pin the second one", "the second one",
@@ -237,8 +265,8 @@ def test_clear_the_plan(s, db, cfg):
     assert out.reply == ["That's how it is already. Nothing was staged."] and s.entries() == []
     s.say("plan it for monday")
     assert f"{TID}:plan" in _rows(s)
-    out = s.say("plan it for friday")                       # back to the plan it has: the staged row is taken out
-    assert out.reply == ["That's how it is already. Nothing was staged."] and s.entries() == []
+    out = s.say("plan it for friday")                       # back to the plan it has: the staged row is taken out, and said so
+    assert out.reply == [f"Taken back for {NAMES[TID]}: its plan left as it was."] and s.entries() == []
     out = s.say("clear its plan")
     assert out.reply == [f"Staged for {NAMES[TID]}: its plan cleared."]
     assert _rows(s)[f"{TID}:plan"][0] == RM.plan_entry(TID, None)
@@ -313,6 +341,126 @@ def test_i_meant_after_a_plan_corrects_the_plan_and_never_the_due(s, db, cfg):
     _list_on(s, db, 5)
     s.say("i meant saturday")
     assert _rows(s)["5:due"][0]["fields"]["due"] == "2026-11-21" and "5:plan" not in _rows(s)
+
+
+# --- fix round: "I meant" only while the plan is the newest thing on the tray; a barred task refused before the question;
+# a staged plan taken back said so -------------------------------------------------------------------------------------
+
+def _page_due(db, tid, day):
+    """A due date staged by a tap on the screen (origin page), under the editor's key."""
+    c = connect(db)
+    begin_write(c)
+    tray.write(c, [{"put": f"{tid}:due", "entry": {"task_id": tid, "op": "set", "fields": {"due": day}, "label": "due"}}], "page")
+    c.commit()
+    c.close()
+
+
+def test_i_meant_after_another_origins_tray_write_moves_the_due_as_before(s, db, cfg, tmp_path):
+    from test_mcp_assist import call, claude, ctx_of, end_claude
+    lst, key = _list_on(s, db, TID)
+    s.say("plan it for friday")
+    _page_due(db, TID, "2026-11-23")                        # the owner taps a due date on the screen
+    out = s.say("i meant tuesday")
+    rows = _rows(s)
+    assert out.turn["what"] == "meant" and rows[f"{TID}:due"][0]["fields"]["due"] == "2026-11-24"
+    assert rows[f"{TID}:plan"][0] == RM.plan_entry(TID, FRI)                 # the plan stays as staged
+    # the model's edit tool: "make it due next Monday" through Claude, then "I meant Tuesday" is the due, as at the base
+    s.say("plan it for monday")
+    claude(s)
+    err, res, _ = call(ctx_of(s, tmp_path), "focus_edit", {"ref": key, "changes": {"due": "next monday"}})
+    assert not err and res["status"] == "staged", res
+    end_claude(s)
+    out = s.say("i meant wednesday")
+    rows = _rows(s)
+    assert out.turn["what"] == "meant" and rows[f"{TID}:due"][0]["fields"]["due"] == "2026-11-25"
+    assert rows[f"{TID}:plan"][0] == RM.plan_entry(TID, "2026-11-23")
+
+
+def test_i_meant_right_after_a_plan_or_after_turns_that_stage_nothing_corrects_the_plan(s, db, cfg):
+    _list_on(s, db, TID)
+    s.say("plan it for friday")
+    assert s.say("i meant tuesday").reply == [f"Staged for {NAMES[TID]}: planned for Tuesday, November twenty-fourth."]
+    # two turns that stage nothing (a view ask, a list and a place back on the task): the tray's revision is the plan's still,
+    # so by the revision rule "I meant" is still the plan's correction
+    rev = s.read(tray.rev)
+    s.say("what's planned today")
+    _list_on(s, db, TID)
+    assert s.read(tray.rev) == rev
+    out = s.say("i meant wednesday")
+    assert out.reply == [f"Staged for {NAMES[TID]}: planned for Wednesday, November twenty-fifth."] and f"{TID}:due" not in _rows(s)
+
+
+def _stage_close(db, tid, op):
+    c = connect(db)
+    begin_write(c)
+    tray.write(c, [{"put": str(tid), "entry": {"task_id": tid, "op": op, "fields": {}, "label": op}}], "page")
+    c.commit()
+    c.close()
+
+
+CANT = "That plan can't be staged."
+
+
+def test_a_barred_task_is_refused_in_place_of_the_question(s, db, cfg):
+    s.say("what's overdue", by="voice")
+    tid = s.cur()["task_id"]
+    _stage_close(db, tid, "done")
+    out = s.say("plan it for friday", by="voice")           # an unheard focus: refused, never asked
+    assert out.reply == [CANT] and s.question() is None and f"{tid}:plan" not in _rows(s)
+    assert s.say("clear the plan", by="voice").reply == [CANT] and s.question() is None
+    # a compound: the focus moves to the second, as keep's does, and the refusal is said in place of the question
+    s2 = Sess(db, cfg)
+    keys = s2.say("what's overdue").list["keys_said"]
+    t2 = int(keys[1][2:])
+    _stage_close(db, t2, "drop")
+    out = s2.say("plan the second one for friday")
+    assert out.reply == [CANT] and s2.question() is None and s2.cur()["task_id"] == t2 and f"{t2}:plan" not in _rows(s2)
+    # a merge staged of the first (not the task staged done above): the same
+    t3 = int(keys[0][2:])
+    assert t3 not in (tid, t2)
+    c = connect(db)
+    begin_write(c)
+    tray.write(c, [{"put": f"{t3}:merge", "entry": {"task_id": t3, "op": "merge", "fields": {"into": 5}, "label": "merged"}}], "page")
+    c.commit()
+    c.close()
+    assert s2.say("plan the first one for friday").reply == [CANT] and s2.question() is None
+
+
+def test_asked_first_then_barred_the_yes_stages_no_plan(s, db, cfg, monkeypatch):
+    # the other order: the plan asked, then a close staged elsewhere: the yes is bound to the tray's revision and lapses
+    s.say("what's overdue", by="voice")
+    tid = s.cur()["task_id"]
+    s.say("plan it for friday", by="voice")
+    q = s.question()
+    assert q is not None
+    _stage_close(db, tid, "done")
+    out = s.say("yes", by="voice", showing=q["seq"])
+    assert out.reply == [A.SAID["lapsed"]] and f"{tid}:plan" not in _rows(s)
+    # and the write's own check is the last word: with the check before the question taken away, still refused in the write
+    real, calls = A._plan_barred, []
+    monkeypatch.setattr(A, "_plan_barred", lambda conn, t: (calls.append(t), False if len(calls) == 1 else real(conn, t))[1])
+    _list_on(s, db, TID)
+    _stage_close(db, TID, "drop")
+    out = s.say("plan it for friday")
+    assert out.reply == [CANT] and len(calls) == 2 and f"{TID}:plan" not in _rows(s)
+
+
+def test_a_staged_plan_taken_back_is_said_so_and_undo_has_nothing_left(s, db, cfg):
+    _list_on(s, db, TID)
+    s.say("plan it for monday")
+    out = s.say("clear the plan")                           # no live plan, a staged one: the staged row is taken back
+    assert out.reply == [f"Taken back for {NAMES[TID]}: its plan left as it was."] and f"{TID}:plan" not in _rows(s)
+    la = __import__("json").loads(s.row()["last_act_json"])
+    assert la["keys"] == [] and la["plan"] is True and la["rev"] == s.read(tray.rev) and la["what"] == ""
+    assert s.say("undo").reply == [A.SAID["nothing_to_undo"]] and s.entries() == []
+    assert s.row()["last_act_json"] is None
+    # right after a take-back, "I meant" is still the plan's correction (the tray's newest write is that take-back)
+    s.say("plan it for monday")
+    s.say("clear its plan")
+    out = s.say("i meant tuesday")
+    assert out.reply == [f"Staged for {NAMES[TID]}: planned for Tuesday, November twenty-fourth."] and f"{TID}:due" not in _rows(s)
+    out = s.say("where were we")
+    assert len(out.reply) == 2                              # the line, and the last thing staged (the plan)
 
 
 def test_a_past_or_far_day_is_refused_in_the_plans_own_words(s, db, cfg, monkeypatch):
@@ -398,7 +546,23 @@ def test_the_guide_lists_the_plan_phrases(cfg):
 def test_the_guides_other_entries_are_as_at_the_base(cfg):
     """`_fill` now fills every slot: every entry BASE's guide built is built the same, and the only new ones are the three
     plan changes and Task 1's two planned views."""
-    old = _at_base("factotum/aloud/guide.py", "factotum.aloud._guide_before_plan_fast", "factotum.aloud")
+    # the literal results, without git: `_fill` of a pattern with no slot or one, as the guide showed it before
+    for p, kw, want in (("whats overdue", {}, "what's overdue"), ("whats due <window>", {}, "what's due this week"),
+                        ("whats on <window>", {"window": "tomorrow"}, "what's on tomorrow"), ("ive got <minutes>", {}, "I've got ten minutes"),
+                        ("<project> tasks", {"project": "{project}"}, "{project} tasks"), ("for <project>", {"project": "{project}"}, "for {project}"),
+                        ("go through the <project> ones", {"project": "{project}"}, "go through the {project} ones"),
+                        ("the <nth> one", {}, "the second one"), ("what about <window>", {"window": "next week"}, "what about next week"),
+                        ("move it to <day>", {}, "move it to Friday"), ("i meant <day>", {}, "I meant Friday"),
+                        ("remind me <remind>", {}, "remind me tomorrow at nine"), ("note that <rest>", {}, "note that the venue changed"),
+                        ("mark the <nth> one done", {}, "mark the second one done"), ("how was <span>", {}, "how was last month"),
+                        ("plan the <nth> one for <day>", {}, "plan the second one for Friday")):
+        assert G._fill(p, **kw) == want, p
+    by_say = {e.say: e.does_key for e in G.ENTRIES}
+    for say, does in (("move it to Friday", "d_c_move"), ("drop the second one", "d_c_nth_drop"), ("what's due this week", "d_due"),
+                      ("what's on tomorrow", "d_due"), ("I meant Friday", "d_c_meant"), ("mark it done", "d_c_done")):
+        assert by_say[say] == does, say
+    old = _at_base("factotum/aloud/guide.py", "factotum.aloud._guide_before_plan_fast", "factotum.aloud",
+                   "the guide's other entries and _fill as at the base")
     was = {(e.group, e.say, e.does_key, e.state, e.expect, e.src) for e in old.ENTRIES}
     now = {(e.group, e.say, e.does_key, e.state, e.expect, e.src) for e in G.ENTRIES}
     assert was <= now

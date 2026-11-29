@@ -1391,6 +1391,22 @@ def _staged_close(conn, tid: int) -> bool:
     return bool(_close_rows(conn, tid))
 
 
+def _plan_barred(conn, tid: int) -> bool:
+    """Whether the tray bars a plan on the task, by Task 2's rule (`review_mcp.edit`'s plan block): a done or a drop staged
+    under its bare id, or any staged merge of it into another (merged away when applied, its plan would stay on a closed
+    record). Read under the guard before a plan is asked, and again in `_stage`'s write, which stays the last word."""
+    T_ = {k: e for k, e, _ in tray.read(conn)["entries"]}
+    return (T_.get(str(tid)) or {}).get("op") in ("done", "drop") or any(
+        e.get("op") == "merge" and e.get("task_id") == tid for e in T_.values())
+
+
+def _plan_act(conn, la: dict | None, tid: int) -> bool:
+    """Whether "I meant <day>" corrects a plan: the session's newest act is a plan's (or a clear's) on this task AND it is still
+    the newest thing that touched the tray (its recorded revision is the tray's now, `_undo`'s rule), so a tray write of any
+    other origin since (a tap, the model's edit tool, another device) leaves "I meant" a due move, as before."""
+    return la is not None and la.get("plan") is True and la.get("task_id") == tid and la.get("rev") == tray.rev(conn)
+
+
 def _change(T: _T, m, loose: bool) -> None:
     out = T.out
     out.set("matched", m.what)
@@ -1404,10 +1420,15 @@ def _change(T: _T, m, loose: bool) -> None:
         raise session.Dropped("moved")                       # the line was said with nothing in focus: a focus came since
     tid = T.cur["task_id"]
     if m.what == "meant":                                    # "I meant <day>" right after a plan on this task corrects the plan
-        la = _last_act(T.reader, T.sid)
-        if la is not None and la.get("plan") is True and la.get("task_id") == tid:
+        if _plan_act(T.reader, _last_act(T.reader, T.sid), tid):
             m = dataclasses.replace(m, what="plan")
             out.set("matched", "plan")
+    if m.what in ("plan", "clear_plan"):
+        with T.write() as w:                                 # read under the guard, as keep's: refused in place of the question
+            barred = _plan_barred(w, tid)
+        if barred:
+            out.reply = [review_mcp.SAID["cant_field"].format(field=review_mcp.FIELD_SAID["plan"])]
+            return
     if m.what == "keep":
         with T.write() as w:                                 # read under the guard: a focus that moved is `moved`, never another task's
             closing = _staged_close(w, tid)
@@ -1466,6 +1487,9 @@ def _compound(T: _T, m) -> None:
             if m.what == "keep" and not _staged_close(w, c["task_id"]):
                 out.reply = [SAID["left_as_is"]]
                 g = dict(g, status="kept")
+            elif m.what in ("plan", "clear_plan") and _plan_barred(w, c["task_id"]):
+                out.reply = [review_mcp.SAID["cant_field"].format(field=review_mcp.FIELD_SAID["plan"])]
+                g = dict(g, status="barred")                  # in place of the question; the focus has moved there, as keep's
             else:
                 q = _q_words(p, _name(t), T.today, close_named=False)
                 _ask_change(T, w, c["key"], c["token"], p, SAID["ask_change"].format(q=spoken._cap(q)))
@@ -1578,19 +1602,26 @@ def _stage(T: _T, w, key: str, p: dict, tok: str) -> None:
         elif what in ("plan", "clear_plan"):
             # the plan by voice (stage 3): the `plan` op under <id>:plan, BESIDE any decision (it decides nothing), refused for
             # the tasks Task 2's tool refuses (staged done or dropped under the bare id, or merged away by a staged merge)
-            staged = T_.get(str(tid)) or {}
-            going = any(e.get("op") == "merge" and e.get("task_id") == tid for e in T_.values())
-            if staged.get("op") in ("done", "drop") or going:
+            if _plan_barred(w, tid):                           # the last word, inside the write (`_change` asked it first)
                 out.reply = [review_mcp.SAID["cant_field"].format(field=review_mcp.FIELD_SAID["plan"])]
                 return
             k = f"{tid}{plans.SUFFIX}"
             day = p["day"] if what == "plan" else None
             if plans.live_day(w, tid) == day:                 # as the task is: a staged plan is taken out (the editor's rule)
-                if k in T_:
-                    tray.write(w, [{"del": k}], "said")
-                    walk.note_own(w, wid, key, (), removed=[k])
-                    out.wrote = True
-                out.reply = [SAID["same_already"]]
+                if k not in T_:
+                    out.reply = [SAID["same_already"]]
+                    return
+                tray.write(w, [{"del": k}], "said")
+                walk.note_own(w, wid, key, (), removed=[k])
+                out.wrote = True
+                name = _name(t)
+                # the act records what the tray now holds: no row of its own ("undo" has nothing to take back), still a plan's
+                # act at the tray's new revision (so "I meant <day>" right after it plans that day, never a due date)
+                out.last_act = {"seq": T.seq, "rev": tray.rev(w), "keys": [], "task_id": tid, "name": name, "what": "",
+                                "walk_id": wid, "key": key, "plan": True}
+                w.execute("UPDATE aloud_sessions SET last_act_json = ? WHERE id = ?", (json.dumps(out.last_act), T.sid))
+                out.reply = [SAID["undone"].format(name=name, what=review_mcp.EDIT_WORDS["back"].format(field=review_mcp.FIELD_SAID["plan"]))]
+                out.others = True
                 return
             tray.write(w, [{"put": k, "entry": review_mcp.plan_entry(tid, day)}], "said")
             keys = [k]
