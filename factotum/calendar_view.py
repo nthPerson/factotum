@@ -33,6 +33,7 @@ WORDS = {"dates": "from and to are days written YYYY-MM-DD, from not after to.",
 
 KINDS = ("events", "due", "planned", "finished", "created", "reminders")          # a day's lists (detail=days)
 COUNTS = ("due", "hard", "planned", "created", "finished", "events")              # a day's counts (detail=counts)
+STAGED_FIELDS = ("name", "project", "effort", "due", "hard")   # what a chip or a day's place reads of a task (T's staged_fields)
 LINK_ORDER = ("step_of", "steps", "waits_on", "frees", "merged_into", "merged_from")
 _DAY_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 
@@ -262,12 +263,12 @@ def _read(conn, cfg, frm: date, to: date, detail: str, today: date) -> dict:
     evs = events_in(conn, cfg, frm, to) if events_on else {}
     open_now = {t["id"] for t in applied if t.get("status") == "open"}
 
+    sf = {t["id"]: staged_fields(staged, t["id"]) for t in applied}
+
     def due_staged(tid: int) -> bool:
-        if f"{tid}:due" in staged:
-            return True
-        e = staged.get(str(tid)) or {}
-        f = e.get("fields") if isinstance(e.get("fields"), dict) else {}
-        return e.get("op") == "set" and "due" in f
+        """The due item's date or flag is the tray's: its `<id>:due` row, or any row `views.overlay` lays `due` or `hard`
+        from (`<id>:edit-hard`, the decision `<id>`, a `set` under `<id>:top` / `<id>:lt`)."""
+        return f"{tid}:due" in staged or "due" in sf[tid] or "hard" in sf[tid]
 
     due: dict[str, list[dict]] = {}
     planned: dict[str, list[tuple[dict, dict]]] = {}
@@ -341,7 +342,7 @@ def _read(conn, cfg, frm: date, to: date, detail: str, today: date) -> dict:
              "due_day": _iso(dd), "due_time": _clock(t.get("due"), cfg), "hard": bool(t.get("hard")),
              "created_day": _iso(f.get("created_day")), "origin": definitions.source_group(t.get("source")),
              "why_now": t.get("why_now") or None, "planned": t.get(plans.FIELD), "plan_staged": f"{tid}{plans.SUFFIX}" in staged,
-             "gone": t.get("status") != "open", "finished_day": None, "took": _took(f), "links": links.get(tid, []),
+             "staged_fields": sf[tid], "gone": t.get("status") != "open", "finished_day": None, "took": _took(f), "links": links.get(tid, []),
              "reminders": rems.get(tid, [])}
         if one_day:
             T["head"] = _head(t.get("context"))
@@ -356,7 +357,7 @@ def _read(conn, cfg, frm: date, to: date, detail: str, today: date) -> dict:
         f = facts[tid]
         T = {"id": tid, "name": f.get("name"), "status": f.get("status"), "project": f.get("project"), "effort": f.get("effort"),
              "due_day": None, "due_time": None, "hard": False, "created_day": _iso(f.get("created_day")), "origin": f.get("group"),
-             "why_now": None, "planned": None, "plan_staged": False, "gone": False,
+             "why_now": None, "planned": None, "plan_staged": False, "staged_fields": [], "gone": False,
              "finished_day": _iso(f.get("close_day")) if f.get("finished") else None, "took": _took(f), "links": [],
              "reminders": []}
         if one_day:
@@ -374,6 +375,26 @@ def _plan_day(v) -> date | None:
         return date.fromisoformat(v)
     except ValueError:
         return None
+
+
+def _fields_of(e) -> dict:
+    f = e.get("fields") if isinstance(e, dict) else None
+    return f if isinstance(f, dict) else {}
+
+
+def staged_fields(staged: dict, tid: int) -> list[str]:
+    """Which of STAGED_FIELDS the tray lays over task `tid`, read from the same rows `views.overlay` lays fields from: the
+    `<id>:due` row, each `<id>:edit-<f>` row (views.EDIT_FIELDS), a `set` under `<id>:top` or `<id>:lt`, and the decision
+    `<id>` (whatever its op); in STAGED_FIELDS' order. `staged` is {key: entry} of the tray."""
+    got: set = set()
+    for k in (f"{tid}:due", *(f"{tid}:edit-{f}" for f in views.EDIT_FIELDS), str(tid)):
+        if k in staged:
+            got.update(_fields_of(staged[k]))
+    for k in (f"{tid}:top", f"{tid}:lt"):
+        e = staged.get(k)
+        if isinstance(e, dict) and e.get("op") == "set":
+            got.update(_fields_of(e))
+    return [f for f in STAGED_FIELDS if f in got]
 
 
 def _took(f: dict) -> str | None:

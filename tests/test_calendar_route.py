@@ -26,7 +26,7 @@ ROOT = Path(__file__).resolve().parent.parent
 FORBIDDEN = ("blocked", "dependency", "overdue", "slipped", "late", "worked", "logged", "spent")
 HEAD_KEYS = {"from", "to", "today", "detail", "rev", "week_start", "events_on", "kept"}
 T_KEYS = {"id", "name", "status", "project", "effort", "due_day", "due_time", "hard", "created_day", "origin", "why_now", "planned",
-          "plan_staged", "gone", "finished_day", "took", "links", "reminders"}
+          "plan_staged", "staged_fields", "gone", "finished_day", "took", "links", "reminders"}
 DAY_KEYS = {"events", "due", "planned", "finished", "created", "reminders"}
 
 
@@ -128,16 +128,18 @@ def test_finished_agrees_with_stats(conn, cfg, fixed_day):
     a = read(client, "2026-11-01", "2026-11-30")
     c = connect(db_of(conn))
     try:
-        facts = stats.facts(stats.read(c, cfg), cfg, D)
+        total = 0
+        for i in range((D - date(2026, 11, 1)).days + 1):             # Stats answers no day after today: 11-01 to 11-28
+            d = (date(2026, 11, 1) + timedelta(days=i)).isoformat()
+            said = stats.run(c, cfg, {"period": "custom", "from": d, "to": d, "panels": ["flow"]}, D)
+            assert said["range"]["from"] == d and said["range"]["to"] == d, said["range"]
+            want = said["panels"]["flow"]["figures"]["finished"]
+            assert len(day(a, d)["finished"]) == want, d
+            total += want
     finally:
         c.close()
-    total = 0
-    for i in range(30):
-        d = date(2026, 11, 1) + timedelta(days=i)
-        want = sorted(tid for tid, f in facts.items() if f["finished"] and f["close_day"] == d)
-        assert sorted(day(a, d.isoformat())["finished"]) == want, d
-        total += len(want)
     assert total > 10
+    assert day(a, "2026-11-29")["finished"] == [] and day(a, "2026-11-30")["finished"] == []
     drawn = {tid for v in a["days"].values() for tid in v["finished"]}
     for k in ("m_bike", "m_fade", "m_undo", "imp_change_done", "m_drop", "m_lapse"):
         assert ids[k] not in drawn, k
@@ -206,6 +208,84 @@ def test_a_staged_plan_a_staged_done_and_a_staged_due_are_laid_over(conn, cfg, f
     b = read(client, "2026-11-28", "2026-12-06")
     assert b["rev"] > a["rev"]
     assert day(b, "2026-12-06")["due"] == [{"id": t9, "time": None, "hard": False, "staged": True, "gone": False}]
+
+
+# (tray key suffix, entry op, its fields, staged_fields expected, the due item's day, its `staged`, its `hard`): one case per
+# row `views.overlay` lays a chip's field from; the last case is a row overlay does NOT lay (`:top` with an op other than set).
+EDIT_CASES = [
+    (":edit-hard", "set", {"hard": 1}, ["hard"], "2026-12-02", True, True),
+    (":edit-name", "set", {"name": "made-up new name"}, ["name"], "2026-12-02", False, False),
+    (":edit-project", "set", {"project": "Made-up project"}, ["project"], "2026-12-02", False, False),
+    (":edit-effort", "set", {"effort": "L"}, ["effort"], "2026-12-02", False, False),
+    (":due", "set", {"due": "2026-12-03", "hard": 1}, ["due", "hard"], "2026-12-03", True, True),
+    ("", "set", {"hard": 1}, ["hard"], "2026-12-02", True, True),
+    ("", "set", {"name": "made-up decided name"}, ["name"], "2026-12-02", False, False),
+    (":top", "set", {"project": "Made-up project"}, ["project"], "2026-12-02", False, False),
+    (":lt", "set", {"effort": "S"}, ["effort"], "2026-12-02", False, False),
+    (":top", "pin_top", {"name": "made-up ignored name"}, [], "2026-12-02", False, False),
+]
+
+
+def test_a_staged_edit_of_a_chips_field_is_marked(conn, cfg, fixed_day):
+    made = [SL.mk(conn, f"made-up edited {n}", due="2026-12-02", effort="M") for n in range(len(EDIT_CASES))]
+    conn.commit()
+    for tid, (suffix, op, fields, *_rest) in zip(made, EDIT_CASES):
+        stage(conn, f"{tid}{suffix}", {"task_id": tid, "op": op, "fields": fields, "label": "edit"})
+    _, client = client_of(cfg, conn)
+    a = read(client, "2026-11-28", "2026-12-06")
+    year = read(client, "2026-01-01", "2026-12-31", "counts")
+    for tid, (suffix, op, fields, want, d, due_staged, hard) in zip(made, EDIT_CASES):
+        t = a["tasks"][str(tid)]
+        assert t["staged_fields"] == want, (suffix, op, fields)
+        item = next(i for i in day(a, d)["due"] if i["id"] == tid)
+        assert item == {"id": tid, "time": None, "hard": hard, "staged": due_staged, "gone": False}, (suffix, op, fields)
+        laid = op == "set"
+        for f, v in fields.items():
+            shown = {"due": t["due_day"], "hard": t["hard"]}.get(f, t.get(f))
+            assert (shown == (bool(v) if f == "hard" else v)) is laid, (suffix, f)
+    assert year["counts"]["2026-12-02"]["hard"] == 2 and year["counts"]["2026-12-03"] == dict(
+        {"due": 1, "hard": 1}, planned=0, created=0, finished=0, events=0)
+    assert sum(1 for i in day(a, "2026-12-02")["due"] if i["hard"] and not i["staged"]) == 0
+    assert calendar_view.STAGED_FIELDS == ("name", "project", "effort", "due", "hard")
+
+
+def test_counts_agree_with_the_days(conn, cfg, fixed_day):
+    firm = SL.mk(conn, "made-up firm", due="2026-12-01T17:00", hard=1, created_at="2026-11-24T20:00:00+00:00")
+    soft = SL.mk(conn, "made-up soft", due="2026-12-01")
+    to_finish = SL.mk(conn, "made-up to finish", due="2026-12-02", hard=1, created_at="2026-11-25T20:00:00+00:00")
+    to_plan = SL.mk(conn, "made-up to plan", due="2026-12-04")
+    for n in range(3):
+        SL.mk(conn, f"made-up closed {n}", status="done", closed_by="ui", completed_at=f"2026-11-2{n + 1}T20:00:00+00:00",
+              created_at=f"2026-11-2{n}T20:00:00+00:00")
+    SL.mk(conn, "made-up dropped", status="dropped", closed_by="ui", completed_at="2026-11-26T20:00:00+00:00",
+          created_at="2026-11-26T20:00:00+00:00")
+    ev(conn, "e-timed", "2026-12-01T10:00", "2026-12-01T11:00")
+    ev(conn, "e-span", "2026-11-30", "2026-12-02", all_day=1)
+    ev(conn, "e-declined", "2026-12-01T12:00", "2026-12-01T13:00", status="declined")
+    remind(conn, soft, "2026-12-03T09:00")
+    conn.commit()
+    plan(conn, to_finish, "2026-12-01")
+    plan(conn, firm, "2026-11-26", on=date(2026, 11, 26))
+    stage(conn, str(to_finish), {"task_id": to_finish, "op": "done", "label": "done"})
+    stage(conn, f"{to_plan}{plans.SUFFIX}", {"task_id": to_plan, "op": "plan", "fields": {"day": "2026-12-03"}, "label": "plan"})
+    _, client = client_of(events_on(cfg), conn)
+    frm, to = date(2026, 11, 18), date(2026, 12, 8)
+    a = read(client, frm.isoformat(), to.isoformat())
+    c = read(client, frm.isoformat(), to.isoformat(), "counts")
+    zero = dict.fromkeys(("due", "hard", "planned", "created", "finished", "events"), 0)
+    seen = dict(zero)
+    for i in range((to - frm).days + 1):
+        d = (frm + timedelta(days=i)).isoformat()
+        v, n = day(a, d), c["counts"].get(d, zero)
+        for k in ("due", "planned", "created", "finished", "events"):
+            assert n[k] == len(v[k]), (d, k)
+            seen[k] += n[k]
+        assert n["hard"] == sum(1 for x in v["due"] if x["hard"]), d
+        seen["hard"] += n["hard"]
+    assert all(seen[k] > 0 for k in seen), seen
+    assert any(x["gone"] for v in a["days"].values() for x in v["due"] + v["planned"])
+    assert any(x["staged"] for v in a["days"].values() for x in v["planned"])
+    assert set(c["counts"]) == {d for d, v in a["days"].items() if any(v[k] for k in ("due", "planned", "created", "finished", "events"))}
 
 
 def test_planned_earlier_and_later_tasks(conn, cfg, fixed_day):
