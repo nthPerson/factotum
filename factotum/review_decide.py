@@ -20,7 +20,7 @@ from . import batches, followups, relations, review_cards, review_queue
 from .db import begin_write
 
 OPTIONS = {"t": ("done", "drop", "keep", "later", "accept", "dismiss", "follow", "not_about", "link", "step",
-                 "waits", "same", "merge", "not_related", "pin", "longterm", "due", "remind", "undecide"),
+                 "has_step", "waits", "frees", "same", "merge", "not_related", "pin", "longterm", "due", "remind", "undecide"),
            "s": ("create", "dismiss", "undecide"),
            # a follow-up question (task stats 1f): its answers, whichever kind it asks, then Take back
            "f": tuple(dict.fromkeys(followups.ANSWERS["took"] + followups.ANSWERS["dropped"])) + ("undecide",)}
@@ -29,8 +29,11 @@ OUTCOME_MAX = 300                        # batches cuts an outcome there
 NOTE_MAX = 2000
 
 FROM_CHAT_ARGS = ("prop", "also")       # args only from_proposal supplies: `stage` and every route drop them from what a caller sends
-WITH_E = ("accept", "follow", "not_about", "link", "step", "waits", "same", "merge", "not_related")   # name evidence: "accept:190"
-LINK_ANSWERS = ("link", "step", "waits", "same", "merge", "not_related")
+WITH_E = ("accept", "follow", "not_about", "link", "step", "has_step", "waits", "frees", "same", "merge", "not_related")   # name evidence: "accept:190"
+LINK_ANSWERS = ("link", "step", "has_step", "waits", "frees", "same", "merge", "not_related")
+# A suggested link's ways (2026-11-29): the card's task is a step of / waits on the other (`step`, `waits`), or the
+# other is a step of / waits on the card's task (`has_step`, `frees`: the row is on the other task).
+WAY_KINDS = {"step": "part_of", "waits": "waits_on", "has_step": "part_of", "frees": "waits_on"}
 ACCEPT_BESIDE = ("pin_top", "longterm", "add_reminder", "link", "unlink", "merge", "add_note", "set")
 REVIEWS_ONLY = ("keep", "accept", "dismiss", "follow", "not_about") + LINK_ANSWERS   # Review's answers: never with reviews=False
 ONLY_REVIEW = "a conversation's suggestion is decided on Review"                       # refused with reviews=False
@@ -558,7 +561,9 @@ def plan(conn: sqlite3.Connection, cfg: dict, item: dict, option: str, args: dic
                 out = s.get("dir") == "out"
                 c = {"task_id": tid if out else N, "op": "link", "fields": {"kind": s["kind"], "other": N if out else tid}}
             elif name in ("step", "waits"):
-                c = {"task_id": tid, "op": "link", "fields": {"kind": "part_of" if name == "step" else "waits_on", "other": N}}
+                c = {"task_id": tid, "op": "link", "fields": {"kind": WAY_KINDS[name], "other": N}}
+            elif name in ("has_step", "frees"):                              # the other way round: the row is on the other task
+                c = {"task_id": N, "op": "link", "fields": {"kind": WAY_KINDS[name], "other": tid}}
             else:
                 keep = s["keep"] if name == "merge" and s.get("keep") is not None else relations.default_survivor(conn, tid, N)[0]
                 c = {"task_id": N if keep == tid else tid, "op": "merge", "fields": {"into": keep}}

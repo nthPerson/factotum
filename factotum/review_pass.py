@@ -56,6 +56,9 @@ WORDS = {
     "accept": "Accept", "dismiss": "Dismiss", "follow": "Follow its thread", "not_about": "Not about this",
     "link": "Link", "not_related": "Not related", "not_same": "Not the same", "merge": "Merge", "merge_into": "Merge into Task-",
     "step": "is a step of it", "waits": "waits on it", "same": "is the same task",
+    # a suggested link whose kind is not known (2026-11-29): Link… opens the ways, both directions; {n} is the other task
+    "link_more": "Link…", "way_step": "This task is a step of Task-{n}", "way_has_step": "Task-{n} is a step of this task",
+    "way_waits": "This task waits on Task-{n}", "way_frees": "Task-{n} waits on this task", "way_same": "They are the same task (merge)",
     "pin": "★ Pin to Top", "unpin": "★ On Top · unpin", "longterm": "Mark long-term (never fades)", "not_longterm": "Long-term · clear",
     "create": "Create", "card_dismiss": "Dismiss", "undecide": "Take back", "applied": "applied",
     "settled_done": "It is done.", "settled_dropped": "It was dropped.", "settled_faded": "It faded.", "settled_lapsed": "It lapsed.",
@@ -629,6 +632,9 @@ def _now_on(task: dict, trows) -> tuple[bool, bool]:
     return pinned, longterm
 
 
+WAYS = ("step", "has_step", "waits", "frees", "same")    # a kind-`any` suggestion's ways, in the order they are offered
+
+
 def _opt(id_: str, label: str, kind: str, key: str | None = None, **more) -> dict:
     return dict({"id": id_, "label": label, "kind": kind}, **({"key": key} if key else {}), **more)
 
@@ -678,14 +684,16 @@ def options(entry: dict, rec, tray_entries, today: date) -> list[dict]:
                 out += [_opt(f"{n}:{e['id']}", w, "answer", evidence=e["id"], **more) for n, w in pair]
             for s in entry.get("link_suggestions") or []:
                 E = s["evidence_id"]
+                more = {"staged": True} if E in evs or f"e:{E}" in keys else {}
                 if s.get("kind") == "same_as":
                     pair = (("merge", WORDS["merge_into"] + str(s["keep"]) if s.get("keep") is not None else WORDS["merge"]), ("not_related", WORDS["not_same"]))
                 elif s.get("kind") in ("part_of", "waits_on"):
                     pair = (("link", WORDS["link"]), ("not_related", WORDS["not_related"]))
-                else:
-                    pair = (("step", WORDS["step"]), ("waits", WORDS["waits"]), ("same", WORDS["same"]), ("not_related", WORDS["not_related"]))
-                more = {"staged": True} if E in evs or f"e:{E}" in keys else {}
+                else:                                     # kind not known (2026-11-29): Link…, Not related, then the ways behind Link…
+                    pair = (("link", WORDS["link_more"]), ("not_related", WORDS["not_related"]))
                 out += [_opt(f"{n}:{E}", w, "answer", evidence=E, **more) for n, w in pair]
+                if s.get("kind") not in ("same_as", "part_of", "waits_on"):
+                    out += [_opt(f"{n}:{E}", WORDS["way_" + n].format(n=s["other"]), "way", evidence=E, **more) for n in WAYS]
             pinned, longterm = _now_on(t, trows)
             out += [_opt("pin", WORDS["unpin" if pinned else "pin"], "beside", "t"),
                     _opt("longterm", WORDS["not_longterm" if longterm else "longterm"], "beside", "l")]

@@ -1,0 +1,302 @@
+"""The suggested link's question on Review, task 1: the rule and the options (design 2026-11-29 §6.1). A suggestion
+whose kind is not known (`any`) is answered in both directions: `has_step` / `frees` stage the link on the OTHER task,
+as `link` does for a suggestion whose `dir` is `in`, and its options are Link…, Not related, then the five ways. The
+options of a `part_of`, `waits_on` or `same_as` suggestion, and of an item with none, are as before, key for key."""
+from datetime import date
+
+import pytest
+
+from stage4_helpers import mk
+
+from factotum import batches, relations, review_decide as R, review_pass as P, review_queue, tray
+from factotum.db import connect, init_db, now_iso
+
+D = date(2026, 11, 19)
+BY = "page · Desk"
+CARD, OTHER, GOAL = 12, 34, 77
+NAMES = {CARD: "Draft the talk", OTHER: "Hand in the report", GOAL: "Plan the term", 56: "Book the room",
+         78: "Order the paper", 90: "Draft the talk again"}
+WAYS = {"has_step": "part_of", "frees": "waits_on"}
+
+
+def _quiet(c, *ids):
+    """Reviewed and mentioned yesterday: on Review only for what is suggested about them."""
+    for i in ids:
+        c.execute("UPDATE tasks SET last_reviewed_at = '2026-11-18', last_mention_at = '2026-11-18' WHERE id = ?", (i,))
+    c.commit()
+
+
+def _tasks(c, *ids):
+    for i in ids:
+        mk(c, i, name=NAMES[i])
+    _quiet(c, *ids)
+
+
+def _world(c, kind="any", a=CARD, b=OTHER, extra=()):
+    """Task-12 and Task-34 (and `extra`), quiet; one suggestion `kind` between a and b. Returns its evidence id."""
+    _tasks(c, *dict.fromkeys((CARD, OTHER, a, b) + tuple(extra)))
+    E = relations.suggest(c, kind, a, b, "one thread", "thread")
+    c.commit()
+    assert E is not None
+    return E
+
+
+def _db(tmp_path, name):
+    c = connect(tmp_path / f"{name}.db")
+    init_db(c)
+    return c
+
+
+def begin(c, cfg):
+    v = P.begin_or_resume(c, cfg, D, by=BY)
+    c.commit()
+    return v
+
+
+def view(c, cfg):
+    return P.view(c, cfg, D)
+
+
+def dec(c, cfg, key, option):
+    v = view(c, cfg)
+    out = P.decide(c, cfg, D, v["id"], key, option, origin="page", by=BY)
+    c.commit()
+    return out, view(c, cfg)
+
+
+def states(v):
+    return {r["key"]: r["state"] for r in v["list"]}
+
+
+def rows(c):
+    return [(k, e, m) for k, e, m in tray.read(c)["entries"]]
+
+
+def rows_of(c, E):
+    return [(k, e, m) for k, e, m in rows(c) if e.get("ev") == E or k == f"e:{E}"]
+
+
+def verdict(c, E):
+    r = c.execute("SELECT judged_at, verdict FROM evidence WHERE id = ?", (E,)).fetchone()
+    return (r[0] is not None, r[1])
+
+
+def on_review(c, cfg):
+    return {i["key"] for i in review_queue.items(c, cfg, D)["tasks"]}
+
+
+def active(c):
+    return {(r[0], r[1], r[2]) for r in c.execute("SELECT src, dst, kind FROM relations WHERE removed_at IS NULL")}
+
+
+# --- the rule ---------------------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("way,kind,label", [("has_step", "part_of", "is now part of Task-12"),
+                                            ("frees", "waits_on", "now waits on Task-12")])
+def test_has_step_and_frees_stage_the_row_on_the_other_task(conn, cfg, way, kind, label):
+    E = _world(conn)
+    begin(conn, cfg)
+    before = rows(conn)
+    dec(conn, cfg, "t:12", f"{way}:{E}")
+    new = [r for r in rows(conn) if r not in before]
+    assert len(new) == 1
+    k, e, m = new[0]
+    assert k == f"rel:34:{kind}:12"
+    assert {x: e.get(x) for x in ("task_id", "op", "fields", "label", "ev")} == {
+        "task_id": 34, "op": "link", "fields": {"kind": kind, "other": 12}, "label": label, "ev": E}
+    assert m["decides"] is None
+
+
+@pytest.mark.parametrize("way", ["has_step", "frees", "step", "waits"])
+def test_either_answer_settles_both_cards(conn, cfg, way):
+    E = _world(conn)
+    v = begin(conn, cfg)
+    assert states(v) == {"t:12": "waiting", "t:34": "waiting"}
+    _, v = dec(conn, cfg, "t:12", f"{way}:{E}")
+    assert states(v) == {"t:12": "answered", "t:34": "answered"}
+    assert v["state"] == "end" and v["counts"]["undecided"] == 0
+
+
+@pytest.mark.parametrize("way", ["has_step", "frees"])
+def test_apply_writes_the_link_and_judges_the_suggestion_and_undo_takes_it_back(conn, cfg, way):
+    E = _world(conn)
+    begin(conn, cfg)
+    assert {"t:12", "t:34"} <= on_review(conn, cfg)
+    dec(conn, cfg, "t:12", f"{way}:{E}")
+    res = tray.apply(conn, cfg, D)
+    assert res["applied"] >= 1 and not res["skipped"]
+    assert active(conn) == {(34, 12, WAYS[way])}
+    assert verdict(conn, E) == (True, "applied")
+    assert not ({"t:12", "t:34"} & on_review(conn, cfg))
+    batches.undo(conn, res["batch_id"])
+    assert active(conn) == set()
+    assert verdict(conn, E) == (False, None)
+    assert {"t:12", "t:34"} <= on_review(conn, cfg)
+
+
+def test_a_second_way_replaces_the_first_across_tasks(conn, cfg):
+    E = _world(conn)
+    begin(conn, cfg)
+    dec(conn, cfg, "t:12", f"step:{E}")
+    assert [(k, e["task_id"]) for k, e, _ in rows_of(conn, E)] == [("rel:12:part_of:34", 12)]
+    dec(conn, cfg, "t:12", f"has_step:{E}")
+    assert [(k, e["task_id"]) for k, e, _ in rows_of(conn, E)] == [("rel:34:part_of:12", 34)]
+    dec(conn, cfg, "t:34", f"frees:{E}")                   # from the other card: "frees" there is Task-12 waiting on it
+    assert [(k, e["task_id"], e["fields"]) for k, e, _ in rows_of(conn, E)] == [("rel:12:waits_on:34", 12, {"kind": "waits_on", "other": 34})]
+
+
+def test_not_related_after_a_way_replaces_it(conn, cfg):
+    E = _world(conn)
+    begin(conn, cfg)
+    dec(conn, cfg, "t:12", f"has_step:{E}")
+    dec(conn, cfg, "t:12", f"not_related:{E}")
+    left = rows_of(conn, E)
+    assert not [r for r in left if r[1].get("op") == "link"]
+    assert [(k, e["op"], e["fields"]) for k, e, _ in left] == [(f"e:{E}", "judge_evidence", {"evidence_id": E, "verdict": "dismissed"})]
+
+
+def test_link_on_kind_any_still_stages_nothing(conn, cfg):
+    E = _world(conn)
+    before = tray.read(conn)
+    with pytest.raises(R.Refused, match="this suggestion names no kind of link"):
+        R.stage(conn, cfg, "t:12", f"link:{E}", None, D, origin="page")
+    conn.rollback()
+    assert tray.read(conn) == before
+
+
+@pytest.mark.parametrize("way", ["has_step", "frees", "step"])
+def test_a_way_on_an_answered_suggestion_is_stale(conn, cfg, way):
+    E = _world(conn)
+    conn.execute("UPDATE evidence SET judged_at = ?, verdict = 'dismissed' WHERE id = ?", (now_iso(), E))
+    conn.commit()
+    before = tray.read(conn)
+    with pytest.raises(R.Stale):
+        R.stage(conn, cfg, "t:12", f"{way}:{E}", None, D, origin="page")
+    conn.rollback()
+    assert tray.read(conn) == before
+
+
+OBSTRUCT = {                                       # made by a batch after the answer was staged, before the Apply
+    "goal_elsewhere": (CARD, "part_of", GOAL),      # Task-12 became a step of Task-77
+    "same_link": (CARD, "part_of", OTHER),          # the very link was made elsewhere (it judges the suggestion)
+    "reverse": (OTHER, "part_of", CARD),            # the reverse link was made elsewhere
+    "loop": (OTHER, "waits_on", CARD),              # Task-34 came to wait on Task-12
+}
+
+
+def _outcome(c, cfg, key, option, E, how):
+    R.stage(c, cfg, key, option, None, D, origin="page")
+    c.commit()
+    staged = [(k, e["task_id"], e["fields"]) for k, e, _ in rows(c)]
+    src, kind, dst = OBSTRUCT[how]
+    assert batches.apply(c, [{"task_id": src, "op": "link", "fields": {"kind": kind, "other": dst}}], "ui", D)["applied"] == 1
+    res = tray.apply(c, cfg, D)
+    return {"staged": staged, "applied": res["applied"], "skipped": res["skipped"], "verdict": verdict(c, E),
+            "links": active(c), "tray": tray.read(c)["entries"]}
+
+
+@pytest.mark.parametrize("how,mine,mirror", [("goal_elsewhere", "step", "has_step"), ("same_link", "step", "has_step"),
+                                             ("reverse", "step", "has_step"), ("loop", "waits", "frees")])
+def test_a_reverse_way_that_cannot_be_written_behaves_as_step_does(cfg, tmp_path, how, mine, mirror):
+    """The same link asked two ways: `step` / `waits` from Task-12's card and `has_step` / `frees` from Task-34's,
+    each in its own copy of one world, and the link made unwritable (or made) after the answer was staged. The two
+    Applies are the same: what was staged, written or left out with the same reason, and the suggestion's fate."""
+    out = []
+    for name, key, option in (("a", "t:12", mine), ("b", "t:34", mirror)):
+        c = _db(tmp_path, name)
+        E = _world(c, extra=(GOAL,))
+        out.append(_outcome(c, cfg, key, f"{option}:{E}", E, how))
+    assert out[0] == out[1]
+    if how == "same_link":
+        assert out[0]["applied"] == 0 and out[0]["skipped"] == [] and out[0]["verdict"] == (True, "applied")
+    else:
+        assert out[0]["applied"] == 0 and len(out[0]["skipped"]) == 1 and out[0]["tray"] == []
+        assert out[0]["verdict"] == ((False, None) if how == "goal_elsewhere" else (True, "applied"))
+
+
+# --- the options ----------------------------------------------------------------------------------------------------
+
+def _current_options(c, cfg, key):
+    v = view(c, cfg)
+    e = v["current"] if v["cursor_key"] == key else next(x for x in (v.get("ahead"),) if x and x["key"] == key)
+    return e["options"]
+
+
+def _ways(E, n):
+    return [{"id": f"link:{E}", "label": "Link…", "kind": "answer", "evidence": E},
+            {"id": f"not_related:{E}", "label": "Not related", "kind": "answer", "evidence": E},
+            {"id": f"step:{E}", "label": f"This task is a step of Task-{n}", "kind": "way", "evidence": E},
+            {"id": f"has_step:{E}", "label": f"Task-{n} is a step of this task", "kind": "way", "evidence": E},
+            {"id": f"waits:{E}", "label": f"This task waits on Task-{n}", "kind": "way", "evidence": E},
+            {"id": f"frees:{E}", "label": f"Task-{n} waits on this task", "kind": "way", "evidence": E},
+            {"id": f"same:{E}", "label": "They are the same task (merge)", "kind": "way", "evidence": E}]
+
+
+DECISIONS = [{"id": "done", "label": "Done", "kind": "decision", "key": "d"}, {"id": "keep", "label": "Keep", "kind": "decision", "key": "k"},
+             {"id": "later", "label": "Later", "kind": "decision", "key": "s"}, {"id": "drop", "label": "Drop", "kind": "decision", "key": "x"}]
+BESIDE = [{"id": "pin", "label": "★ Pin to Top", "kind": "beside", "key": "t"},
+          {"id": "longterm", "label": "Mark long-term (never fades)", "kind": "beside", "key": "l"}]
+
+
+def test_options_of_a_kind_any_suggestion(conn, cfg):
+    E = _world(conn)
+    begin(conn, cfg)
+    opts = _current_options(conn, cfg, "t:12")
+    assert [o["id"] for o in opts] == ["done", "keep", "later", "drop", f"link:{E}", f"not_related:{E}", f"step:{E}",
+                                       f"has_step:{E}", f"waits:{E}", f"frees:{E}", f"same:{E}", "pin", "longterm"]
+    assert [o["kind"] for o in opts[4:11]] == ["answer", "answer", "way", "way", "way", "way", "way"]
+    assert opts == DECISIONS + _ways(E, 34) + BESIDE
+    other = P.options(R.load_item(conn, cfg, D, "t:34"), None, tray.read(conn)["entries"], D)   # the same suggestion, from the other card
+    assert other == DECISIONS + _ways(E, 12) + BESIDE
+    dec(conn, cfg, "t:12", f"has_step:{E}")                                                  # staged: every one of the seven says so
+    for key, n in (("t:12", 34), ("t:34", 12)):
+        opts = P.options(R.load_item(conn, cfg, D, key), None, tray.read(conn)["entries"], D)
+        assert opts == DECISIONS + [dict(o, staged=True) for o in _ways(E, n)] + BESIDE
+
+
+# Today's options, written out (captured from the code before this change, 2026-11-29).
+def _rec_link():
+    return [{"id": "rec", "label": "Link it", "kind": "rec", "key": "a"}]
+
+
+@pytest.mark.parametrize("kind,a,b", [("part_of", CARD, OTHER), ("part_of", 56, CARD), ("waits_on", CARD, 78), ("same_as", CARD, 90)])
+def test_options_of_the_other_kinds_are_todays(conn, cfg, kind, a, b):
+    E = _world(conn, kind, a, b)
+    begin(conn, cfg)
+    if kind == "same_as":
+        want = DECISIONS + [{"id": f"merge:{E}", "label": "Merge into Task-90", "kind": "answer", "evidence": E},
+                            {"id": f"not_related:{E}", "label": "Not the same", "kind": "answer", "evidence": E}] + BESIDE
+    else:
+        want = _rec_link() + DECISIONS + [{"id": f"link:{E}", "label": "Link", "kind": "answer", "evidence": E},
+                                          {"id": f"not_related:{E}", "label": "Not related", "kind": "answer", "evidence": E}] + BESIDE
+    assert _current_options(conn, cfg, "t:12") == want
+
+
+def test_options_of_the_four_other_kinds_on_one_card_staged_or_not(conn, cfg):
+    _tasks(conn, CARD, OTHER, 56, 78, 90)
+    Es = [relations.suggest(conn, "part_of", CARD, OTHER, "w", "thread"), relations.suggest(conn, "part_of", 56, CARD, "w", "thread"),
+          relations.suggest(conn, "waits_on", CARD, 78, "w", "thread"), relations.suggest(conn, "same_as", CARD, 90, "w", "thread")]
+    conn.commit()
+    e1, e2, e3, e4 = Es
+    begin(conn, cfg)
+
+    def want(staged):
+        s = {"staged": True} if staged else {}
+        return DECISIONS + [
+            dict({"id": f"link:{e1}", "label": "Link", "kind": "answer", "evidence": e1}, **s),
+            dict({"id": f"not_related:{e1}", "label": "Not related", "kind": "answer", "evidence": e1}, **s),
+            {"id": f"link:{e2}", "label": "Link", "kind": "answer", "evidence": e2},
+            {"id": f"not_related:{e2}", "label": "Not related", "kind": "answer", "evidence": e2},
+            {"id": f"link:{e3}", "label": "Link", "kind": "answer", "evidence": e3},
+            {"id": f"not_related:{e3}", "label": "Not related", "kind": "answer", "evidence": e3},
+            {"id": f"merge:{e4}", "label": "Merge into Task-90", "kind": "answer", "evidence": e4},
+            {"id": f"not_related:{e4}", "label": "Not the same", "kind": "answer", "evidence": e4}] + BESIDE
+    assert _current_options(conn, cfg, "t:12") == want(False)
+    dec(conn, cfg, "t:12", f"link:{e1}")
+    assert _current_options(conn, cfg, "t:12") == want(True)
+
+
+def test_an_item_with_no_suggestion_has_todays_options(conn, cfg):
+    mk(conn, CARD, name=NAMES[CARD])                       # new and never reviewed: on Review with no suggestion
+    begin(conn, cfg)
+    assert _current_options(conn, cfg, "t:12") == [{"id": "rec", "label": "Keep it", "kind": "rec", "key": "a"}] + DECISIONS + BESIDE
