@@ -533,7 +533,7 @@ and Drop; a click on a day selects it; Talk works on the Calendar tab and "plan 
 read back and waits for Apply. The deploy, its checks and back-out are SETUP §18 "This release: the calendar's Edit menu and Talk on the Calendar tab"; what is left open is "Known open points after the calendar's Edit menu and Talk on
 the Calendar tab".
 
-The suggested link's question on Review (built 2026-11-29, designed and approved the same day, branch `link-question`, not yet released; design `docs/superpowers/specs/2026-11-29-suggested-link-question-design.md`).
+The suggested link's question on Review (built 2026-11-29, designed and approved the same day, branch `link-question`, released 2026-11-29 at 22:27 PST pinned to aa245d5; design `docs/superpowers/specs/2026-11-29-suggested-link-question-design.md`).
 A link whose kind is not known (`any`) used to show four bare buttons under the decisions, and only one direction could be said. The card now asks the question above the note box and the decisions: "Is this task linked to
 Task-12?" with Link… and Not related, Link… opening five ways (this one is a step of the other, the other is a step of this one, waits on, frees, the same task); the new `has_step` and `frees` stage the row on the other
 task, so either card can say which way, and an answer on either card settles both. By voice the card closes "Link it, or not related?", "yes" and "link it" answer "Which way? …", a way is said back with its direction, and

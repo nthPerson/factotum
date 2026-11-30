@@ -39,6 +39,7 @@ One line per feature; the story of each stage is `docs/HISTORY.md`, what each le
   2026-11-27) and 3 (the resume export, 2026-11-27).
 - **The planned day, the Calendar tab and the plan by voice** (2026-11-28): `…/2026-11-28-calendar-and-planned-day-design.md`; **the calendar's Edit menu and
   Talk on the Calendar tab** (2026-11-29): `…/2026-11-28-calendar-edit-and-talk-design.md`.
+- **The suggested link's question on Review**, on the card and by voice (2026-11-29): `…/2026-11-29-suggested-link-question-design.md`.
 
 ## Before you touch an area, read its conventions
 

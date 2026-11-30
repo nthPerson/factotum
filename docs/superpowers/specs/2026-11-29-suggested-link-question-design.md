@@ -1,6 +1,8 @@
 # Design: the suggested link's question on Review
 
-2026-11-29. Status: awaiting the owner's approval. Nothing here is built.
+2026-11-29. Status: approved by the owner, built and released the same day (22:27 PST, pinned to aa245d5). Where the build
+differs from this text (Keep's spoken sentence only on a kind-`any` card, the staged line's wording, the hold after a link
+answer) is in `docs/OPEN_POINTS.md` and the conventions.
 
 Names in the examples are made up: **Task-12** "Draft the talk" is the card in front, **Task-34** "Hand in the report"
 is the task the suggestion names.
