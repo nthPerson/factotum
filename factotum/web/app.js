@@ -3240,6 +3240,7 @@
       const eid = +ans[2], ev = (item.evidence || []).find(e => e.id === eid), c = (ev && ev.change) || {};
       const sg = (item.link_suggestions || []).find(s => s.evidence_id === eid);
       if (ans[1] === 'link' && sg && !['same_as', 'part_of', 'waits_on'].includes(sg.kind)) return;      // kind not known: Link… opens the ways, never sent
+      if (sg) linkShift(key);      // the link block shrinks to its staged line here: the card's controls move under the pointer
       if (ans[1] === 'accept' && (c.op === 'done' || c.op === 'drop')) {      // this IS the decision: the card moves on
         ui.laterOpen = false; ui.datePick = false; delete ui.rvNotes[key];
         passAhead();
@@ -3448,7 +3449,7 @@
   }
   const suggestionKeep = (s, card) => s.keep != null ? s.keep : defaultKeep(card, s.other);
   // The suggested link's question on Review (2026-11-29): the page's words; Link, Link…, Not related and the five ways are the server's (review_pass.WORDS).
-  const LINK_WORD = { chip: 'Suggested link', qAny: 'Is this task linked to {T}?', qStepOut: 'Is this task a step of {T}?', qStepIn: 'Is {T} a step of this task?', qWaitOut: 'Does this task wait on {T}?', qWaitIn: 'Does {T} wait on this task?', link: 'Link', linkMore: 'Link…', notRelated: 'Not related', qWays: 'How are they linked?', step: 'This task is a step of Task-{n}', has_step: 'Task-{n} is a step of this task', waits: 'This task waits on Task-{n}', frees: 'Task-{n} waits on this task', same: 'They are the same task (merge)', keepLine: 'Keep leaves this question open: the card comes back until it is answered.', keepHelp: 'Keep = no change; this card has a suggested link, and Keep leaves it waiting: the card comes back until you answer it.', staged: 'Staged: {what}', remove: 'Remove', settled: 'Link staged · press Apply in the tray to save it', kept: 'Kept · the suggested link still waits, so this card comes back after Apply' };
+  const LINK_WORD = { chip: 'Suggested link', qAny: 'Is this task linked to {T}?', qStepOut: 'Is this task a step of {T}?', qStepIn: 'Is {T} a step of this task?', qWaitOut: 'Does this task wait on {T}?', qWaitIn: 'Does {T} wait on this task?', link: 'Link', linkMore: 'Link…', notRelated: 'Not related', qWays: 'How are they linked?', step: 'This task is a step of Task-{n}', has_step: 'Task-{n} is a step of this task', waits: 'This task waits on Task-{n}', frees: 'Task-{n} waits on this task', same: 'They are the same task (merge)', keepLine: 'Keep leaves this question open: the card comes back until it is answered.', keepHelp: 'Keep = no change; this card has a suggested link, and Keep leaves it waiting: the card comes back until you answer it.', staged: 'Staged: {what}', staging: 'Staged · staging…', remove: 'Remove', settled: 'Link staged · press Apply in the tray to save it', kept: 'Kept · the suggested link still waits, so this card comes back after Apply' };
   const LINK_WAYS = ['step', 'has_step', 'waits', 'frees', 'same'];      // a kind-any suggestion's ways, in review_pass.WAYS's order
   // A suggested link on the card, above the note box and the decisions (2026-11-29): one block per suggestion the tray does not answer, its
   // question a sentence naming both tasks ("this task" is the card's own), then Link (one press) and Not related. When the kind is not known,
@@ -3476,18 +3477,31 @@
   }
   // A suggested link the tray answers, on either task's card, in the question's place (above the note box and the decisions): the row staged
   // for it (a link on this task or on the other, a merge, or Not related) with its task in front, as the tray's line reads it, and Remove
-  // (data-lunstage: wired in wire(), no Review option).
+  // (data-lunstage: wired in wire(), no Review option). While the answer is on its way (the page's provisional row) only "Staged · staging…".
   function linkStagedHtml(item) {
     return ((item && item.link_suggestions) || []).filter(s => suggestionStaged(s.evidence_id)).map(s => {
       const eid = s.evidence_id, r = [...staged.values()].find(e => e && e.ev === eid) || staged.get('e:' + eid) || {};
-      return `<div class="rvstaged lqstaged"><span class="what"><b>${esc(LINK_WORD.staged.replace('{what}', () => (r.task_id ? `Task-${+r.task_id} ` : '') + (r.label || r.op || '')))}</b></span>${r.local ? '<span class="hint">staging…</span>' : ''}<button class="btn small" data-lunstage="${+eid}"${r.local ? ' disabled' : ''}>${esc(LINK_WORD.remove)}</button></div>`;
+      if (r.local) return `<div class="rvstaged lqstaged"><span class="what"><b>${esc(LINK_WORD.staging)}</b></span></div>`;      // the page's provisional row: no label, no Remove until the server's row is in
+      return `<div class="rvstaged lqstaged"><span class="what"><b>${esc(LINK_WORD.staged.replace('{what}', () => (r.task_id ? `Task-${+r.task_id} ` : '') + (r.label || r.op || '')))}</b></span><button class="btn small" data-lunstage="${+eid}">${esc(LINK_WORD.remove)}</button></div>`;
     }).join('');
   }
   // Remove on a staged suggested link: every tray row of that answer (each row carrying its evidence, and its verdict e:<E>) goes through the
   // tray's own delete (discardStaged, which sends the tray); the question is drawn again on both tasks' cards.
   function linkUnstage(eid) {
     const keys = new Set([...staged].filter(([k, e]) => String(k) === 'e:' + eid || (e && e.ev === eid)).map(([k]) => String(k)));
-    if (keys.size) discardStaged(keys);
+    if (!keys.size) return;
+    const cur = reviewCurrent(); if (cur.key) linkShift(cur.key);      // the question comes back in the line's place: the controls move
+    discardStaged(keys);
+  }
+  // A press that changes the link block on the item in front (an answer to a suggested link, Remove) reshapes the card without drawing another
+  // item, so rp.drawnAt does not move: its time is kept here (ui.lShift), and wire() holds the card's options for as long as the settle guard does.
+  function linkShift(key) {
+    ui.lShift = { key: String(key), at: Date.now() };
+  }
+  // When the link block last changed on the item in front, or -Infinity (another item, or none changed).
+  function linkShiftedAt() {
+    const f = ui.lShift, cur = reviewCurrent();
+    return f && cur.key != null && f.key === String(cur.key) ? f.at : -Infinity;
   }
   // A suggested link's ways are open for one suggestion of one item key while that item stays in front (ui.lWays, as ui.fKinds): another
   // item drawn closes them, and so does opening another suggestion's.
@@ -12537,6 +12551,7 @@
     // A decision tapped just after a new item came in front is dropped: the bar stays put but its buttons change (four on a
     // task, two on a card), so a second quick tap would land on a control that was not there when it began.
     panel.querySelectorAll('[data-opt]').forEach(b => b.onclick = () => { if (rvSettles(b.dataset.opt, !!b.closest('.review .card')) && Date.now() - rp.drawnAt < RV_SETTLE_MS) return; reviewRun(b.dataset.opt); });
+    panel.querySelectorAll('.review .card [data-opt]').forEach(b => { const take = b.onclick; b.onclick = () => { if (rvSettles(b.dataset.opt, true) && Date.now() - linkShiftedAt() < RV_SETTLE_MS) return; take(); }; });      // the same hold after a link answer or Remove reshaped this card (linkShift)
     panel.querySelectorAll('[data-ftask]').forEach(b => b.onclick = () => followTaskToggle(b.dataset.ftask));      // a follow-up's task shown in its card (2026-11-27)
     panel.querySelectorAll('[data-fkinds]').forEach(b => b.onclick = () => followKindsToggle(b.dataset.fkinds));      // a tag question's kinds shown (task stats 1t)
     panel.querySelectorAll('[data-lways]').forEach(b => b.onclick = () => linkWaysToggle(b.closest('.card').dataset.key, b.dataset.lways));      // a suggested link's ways shown (2026-11-29)

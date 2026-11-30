@@ -134,6 +134,21 @@ def test_apply_writes_the_link_and_judges_the_suggestion_and_undo_takes_it_back(
     assert {"t:12", "t:34"} <= on_review(conn, cfg)
 
 
+
+def test_keep_on_a_link_only_card_is_written_and_the_card_comes_back(conn, cfg):
+    """Design §9: Keep on a card that is on Review only for a kind-`any` suggested link is staged and applied as today (the review is
+    stamped), does not answer the link, and the item is back on Review afterwards for that link."""
+    E = _world(conn)
+    begin(conn, cfg)
+    dec(conn, cfg, "t:12", "keep")
+    res = tray.apply(conn, cfg, D)
+    assert res["applied"] >= 1 and not res["skipped"]
+    assert conn.execute("SELECT last_reviewed_at FROM tasks WHERE id = ?", (CARD,)).fetchone()[0] == D.isoformat()
+    assert verdict(conn, E) == (False, None)
+    item = next(i for i in review_queue.items(conn, cfg, D)["tasks"] if i["key"] == "t:12")
+    assert item["primary"] == "link_suggested" and "link_suggested" in item["reasons"]
+    assert [s["evidence_id"] for s in item["link_suggestions"]] == [E]
+
 def test_a_second_way_replaces_the_first_across_tasks(conn, cfg):
     E = _world(conn)
     begin(conn, cfg)

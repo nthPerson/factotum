@@ -20,7 +20,8 @@ BASE = "bf6c09d"                     # the page before the suggested link's ques
 TODAY = date(2026, 11, 29)
 BAD = "<b>bold</b> & \"q\" $&"
 FORBIDDEN = {"blocked", "dependency"}
-NEW_FUNCS = ("linkWaysOpen", "linkWaysToggle", "linkWaysReveal", "linkStagedHtml", "linkUnstage", "linkWaiting", "linkAnswered")
+NEW_FUNCS = ("linkWaysOpen", "linkWaysToggle", "linkWaysReveal", "linkStagedHtml", "linkUnstage", "linkWaiting", "linkAnswered",
+             "linkShift", "linkShiftedAt")
 
 
 @functools.lru_cache(maxsize=1)
@@ -431,3 +432,67 @@ phone = false; linkWaysToggle('t:12', 9); out.desk = scrolls.slice();
     assert r["shut"] == r["open"]                                        # closing scrolls nothing
     assert r["desk"] == r["open"]                                        # not on a desktop
     assert "if (ui.lWays) linkWaysReveal();" in _fn("linkWaysToggle")
+
+
+
+def _wire_lines():
+    """wire()'s two lines that take a [data-opt] press: the settle guard's, and the hold after a link answer reshaped the card."""
+    got = [ln.strip() for ln in JS.splitlines() if ln.strip().startswith(("panel.querySelectorAll('[data-opt]').forEach(",
+                                                                          "panel.querySelectorAll('.review .card [data-opt]').forEach("))]
+    assert len(got) == 2
+    return "\n".join(got)
+
+
+def test_a_double_click_after_a_link_answer_never_lands_on_a_decision():
+    """Final fix wave, finding 1: a way pressed collapses the tall block to its staged line on the SAME item, so the decisions move up under
+    the pointer while rp.drawnAt stays; a decision (or any other card option the settle guard holds) within RV_SETTLE_MS of a link answer or
+    Remove on the item in front is dropped, a move is not, and a card on which no link answer was pressed is unaffected."""
+    r = _run("""
+const made = new Map(), OPTS = ['has_step:9', 'not_related:9', 'done', 'keep', 'next', 'list'];
+const panel = { querySelectorAll: () => OPTS.map(opt => { if (!made.has(opt)) made.set(opt, { dataset: { opt }, closest: () => ({}) }); return made.get(opt); }) };
+function wireNow() { made.clear();
+%s
+}
+const press = opt => made.get(opt).onclick();
+const posted = () => calls.filter(c => c[0] === '/api/review/decide').map(c => c[1].option);
+const e = ENTRY.any;
+answer = () => ({ keys: ['k'], said: '', tray: null, pass: pass(e, ENTRY.next) });
+rp.view = pass(e, ENTRY.next); rp.drawnAt = Date.now() - 5000;
+wireNow(); press('has_step:9'); await settle();
+wireNow(); press('done'); press('keep'); await settle();
+out.inWindow = posted(); out.staged = [...staged.keys()];
+press('list'); press('next'); await settle(); out.moves = moves.slice(); out.list = ui.rvList;
+ui.lShift.at -= 400; wireNow(); press('done'); await settle(); out.after = posted();
+calls.length = 0; staged.clear(); rp.view = pass(e, ENTRY.next);
+staged.set('rel:34:part_of:12', { task_id: 34, op: 'link', fields: {}, ev: 9, label: 'is now part of Task-12' });
+linkUnstage(9); wireNow(); press('keep'); await settle(); out.afterRemove = posted();
+calls.length = 0; ui.lShift = { key: 't:12', at: Date.now() };
+rp.view = pass(ENTRY.next); wireNow(); press('keep'); await settle(); out.otherCard = posted();
+calls.length = 0; ui.lShift = null; rp.view = pass(ENTRY.plain, ENTRY.next); wireNow(); press('keep'); await settle(); out.plain = posted();
+""" % _wire_lines())
+    assert r["inWindow"] == ["has_step:9"] and r["staged"] == []          # Done and Keep inside 400 ms: nothing sent, nothing staged
+    assert r["moves"] == ["next"] and r["list"] is True                   # a move and the list are taken, as the settle guard lets them
+    assert r["after"] == ["has_step:9", "done"]                           # after 400 ms the decision is taken
+    assert r["afterRemove"] == []                                         # Remove reshapes the card too
+    assert r["otherCard"] == ["keep"] and r["plain"] == ["keep"]          # another item, or no link answer pressed: as before
+    assert "if (sg) linkShift(key);" in _fn("reviewRun") and "linkShift(cur.key)" in _fn("linkUnstage")
+    assert "const RV_FREE = /^(?:say|list|next|back|first|continue|end|goto:)/;" in JS
+
+
+def test_the_staged_line_says_nothing_of_a_row_still_on_its_way():
+    """Final fix wave, finding 2: while the answer is on its way the page's provisional row (its label "accepted") is not read out:
+    "Staged · staging…" with no Remove; the server's row then reads as the tray does."""
+    r = _run("""
+const e = ENTRY.any; rp.view = pass(e, ENTRY.next);
+let release; const held = new Promise(ok => { release = ok; });
+answer = () => held.then(() => ({ keys: ['k'], said: '', tray: null, pass: pass(e, ENTRY.next) }));
+const pr = reviewRun('has_step:9'); await settle();
+out.flight = taskItemHtml(e, rp.view);
+release(); await pr; await settle();
+staged.set('rel:34:part_of:12', { task_id: 34, op: 'link', fields: { kind: 'part_of', other: 12 }, ev: 9, label: 'is now part of Task-12' });
+out.server = taskItemHtml(e, rp.view);
+""")
+    f = r["flight"]
+    assert '<div class="rvstaged lqstaged"><span class="what"><b>Staged · staging…</b></span></div>' in f
+    assert "accepted" not in f and "data-lunstage" not in f and "Is this task linked" not in f
+    assert "<b>Staged: Task-34 is now part of Task-12</b>" in r["server"] and 'data-lunstage="9">Remove</button>' in r["server"]
