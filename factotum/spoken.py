@@ -76,6 +76,7 @@ TEMPLATES = {
     "q_snooze": "Keep, later again, or drop?", "q_last_call": "Done, keep, or drop?", "q_mail": "Done, keep, or later?",
     "q_gone": "Still needed? Keep, or drop?", "q_steps": "Done, or keep?", "q_merge": "Merge them, or not the same?",
     "q_new": "Keep, or drop?", "q_card": "Create it, or dismiss?", "q_group": "Keep them all, or one by one?", "q_decided": "Leave it as staged?",
+    "q_link_any": "Link it, or not related?", "q_link_any_n": "Link the {nth}, or is the {nth} not related?",     # 2026-11-29: a link whose kind is not known
     # more
     "why_head": "It is here because {reasons}.", "why_card": "The suggestion says: {reason}", "why_group": "They are new, and came from one {what}.",
     "why_recording": "recording", "why_course": "course", "why_thread": "mail thread",
@@ -99,8 +100,13 @@ TEMPLATES = {
     "o_unpin": "take it off Top", "o_longterm": "long-term", "o_not_longterm": "not long-term", "o_create": "create it",
     "o_card_dismiss": "dismiss it", "o_keep_all": "keep them all", "o_undecide": "take it back",
     "o_link_1": "link it", "o_link_n": "link the {nth}", "o_not_related_1": "not related", "o_not_related_n": "the {nth} is not related",
-    "o_merge_1": "merge them", "o_merge_n": "merge the {nth}", "o_step_1": "a step of it", "o_step_n": "the {nth} is a step of it",
-    "o_waits_1": "waits on it", "o_waits_n": "the {nth} waits on it", "o_same_1": "the same task", "o_same_n": "the {nth} is the same task",
+    "o_merge_1": "merge them", "o_merge_n": "merge the {nth}", "o_same_1": "the same task", "o_same_n": "the {nth} is the same task",
+    # the ways of a suggested link whose kind is not known (2026-11-29): "this one" is the card in front, "the other" the task
+    # the suggestion names, on both cards; today's "a step of it" and "waits on it" stay sayable (`match.LINK_SYNONYMS`)
+    "o_step_1": "this one is a step of the other", "o_has_step_1": "the other is a step of this one",
+    "o_waits_1": "this one waits on the other", "o_frees_1": "the other waits on this one",
+    "o_step_n": "for the {nth}, this one is a step of the other", "o_has_step_n": "for the {nth}, the other is a step of this one",
+    "o_waits_n": "for the {nth}, this one waits on the other", "o_frees_n": "for the {nth}, the other waits on this one",
     "o_accept_1": "accept the change", "o_accept_n": "accept the {nth} change", "o_dismiss_1": "no to the change", "o_dismiss_n": "no to the {nth} change",
     "o_follow_1": "follow the thread", "o_follow_n": "follow the {nth} thread", "o_not_about_1": "not about this", "o_not_about_n": "the {nth} is not about this",
     "member": "the {nth}, {name}",
@@ -111,6 +117,7 @@ TEMPLATES = {
     "c_pin_top": "pinning it to Top", "c_unpin": "taking it off Top", "c_longterm": "marking it long-term", "c_reminder": "adding a reminder",
     "c_reminder_at": "adding a reminder for {day}", "c_add_note": "adding a note", "c_step_of": "making it a step of {other}",
     "c_waits_on": "making it wait on {other}", "c_unlink": "unlinking it from {other}", "c_merge": "merging it into {other}",
+    "c_has_step": "making {other} a step of it", "c_frees": "making {other} wait on it",      # 2026-11-29: a link row on the other task
     "c_reopen": "reopening it", "c_follow": "following its mail thread", "c_create": "making a new task", "c_other": "changing it",
     # --- a task and a list (the assistant, stage 0, design §5.9; N3 §2.7a as it stands, then the plan's and the builder's words)
     # a task line: "{name}{fact}{extra}." then at most one why
@@ -630,8 +637,10 @@ def _name_of(n, names: dict, own=None) -> str:
     return short((names or {}).get(n)) if (names or {}).get(n) else T["another_task"]
 
 
-def change(change: dict, today: date, names: dict | None = None, tz=None) -> str:
-    """A proposed change in words, after "suggests": "making it due tomorrow at 2 PM", "marking it done"."""
+def change(change: dict, today: date, names: dict | None = None, tz=None, own: int | None = None) -> str:
+    """A proposed change in words, after "suggests": "making it due tomorrow at 2 PM", "marking it done". `own` (2026-11-29):
+    the task of the card it is said on; a `link` row on another task is then said from the card's side ("making Hand in
+    the report a step of it"). Without `own`, as before."""
     c = change if isinstance(change, dict) else {}
     op, f = c.get("op"), c.get("fields") if isinstance(c.get("fields"), dict) else {}
     names = names or {}
@@ -661,6 +670,9 @@ def change(change: dict, today: date, names: dict | None = None, tz=None) -> str
     if op == "add_reminder":
         day = dates.say_day(f.get("fire_at"), today)
         return T["c_reminder_at"].format(day=day) if day else T["c_reminder"]
+    if op == "link" and own is not None and c.get("task_id") is not None and c.get("task_id") != own:
+        o = _name_of(c.get("task_id"), names, own)
+        return T["c_has_step" if f.get("kind") == "part_of" else "c_frees"].format(other=o)
     if op in ("link", "unlink"):
         o = _name_of(f.get("other"), names, c.get("task_id"))
         if op == "unlink":
@@ -1111,6 +1123,9 @@ def _option_words(ve: dict) -> list[dict]:
     return out
 
 
+KNOWN_LINKS = ("part_of", "waits_on", "same_as")         # a suggestion of any other kind names no kind of link (`review_pass.options`)
+
+
 def _question(ve: dict, today: date, names: dict) -> str:
     rec = ve.get("recommendation")
     if rec and rec.get("said"):
@@ -1126,9 +1141,15 @@ def _question(ve: dict, today: date, names: dict) -> str:
     if kind == "group":
         return T["q_group"]
     it = ve.get("item") or {}
-    if any(s.get("kind") == "same_as" for s in it.get("link_suggestions") or []):
+    sugg = it.get("link_suggestions") or []
+    if any(s.get("kind") == "same_as" for s in sugg):
         return T["q_merge"]
     primary = it.get("primary")
+    if primary == "link_suggested":                     # 2026-11-29: on Review for a link whose kind is not known (no suggested answer)
+        staged = {o.get("id") for o in ve.get("options") or [] if o.get("staged")}
+        k = next((i for i, s in enumerate(sugg) if s.get("kind") not in KNOWN_LINKS and f"not_related:{s.get('evidence_id')}" not in staged), None)
+        if k is not None:
+            return T["q_link_any"] if len(sugg) == 1 else T["q_link_any_n"].format(nth=dates.ordinal_words(k + 1))
     return T.get({"fading": "q_fading", "slipped": "q_slipped", "snooze_over": "q_snooze", "last_call": "q_last_call",
                   "thread_updated": "q_mail", "mentioned": "q_mail", "planner": "q_mail", "ripple": "q_mail", "blocker_gone": "q_gone",
                   "steps_done": "q_steps", "new": "q_new", "handoff": "q_handoff", "handoff_lost": "q_handoff"}.get(primary, "q_task"))

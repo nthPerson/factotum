@@ -675,9 +675,11 @@ def test_the_guides_other_entries_are_as_at_the_base(cfg):
     now = {(e.group, e.say, e.does_key, e.state, e.expect, e.src) for e in G.ENTRIES}
     assert was <= now
     # moved on purpose (calendar edit and Talk, 2026-11-28): the three screen-word entries (tests/test_screen_voice.py) are new too
+    # moved on purpose (the suggested link's question, 2026-11-29, design 6.6): the link card's three entries are new too
     assert sorted(x[1] for x in now - was) == sorted(["plan it for Friday", "clear the plan", "plan the second one for Friday",
                                                       "what's planned", "what's planned this week",
                                                       "plan it for this day", "what's due this day", "what's planned on screen",
+                                                      "link it", "not related", "the other is a step of this one",
                                                       "what's on this day"])     # and Task V2's view `day`, moved on purpose too
     for p in list(M.VIEW_ASKS) + list(M.REFERENCES) + [p for p in M.CHANGES if p not in NEW_ROWS] + list(M.STATS_ASKS):
         if len(re.findall(r"<[a-z]+>", p)) <= 1:

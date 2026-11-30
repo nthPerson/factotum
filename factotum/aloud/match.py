@@ -82,6 +82,23 @@ SYNONYMS = {
     "not_right": {"no", "nope", "wrong", "thats wrong", "its wrong", "not quite", "incorrect"},
     "none": {"none", "nothing fits", "none fits", "no kind", "none of those"},
 }
+# A suggested link's answers (2026-11-29), keyed by the answer's NAME (the option id is `<name>:<evidence id>`; these names are
+# `review_decide.LINK_ANSWERS`', written here because this module reads no other Factotum module but `dates` and `spoken`).
+# Read only for an option of one of these names, and only on an item with one suggested link (one option of that name, one
+# Not related): with two, only the ordinal template words answer. Never read for any other id ("dismiss:<E>" is a
+# proposal's, and the card phrases of SYNONYMS["dismiss"] are not its words). Today's "a step of it" and "waits on it" stay
+# sayable here with today's meaning. Not part of FIXED: they are read only on an item offering a link answer, and a tag
+# question (the only reader of FIXED) offers none.
+LINK_NAMES = ("link", "step", "has_step", "waits", "frees", "same", "not_related")
+LINK_SYNONYMS = {
+    "link": frozenset({"link", "link it", "link them", "link these", "theyre linked", "they are linked", "accept the link"}),
+    "not_related": frozenset({"theyre not related", "they are not related", "not linked", "dont link them", "no link"}),
+    "same": frozenset({"same task", "the same", "theyre the same task", "they are the same task", "its the same task"}),
+    "step": frozenset({"a step of it", "its a step of it"}),
+    "waits": frozenset({"waits on it", "it waits on it"}),
+}
+_LINK_ID = re.compile(r"([a-z_]{1,20}):([0-9]{1,12})")
+
 # The direction a person says: on or off. The item's own option carries one direction (its template words); a phrase of
 # the other direction is not an answer to it.
 PHRASES = {
@@ -303,7 +320,7 @@ def _loose_ok(r: Match, rest: str) -> bool:
     makes, and not a Later with a day) or a fixed command spelled in COMMANDS / CONTINUE. Never a yes, a no, a day, a
     reminder or a time."""
     if r.kind == "decide":
-        return r.option not in (None, "rec") and r.day is None
+        return r.option not in (None, "rec") and r.day is None and not (rest in YES_PLAIN and r.option.startswith("link:"))
     if r.kind == "beside":
         return True
     if r.kind == "move":
@@ -347,6 +364,25 @@ def _table(text: str, *, options: list[dict] | None, state: str, question: bool,
     return dataclasses.replace(r, loose=True)
 
 
+def _link_names(ids) -> dict[str, int]:
+    """How many options of each link answer's name the item offers ({"link": 1, "not_related": 1, …})."""
+    out: dict[str, int] = {}
+    for i in ids:
+        m = _LINK_ID.fullmatch(i)
+        if m and m.group(1) in LINK_NAMES:
+            out[m.group(1)] = out.get(m.group(1), 0) + 1
+    return out
+
+
+def _link_yes(ids) -> str | None:
+    """The `link:<E>` a plain yes means: only with no suggested answer offered, one `link:<E>` offered and a `step:<E>` of the
+    same suggestion (that pair is a suggestion whose kind is not known, which has no suggested answer); else None."""
+    if "rec" in ids:
+        return None
+    links = [i for i in ids if _LINK_ID.fullmatch(i) and i.startswith("link:")]
+    return links[0] if len(links) == 1 and "step:" + links[0][len("link:"):] in ids else None
+
+
 def _match(t: str, *, options: list[dict] | None, state: str, question: bool, today: date, now: datetime) -> Match | None:
     opts = [o for o in (options or []) if isinstance(o, dict) and isinstance(o.get("id"), str)]
     ids = {o["id"] for o in opts}
@@ -381,6 +417,8 @@ def _match(t: str, *, options: list[dict] | None, state: str, question: bool, to
         named = {o["id"] for o in opts if t in SYNONYMS.get(o["id"], ())}     # exactly one offered option names is that answer.
         if len(named) == 1:                                # Live since 1t (a tag question's right / not right); a standing question came first
             return M("decide", option=named.pop())
+    if t in YES_PLAIN and _link_yes(ids):                  # 2026-11-29: "Link it, or not related?" has no suggested answer: yes is Link
+        return M("decide", option=_link_yes(ids))
     if t in YES_PLAIN:
         return M("decide", option="rec") if "rec" in ids else M("yes")
     if t in NO:
@@ -402,6 +440,8 @@ def _match(t: str, *, options: list[dict] | None, state: str, question: bool, to
             r = _remind(m.group("rest"), today, now)
             return r and M("remind", at=r.at) or M("remind_unclear")
     hits: list[tuple[str, str | None, bool | None]] = []
+    lnames = _link_names(ids)
+    one_link = lnames.get("not_related", 0) == 1             # one suggested link on the item: its answers' phrases are read
     for o in opts:
         if o.get("named"):                                 # 1t: a kind of work is read by `named_answer` only, after this table
             continue
@@ -414,6 +454,9 @@ def _match(t: str, *, options: list[dict] | None, state: str, question: bool, to
                 hits.append((i, own, said))
             continue
         ok = (own in TEMPLATE_WORDS and t == own) or t in SYNONYMS.get(i, ())
+        if not ok and one_link:
+            lm = _LINK_ID.fullmatch(i)
+            ok = bool(lm) and lm.group(1) in LINK_NAMES and lnames.get(lm.group(1)) == 1 and t in LINK_SYNONYMS.get(lm.group(1), ())
         if ok:
             hits.append((i, own, None))
     if len({h[0] for h in hits}) != 1:

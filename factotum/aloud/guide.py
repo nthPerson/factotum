@@ -174,6 +174,9 @@ WORDS: dict[str, str] = {
     "d_f_tag_not_right": "Says the tag is not right. For a kind of work, Factotum then asks which kind it was.",
     "d_f_tag_kind": "Names the kind of work a finished task was, alone or after it was.",
     "d_f_tag_options": "On a question about the kind of work, names the kinds you can say.",
+    "d_link": "On a suggested link, links the two tasks. When the kind of link is not known, Factotum asks which way.",
+    "d_not_related": "On a suggested link, says the two tasks are not related.",
+    "d_link_way": "On a suggested link, says which way the two are linked. This one is the task being read, the other the task the link names.",
     # where a switched-off feature is turned on
     "off_review_aloud": "Turn on Review aloud in Settings, under Review and lifecycle.",
     "off_assist": "Turn on Talk on every tab (the assistant) in Settings, under Review and lifecycle.",
@@ -291,6 +294,10 @@ def build_entries() -> tuple[Entry, ...]:
     E(Entry("review", _tpl("o_create"), "d_create", "review card", ("decide", "create"), ("TEMPLATES", "o_create")))
     E(Entry("review", _tpl("o_card_dismiss"), "d_dismiss", "review card", ("decide", "dismiss"), ("TEMPLATES", "o_card_dismiss")))
     E(Entry("review", _tpl("o_keep_all"), "d_keep_all", "review group", ("decide", "keep_all"), ("TEMPLATES", "o_keep_all")))
+    # the suggested link's question (2026-11-29): Link, Not related, and one of the ways of a link whose kind is not known
+    E(Entry("review", _tpl("o_link_1"), "d_link", "review link", ("decide", "link:1"), ("TEMPLATES", "o_link_1")))
+    E(Entry("review", _tpl("o_not_related_1"), "d_not_related", "review link", ("decide", "not_related:1"), ("TEMPLATES", "o_not_related_1")))
+    E(Entry("review", _tpl("o_has_step_1"), "d_link_way", "review link", ("decide", "has_step:1"), ("TEMPLATES", "o_has_step_1")))
     # task stats 1f: a follow-up question's answers (an example of each kind, and Not sure)
     E(Entry("review", _tpl("o_few_hours"), "d_f_took", "review followup took", ("decide", "few_hours"), ("TEMPLATES", "o_few_hours")))
     E(Entry("review", _tpl("o_no_time"), "d_f_dropped", "review followup dropped", ("decide", "no_time"), ("TEMPLATES", "o_no_time")))
@@ -494,6 +501,9 @@ def _states(cfg: dict, today: date | None = None) -> dict:
         "review stats just said": replace(item, assist_ok=True, stats=True),  # the same, right after a stats answer
         "stats just said": replace(base, stats=True),
         "review card": rv("item", opts("create", "dismiss")),
+        "review link": rv("item", opts("done", "keep", "later", "drop") + [{"id": f"{n}:1", "words": _tpl(f"o_{n}_1")} for n in
+                                                                       ("link", "not_related", "step", "has_step", "waits", "frees", "same")]
+                          + opts("pin", "longterm")),                    # a suggested link whose kind is not known (2026-11-29)
         "review group": rv("item", opts("keep_all", "drop")),
         "review followup took": rv("item", took),
         "review followup dropped": rv("item", opts(*followups.ANSWERS["dropped"])),

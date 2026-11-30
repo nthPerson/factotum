@@ -170,6 +170,10 @@ SAID = {
     # `spoken.TEMPLATES["kind_was"]` with his kind's name
     "which_kind": "Which kind was it? You can say {kinds}.", "q_tag": "say {answer}", "another_kind": "another kind of work",
     "kind_it_was": "the kind it was",          # 1t's fix pass: what he can say at a tag question naming kinds, in "You can say …"
+    # the suggested link's question (2026-11-29): "link it" on a link whose kind is not known; {ways} are the item's own option
+    # words (spoken.TEMPLATES' `o_` ways); Keep on a card whose suggested link is still unanswered
+    "which_way": "Which way? You can say: {ways}.",
+    "kept_link": "Kept. The suggested link still waits, so it comes back.",
     # calendar edit and Talk (2026-11-28, design §5.5, O10, L9, L10): changes staged on named tasks (`edit_many`, Assist mode's
     # `assistant_edit`); {name} is a task's name as a list line says it, {parts} `_claude_words`' words, {n} and {day} the server's
     "many_staged": "Staged for {n} tasks.", "many_one": "{name}: {parts}.", "many_more": "And {n} more, in the tray.",
@@ -433,6 +437,64 @@ def _which_kind(e: dict) -> str:
     names = names[:KINDS_SAID] + ([SAID["another_kind"]] if more else []) + ([spoken.TEMPLATES["o_none"]] if none and names else [])
     kinds = names[0] if len(names) == 1 else ", ".join(names[:-1]) + ", or " + names[-1] if names else SAID["another_kind"]
     return SAID["which_kind"].format(kinds=kinds)
+
+
+WAYS = ("step", "has_step", "waits", "frees", "same")     # a kind-any suggestion's ways, in the options' order (review_pass.WAYS)
+LINK_WAYS = ("step", "has_step", "waits", "frees")        # of those, the ways that stage a link row (said back with their direction)
+
+
+def _suggestion(e: dict, eid) -> dict | None:
+    """The item's suggested link whose evidence is `eid`, else None."""
+    return next((s_ for s_ in ((e or {}).get("item") or {}).get("link_suggestions") or [] if s_.get("evidence_id") == eid), None)
+
+
+def _kind_any(e: dict, opt) -> int | None:
+    """The evidence id when `opt` (`<name>:<E>`) answers a suggested link of the item whose kind is not known, else None."""
+    name, _, rest = str(opt or "").partition(":")
+    if not rest.isdigit():
+        return None
+    s_ = _suggestion(e, int(rest))
+    return int(rest) if s_ is not None and s_.get("kind") not in spoken.KNOWN_LINKS else None
+
+
+def _which_way(e: dict, eid: int) -> str:
+    """"Which way? You can say …": the item's own words for the ways of the suggestion `eid` (step, has_step, waits, frees,
+    same, in that order), as its options say them."""
+    by = {o.get("id"): speakable(o.get("words"), 80) for o in (e.get("spoken") or {}).get("options") or []}
+    ws = [by[f"{n}:{eid}"] for n in WAYS if by.get(f"{n}:{eid}")]
+    return SAID["which_way"].format(ways=ws[0] if len(ws) == 1 else ", ".join(ws[:-1]) + ", or " + ws[-1] if ws else "")
+
+
+def _link_waits(e: dict, steps) -> bool:
+    """Whether the item still holds a suggested link of no known kind that nothing answers: one whose answers are offered
+    unstaged, and that none of `steps` answers. Only such a link: Keep on a card with a known kind's link is said as before
+    (the walk's recording holds one, tests/golden/review_walk.json)."""
+    said = {r for st in steps or [] for _, _, r in [str(st).partition(":")] if r.isdigit()}
+    for o in (e or {}).get("options") or []:
+        n, _, r = str(o.get("id") or "").partition(":")
+        if n == "not_related" and r.isdigit() and not o.get("staged") and r not in said and _kind_any(e, o.get("id")) is not None:
+            return True
+    return False
+
+
+def _way_said(w, e: dict, opt: str, keys, today: date) -> str | None:
+    """A way of a kind-any suggestion (`LINK_WAYS`), staged, said back from its row with its direction: "Staged: making Hand in
+    the report a step of it." (`spoken.change` with the card's task as `own`). None when no such row was staged."""
+    name, _, rest = opt.partition(":")
+    eid = _kind_any(e, opt)
+    if name not in LINK_WAYS or eid is None:
+        return None
+    rows = {k: ent for k, ent, _ in tray.read(w)["entries"]}
+    row = next((rows[k] for k in keys or [] if k in rows and rows[k].get("op") == "link" and rows[k].get("ev") == eid), None)
+    if row is None:
+        return None
+    it = e.get("item") or {}
+    own = (it.get("task") or {}).get("id")
+    names = {own: (it.get("task") or {}).get("name")}
+    s_ = _suggestion(e, eid) or {}
+    names.setdefault(s_.get("other"), s_.get("other_name"))
+    words = speakable(spoken.change(row, today, names, own=own), 200, today)
+    return SAID["edited"].format(parts=words) if words else None
 
 
 def _answer_by(f: tuple[str, int] | None, label, op=None) -> str | None:
@@ -1137,7 +1199,7 @@ def _q_step(e: dict, step: str, args: dict, today: date, name: str | None) -> st
         if ch.get("op") in ("done", "drop"):
             return _q_step(e, ch["op"], {}, today, name)
         return SAID["q_accept"]
-    return SAID.get({"follow": "q_follow", "not_about": "q_not_about", "link": "q_linked", "step": "q_linked", "waits": "q_linked",
+    return SAID.get({"follow": "q_follow", "not_about": "q_not_about", "link": "q_linked", "step": "q_linked", "has_step": "q_linked", "waits": "q_linked", "frees": "q_linked",
                      "not_related": "q_not_related", "merge": "q_merged", "same": "q_merged"}.get(nm, "q_other"))
 
 
@@ -1219,7 +1281,7 @@ def _step_phrase(e: dict, step: str, args: dict, today: date) -> str:
         if due and set(ch.get("fields") or {}) <= {"due", "hard", "due_is_datetime"}:
             return SAID["s_due_change"].format(day=dates.say_day(due, today))
         return SAID["s_accept"]
-    return SAID.get({"follow": "s_follow", "not_about": "s_not_about", "link": "s_linked", "step": "s_linked", "waits": "s_linked",
+    return SAID.get({"follow": "s_follow", "not_about": "s_not_about", "link": "s_linked", "step": "s_linked", "has_step": "s_linked", "waits": "s_linked", "frees": "s_linked",
                      "not_related": "s_not_related", "merge": "s_merged", "same": "s_merged"}.get(name, "s_other"))
 
 
@@ -1294,6 +1356,8 @@ def decide(ctx, args: dict) -> dict:
         fu = _fu(e)
         if decision == "not_right" and fu is not None and fu[0] == "tag" and ((e.get("item") or {}).get("asks") or {}).get("list") == "type":
             raise _fail(_which_kind(e))                                 # 1t: not right about a kind: which kind was it? Nothing staged
+        if isinstance(decision, str) and decision.startswith("link:") and _kind_any(e, decision) is not None:
+            raise _fail(_which_way(e, _kind_any(e, decision)))         # 2026-11-29: link, on a link of no known kind: which way? Nothing staged
         if decision is not None and decision not in offered:
             raise _fail((SAID["no_rec"] if decision == "rec" else SAID["not_a_choice"]).format(choices=_choices(e)))
         if extras and e.get("kind") != "task":
@@ -1384,6 +1448,7 @@ def decide(ctx, args: dict) -> dict:
             raise _fail(_refused_why(x)) from None
         except ValueError:
             raise _fail(SAID["cant_plain"]) from None
+        way = _way_said(w, e, decision, res.get("keys"), today) if isinstance(decision, str) and res else None
         v2 = review_pass.view(w, ctx.cfg, today)
         loc2 = _locate(v2, ref)
         done = bool(loc2) and _state_of(loc2) in review_pass.SETTLED
@@ -1396,6 +1461,11 @@ def decide(ctx, args: dict) -> dict:
     elif decision == "keep_all" or (decision == "rec" and e.get("kind") == "group"):
         und = [m.get("key") for m in (e.get("item") or {}).get("members") or [] if m.get("state") in review_pass.UNDECIDED]
         said = _keep_all_said(e, excepts, und, today)
+    elif way:                                                    # a way of a kind-any suggestion: said back with its direction
+        said = " ".join(x for x in (_phrases_join([p for _, _, p in bes]), way) if x)
+    elif "keep" in steps and e.get("kind") == "task" and _link_waits(e, steps):     # Keep leaves a link of no known kind waiting: said so
+        said = " ".join(x for x in (_phrases_join([p for _, _, p in bes] + [_step_phrase(e, st, dargs, today) for st in steps if st != "keep"]),
+                                    SAID["kept_link"]) if x)
     else:
         said = _phrases_join([p for _, _, p in bes] + [_step_phrase(e, st, dargs, today) for st in steps])
         if not decision:
@@ -1414,7 +1484,7 @@ def decide(ctx, args: dict) -> dict:
     out = {"status": "staged", "said": said, "replaced": replaced, "item_done": done, "next": place["item"] if front else None,
            "back_to": None if front else place["item"], "say": place["say"] if front else None, "elsewhere": els,
            "tray": {"staged": sum((summ.get("decisions") or {}).values())}, "mode": _mode(ctx)}
-    return _with_data(out)
+    return _with_data(out, force=bool(way))                     # a way's said-back names the other task: others' words
 
 
 def _mode(ctx) -> str:
