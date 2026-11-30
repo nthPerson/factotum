@@ -1322,7 +1322,8 @@
       trayAnswer(r.tray, null, { drop: mine, quiet: back });
       if (back) { for (const k of r.keys || []) staged.delete(trayKey(k)); syncTray(); trayRedraw(was, wasMeta); return; }
       if ([...staged.values()].some(e => mine.has(e))) { undo(); trayPoll({ force: true }); }      // an answer older than the tray shown: read it again
-      if (r.said) toast(r.said);
+      const said = o.said ? o.said(r) : r.said;      // a caller's own words for this answer (the suggested link's, 2026-11-29), else the server's
+      if (said) toast(said);
     };
     tray.busy = tray.busy.then(run, run);
     if (!o.quiet) render();
@@ -3234,16 +3235,19 @@
     // Pin and Long-term stand beside the decision (the rule's <id>:top / <id>:lt): pressed back to what the task is, the
     // staged one goes. What is drawn at the click is the rule's row.
     if (id === 'pin' || id === 'longterm') return decideOn(key, id, {}, { prov: [besideProv(x, id === 'pin' ? 'top' : 'longterm')] });
-    const ans = /^(accept|dismiss|follow|not_about|link|step|waits|same|merge|not_related):(\d+)$/.exec(id);
+    const ans = /^(accept|dismiss|follow|not_about|link|step|has_step|waits|frees|same|merge|not_related):(\d+)$/.exec(id);
     if (ans) {      // an answer on the card: a proposal, a mail about it, a suggested link (its line goes at the click)
       const eid = +ans[2], ev = (item.evidence || []).find(e => e.id === eid), c = (ev && ev.change) || {};
+      const sg = (item.link_suggestions || []).find(s => s.evidence_id === eid);
+      if (ans[1] === 'link' && sg && !['same_as', 'part_of', 'waits_on'].includes(sg.kind)) return;      // kind not known: Link… opens the ways, never sent
       if (ans[1] === 'accept' && (c.op === 'done' || c.op === 'drop')) {      // this IS the decision: the card moves on
         ui.laterOpen = false; ui.datePick = false; delete ui.rvNotes[key];
         passAhead();
         return decideOn(key, id, {}, { prov: [[tid, { task_id: tid, op: c.op, fields: c.fields || {}, label: c.op === 'done' ? 'done' : 'dropped' }]] });
       }
       const no = ['dismiss', 'not_about', 'not_related'].includes(ans[1]);
-      return decideOn(key, id, {}, { prov: [['e:' + eid, { task_id: tid, op: 'judge_evidence', fields: { evidence_id: eid, verdict: no ? 'dismissed' : 'applied' }, label: no ? 'answered' : 'accepted' }]] });
+      const said = sg ? r => (r.said && linkAnswered(r.pass, key) ? LINK_WORD.settled : r.said) : undefined;      // a link that settles the card: Apply is what is left
+      return decideOn(key, id, {}, { prov: [['e:' + eid, { task_id: tid, op: 'judge_evidence', fields: { evidence_id: eid, verdict: no ? 'dismissed' : 'applied' }, label: no ? 'answered' : 'accepted' }]], said });
     }
     // A decision (the rule's: it stamps the review, judges the card's evidence, makes a note with Done or Drop the outcome
     // (a longer one goes to the text, and the answer says so) and stages one with Keep or Later beside it, all deciding this
@@ -3261,8 +3265,9 @@
     if (text) args.note = text;
     // Shut before the decision is staged: what is drawn next must not open with this one's Later menu.
     ui.laterOpen = false; ui.datePick = false; delete ui.rvNotes[key];      // only this item's note: one typed on another stays with it
+    const said = id === 'keep' && linkWaiting(item) ? r => r.said || LINK_WORD.kept : undefined;      // Keep leaves a suggested link waiting: say so
     passAhead();
-    return decideOn(key, opt, args, { prov: [[tid, decisionProv(tid, kind, args.until)]] });
+    return decideOn(key, opt, args, { prov: [[tid, decisionProv(tid, kind, args.until)]], said });
   }
   const args0 = a => (a && typeof a === 'object' ? a : {});
   // A suggestion card's Create and Dismiss are decisions staged by the rule (review_decide, item s:<id>): the next item is
@@ -3442,20 +3447,64 @@
     return ka !== kb ? (ka < kb ? a : b) : Math.min(a, b);
   }
   const suggestionKeep = (s, card) => s.keep != null ? s.keep : defaultKeep(card, s.other);
-  // A suggested link on the card: the question, one tap to confirm it, or Not related. Gone once either is staged.
-  function linkSuggestionsHtml(item) {
-    const card = item.task.id;
-    return (item.link_suggestions || []).filter(s => !suggestionStaged(s.evidence_id)).map(s => {
+  // The suggested link's question on Review (2026-11-29): the page's words; Link, Link…, Not related and the five ways are the server's (review_pass.WORDS).
+  const LINK_WORD = { chip: 'Suggested link', qAny: 'Is this task linked to {T}?', qStepOut: 'Is this task a step of {T}?', qStepIn: 'Is {T} a step of this task?', qWaitOut: 'Does this task wait on {T}?', qWaitIn: 'Does {T} wait on this task?', link: 'Link', linkMore: 'Link…', notRelated: 'Not related', qWays: 'How are they linked?', step: 'This task is a step of Task-{n}', has_step: 'Task-{n} is a step of this task', waits: 'This task waits on Task-{n}', frees: 'Task-{n} waits on this task', same: 'They are the same task (merge)', keepLine: 'Keep leaves this question open: the card comes back until it is answered.', keepHelp: 'Keep = no change; this card has a suggested link, and Keep leaves it waiting: the card comes back until you answer it.', staged: 'Staged: {what}', remove: 'Remove', settled: 'Link staged · press Apply in the tray to save it', kept: 'Kept · the suggested link still waits, so this card comes back after Apply' };
+  const LINK_WAYS = ['step', 'has_step', 'waits', 'frees', 'same'];      // a kind-any suggestion's ways, in review_pass.WAYS's order
+  // A suggested link on the card, above the note box and the decisions (2026-11-29): one block per suggestion the tray does not answer, its
+  // question a sentence naming both tasks ("this task" is the card's own), then Link (one press) and Not related. When the kind is not known,
+  // Link… is a page toggle (data-lways: wired in wire(), no Review option, no press) that opens the five ways, each the server's option. A same_as
+  // block is drawn as before. Under the blocks, once, what Keep does to the question. One answered in the tray is drawn by linkStagedHtml.
+  function linkSuggestionsHtml(item, key) {
+    const card = item.task.id, W = LINK_WORD;
+    const open = (item.link_suggestions || []).filter(s => !suggestionStaged(s.evidence_id));
+    const blocks = open.map(s => {
       const N = s.other, out = s.dir === 'out', T = `<span class="code">Task-${N}</span>${s.other_name ? ' ' + esc(s.other_name) : ''}`;
       const btn = (act, words, primary) => `<button class="btn small${primary ? ' primary' : ''}" data-opt="${act === 'not' ? 'not_related' : act}:${s.evidence_id}">${esc(words)}</button>`;      // the rule's answers
-      let q, bs;
-      if (s.kind === 'same_as') { q = `Same task as ${T}?`; bs = btn('merge', `Merge into ${suggestionKeep(s, card)}`, true) + btn('not', 'Not the same'); }
-      else if (s.kind === 'part_of' || s.kind === 'waits_on') {
-        q = s.kind === 'part_of' ? (out ? `Part of ${T}?` : `${T} is a step of this?`) : (out ? `Waits on ${T}?` : `${T} waits on this?`);
-        bs = btn('link', 'Link', true) + btn('not', 'Not related');
-      } else { q = `Related to ${T}?`; bs = btn('step', 'is a step of it') + btn('waits', 'waits on it') + btn('same', 'is the same task') + btn('not', 'Not related'); }
-      return `<div class="extra lsug"><span class="chip">Suggested link</span><span>${q}</span>${bs}${s.why ? `<span class="hint">— ${esc(s.why)}</span>` : ''}</div>`;
+      const hint = s.why ? `<span class="hint">— ${esc(s.why)}</span>` : '';
+      if (s.kind === 'same_as') return `<div class="extra lsug"><span class="chip">Suggested link</span><span>Same task as ${T}?</span>${btn('merge', `Merge into ${suggestionKeep(s, card)}`, true) + btn('not', 'Not the same')}${hint}</div>`;
+      const known = s.kind === 'part_of' || s.kind === 'waits_on', ways = !known && linkWaysOpen(key, s.evidence_id);
+      const q = (!known ? W.qAny : s.kind === 'part_of' ? (out ? W.qStepOut : W.qStepIn) : (out ? W.qWaitOut : W.qWaitIn)).replace('{T}', () => T);
+      const top = known ? btn('link', W.link, true) : `<button class="btn small primary" data-lways="${+s.evidence_id}" aria-expanded="${ways}">${esc(W.linkMore)}</button>`;
+      const list = ways ? `<div class="lqways" role="group" aria-label="${esc(W.qWays)}"><p class="hint">${esc(W.qWays)}</p>${LINK_WAYS.map(n => btn(n, W[n].replace('{n}', () => String(+N)))).join('')}</div>` : '';
+      return `<div class="extra lsug lq"><div class="lqhead"><span class="chip">${esc(W.chip)}</span>${hint}</div><p class="lqq">${q}</p><div class="lqtop">${top}${btn('not', W.notRelated)}</div>${list}</div>`;
+    });
+    return blocks.join('') + (open.length ? `<p class="hint lqkeep">${esc(W.keepLine)}</p>` : '');
+  }
+  // Whether the card has a suggested link the tray does not answer: its help line and Keep's toast say that Keep leaves it waiting.
+  function linkWaiting(item) {
+    return ((item && item.link_suggestions) || []).some(s => !suggestionStaged(s.evidence_id));
+  }
+  // A suggested link the tray answers, on either task's card, where the block was before 2026-11-29 (after the planner's lines): the row staged
+  // for it (a link on this task or on the other, a merge, or Not related) with its task in front, as the tray's line reads it, and Remove
+  // (data-lunstage: wired in wire(), no Review option).
+  function linkStagedHtml(item) {
+    return ((item && item.link_suggestions) || []).filter(s => suggestionStaged(s.evidence_id)).map(s => {
+      const eid = s.evidence_id, r = [...staged.values()].find(e => e && e.ev === eid) || staged.get('e:' + eid) || {};
+      return `<div class="rvstaged lqstaged"><span class="what"><b>${esc(LINK_WORD.staged.replace('{what}', () => (r.task_id ? `Task-${+r.task_id} ` : '') + (r.label || r.op || '')))}</b></span>${r.local ? '<span class="hint">staging…</span>' : ''}<button class="btn small" data-lunstage="${+eid}"${r.local ? ' disabled' : ''}>${esc(LINK_WORD.remove)}</button></div>`;
     }).join('');
+  }
+  // Remove on a staged suggested link: every tray row of that answer (each row carrying its evidence, and its verdict e:<E>) goes through the
+  // tray's own delete (discardStaged, which sends the tray); the question is drawn again on both tasks' cards.
+  function linkUnstage(eid) {
+    const keys = new Set([...staged].filter(([k, e]) => String(k) === 'e:' + eid || (e && e.ev === eid)).map(([k]) => String(k)));
+    if (keys.size) discardStaged(keys);
+  }
+  // A suggested link's ways are open for one suggestion of one item key while that item stays in front (ui.lWays, as ui.fKinds): another
+  // item drawn closes them, and so does opening another suggestion's.
+  function linkWaysOpen(key, eid) {
+    const f = ui.lWays;
+    return !!f && f.key === String(key) && f.eid === +eid && f.at === rp.drawnAt;
+  }
+  // Link… on a suggested link whose kind is not known: the ways shown or hidden, nothing sent (no Review option, never a press).
+  function linkWaysToggle(key, eid) {
+    ui.lWays = linkWaysOpen(key, eid) ? null : { key: String(key), eid: +eid, at: rp.drawnAt };
+    render();
+  }
+  // Whether a decision's answer left the item answered in the pass it carries (a link that was all the card was here for).
+  function linkAnswered(pass, key) {
+    if (!pass) return false;
+    const c = pass.current;
+    return (c && c.key === key && c.state === 'answered') || (pass.list || []).some(l => l && l.key === key && l.state === 'answered');
   }
   // What a suggestion's button stages: the link or merge, carrying the suggestion (the server judges it with the
   // change), or the suggestion dismissed.
@@ -7122,19 +7171,19 @@
         <p data-rvwhy="${x.id}">${esc(x.why_now || (x.score_reasons || []).join(' · '))}</p>${x.context && !edit ? `<p class="ctx ${ui.ctxOpen === x.id ? 'open' : ''}">${esc(x.context)}</p><button class="btn small more" data-ctx-more="${x.id}">${ui.ctxOpen === x.id ? 'Less' : 'More'}</button>` : ''}
         <div class="rvedit-bar"><button class="btn small" data-rv-edit aria-expanded="${edit}">${edit ? 'Close the editor' : '✎ Edit this task'}</button>${edit ? '' : '<span class="hint">name, text, date, project, effort, who, links</span>'}</div>
         ${edit ? rvEditHtml(x) : ''}
-        ${recHtml(entry)}
+        ${recHtml(entry)}${linkSuggestionsHtml(it, entry.key)}
         <textarea id="rv-note" rows="2" placeholder="${PHONE() ? 'Note · Done or Drop: the outcome · Keep or Later: added to the text' : `Optional note · Done or Drop: the outcome (up to ${OUTCOME_MAX} characters) · Keep or Later: added to the text`}">${esc(note)}</textarea>
         <div class="links">${x.source_link ? `<a href="${esc(x.source_link)}" target="_blank" rel="noopener">${x.source === 'Plaud' ? 'Plaud note' : 'Source'}</a>` : ''}</div>
         <div class="rvbar">${rvnavHtml(v)}<div class="big">${big}</div></div>
         <div class="later-menu ${ui.laterOpen ? 'on' : ''}"><span class="hint">Comes back on:</span>${later}<button class="btn small" data-opt="pickdate">📅 ${ui.datePick ? 'Hide date' : 'Pick a date…'}</button></div>
         ${ui.laterOpen && ui.datePick ? `<div class="remform datepick"><label for="rv-date" class="hint">Comes back on</label><input type="date" id="rv-date" min="${isoPlus(1)}" value="${isoPlus(1)}" aria-label="Pick a date"><button class="btn small primary" data-opt="until-date">Use this date</button></div>` : ''}
         ${(it.evidence || []).filter(e => e.change && !staged.has('e:' + e.id)).map(e => e.by === 'ripple' ? rippleLineHtml(e, x.id) : e.change.op === 'follow_thread' ? (suggestionStaged(e.id) ? '' : mailAboutHtml(e, x.id)) : `<div class="extra"><span class="chip">Planner suggests</span><span>${esc(e.label)}${e.reason ? ` <span class="hint" style="margin:0">— ${esc(e.reason)}</span>` : ''}</span><button class="btn small primary" data-opt="accept:${e.id}">Accept</button><button class="btn small" data-opt="dismiss:${e.id}">Dismiss</button></div>`).join('')}
-        ${linkSuggestionsHtml(it)}
+        ${linkStagedHtml(it)}
         <div class="extra"><button class="btn small" data-opt="pin" aria-pressed="${!!x.top_rank}">${x.top_rank ? '★ On Top · unpin' : '★ Pin to Top'}</button><button class="btn small" data-opt="longterm" aria-pressed="${!!x.longterm}">${x.longterm ? 'Long-term · clear' : 'Mark long-term (never fades)'}</button>${dueForm(x.id, x.due, x.hard)}${planFormHtml(x.id, x.planned)}${reminderForm(x.id)}</div>
         ${reviewPlaceHtml(x.id)}
         ${sayHtml(entry)}
       </div>
-      <div class="note">Next leaves an item undecided: it comes round again after the last, and is in Review next time. Keep = no change; the item will not be asked about again until something changes. Later = hidden until the date you pick, then back in Review and Today. Decisions stage into the tray; Apply writes them all at once.</div></div>`;
+      <div class="note">Next leaves an item undecided: it comes round again after the last, and is in Review next time. ${linkWaiting(it) ? esc(LINK_WORD.keepHelp) : 'Keep = no change; the item will not be asked about again until something changes.'} Later = hidden until the date you pick, then back in Review and Today. Decisions stage into the tray; Apply writes them all at once.</div></div>`;
   }
   // A group of alike new tasks (2d): where they came from, one row per task (its chips; Done, Drop, Later, Open; a task
   // decided by itself shows its decision with Undo), the suggested answer, and in the bar Keep all (or Keep the other n)
@@ -12481,6 +12530,8 @@
     panel.querySelectorAll('[data-opt]').forEach(b => b.onclick = () => { if (rvSettles(b.dataset.opt, !!b.closest('.review .card')) && Date.now() - rp.drawnAt < RV_SETTLE_MS) return; reviewRun(b.dataset.opt); });
     panel.querySelectorAll('[data-ftask]').forEach(b => b.onclick = () => followTaskToggle(b.dataset.ftask));      // a follow-up's task shown in its card (2026-11-27)
     panel.querySelectorAll('[data-fkinds]').forEach(b => b.onclick = () => followKindsToggle(b.dataset.fkinds));      // a tag question's kinds shown (task stats 1t)
+    panel.querySelectorAll('[data-lways]').forEach(b => b.onclick = () => linkWaysToggle(b.closest('.card').dataset.key, b.dataset.lways));      // a suggested link's ways shown (2026-11-29)
+    panel.querySelectorAll('[data-lunstage]').forEach(b => b.onclick = () => linkUnstage(+b.dataset.lunstage));      // a staged suggested link taken out of the tray
     panel.querySelectorAll('[data-aloud="start"]').forEach(b => b.onclick = () => aloudStart());      // Review aloud: the tap starts it (audio is allowed only inside one)
     panel.querySelectorAll('[data-aloud="review"]').forEach(b => b.onclick = () => aloudToReview());      // in Assist mode the slot takes the session back to Review
     panel.querySelectorAll('[data-ctx-more]').forEach(b => b.onclick = () => { ui.ctxOpen = ui.ctxOpen === +b.dataset.ctxMore ? null : +b.dataset.ctxMore; render(); });

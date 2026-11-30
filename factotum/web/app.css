@@ -506,6 +506,24 @@ body.tray-open .toast.ask { bottom: calc(38vh + 110px + env(safe-area-inset-bott
 .card .lsug { align-items: center; }      /* a suggested link: the question, its buttons, why (wraps like every .extra) */
 .card .lsug .hint { margin: 0; }
 @media (max-width: 700px) { .card .lsug .btn { width: 100%; min-height: 44px; } }
+/* The suggested link's question (2026-11-29), above the note box and the decisions: why, the sentence, then Link (or Link…) and Not related;
+   the ways under Link… two per line; what Keep does under the blocks; an answered one's staged row where the block used to be. */
+.card .lq { flex-direction: column; align-items: stretch; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius); }
+.card .lq .lqhead { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.card .lq .lqq { margin: 0; max-width: none; color: var(--fg); font-weight: 600; overflow-wrap: anywhere; }
+.card .lq .lqtop { display: flex; gap: 8px; flex-wrap: wrap; }
+.card .lq .lqways { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.card .lq .lqways .hint { grid-column: 1 / -1; max-width: none; }
+.card .lq .lqways .btn { min-width: 0; white-space: normal; overflow-wrap: anywhere; text-align: left; }
+.card .lq [data-lways][aria-expanded="true"] { box-shadow: inset 0 0 0 2px var(--on-accent); }
+.card .lqkeep { margin: 6px 0 0; }
+.card .rvstaged.lqstaged { margin: 10px 0 0; }
+/* The suggested link's question at a phone's width: the two top buttons share one line, the ways stack one per line. */
+@media (max-width: 700px) {
+  .card .lq .lqtop { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .card .lq .lqways { grid-template-columns: minmax(0, 1fr); }
+  .card .rvstaged.lqstaged .btn { min-height: 44px; }
+}
 /* A mail about this task (stage 7): who wrote, the subject and why, then Follow its thread / Not about this. */
 .card .mailabout { align-items: center; }
 .card .mailabout .chip { background: var(--accent-soft); color: var(--accent); }
