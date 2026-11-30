@@ -1000,7 +1000,9 @@ back) puts the item in front. An item is *waiting*, *passed* (left with Next), *
 or this pass's Apply wrote its decision), *answered* (no decision, but every reason it has is answered in the tray:
 its link suggestions linked or judged, its thread, Slack, planner or ripple evidence judged) or *gone* (it left
 the queue with no decision here; skipped by every move). Keep on a task whose reason is a suggested link does not
-answer the suggestion, so after the Apply it is back, undecided. `lifecycle.review_cap` (15, minimum 5) is no
+answer the suggestion, so after the Apply it is back, undecided. A suggested link whose kind is not known is asked
+above the note box and the decisions (Link…, then the five ways `step`, `has_step`, `waits`, `frees`, `same`; Not
+related), and `has_step` / `frees` stage the link on the other task, so either card answers both. `lifecycle.review_cap` (15, minimum 5) is no
 longer a page size but **items per sitting**: after that many arrivals the pass stops at a checkpoint (Keep going ·
 Apply and stop · Finish for now). A pass ends `applied` when an Apply leaves nothing undecided, `finished` on
 Finish for now, `replaced` by Start again, `another_day` when found the next Review's day; ending never touches

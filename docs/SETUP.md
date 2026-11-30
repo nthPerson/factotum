@@ -3589,6 +3589,32 @@ and the first time he talks on the Calendar tab at real tasks.
    them back."; "undo" takes the whole call back ("Taken back the changes to three tasks."). Once someone else's words have reached Claude in a talk (it read mail, a message, a recording, the calendar, one of your sources or a web page, read a task that was made from a mail, a recording or an event, or was handed a message with a task in focus or a list), or a search hit the model made whose snippet or why now was written from someone else's words), changes by name are refused for the rest of that talk: "I can change tasks by name only at the start of a talk, before a task, a list or someone else's words come up. Close what is open, stop, tap Talk again, and say the change." A talk STARTED with a task open (a pinned pop-up on the Calendar tab, one row open on Today) is refused at once, so close the pop-up or row first. So this tool works as the opening of a fresh talk with nothing in focus and no list ("move everything planned for Friday to Saturday", or a task you name, which Factotum itself finds among your open tasks by the words you used: "change the catering task to Friday"; matching is by whole words, so a plural or a mis-heard word gives "No open task has that name, so nothing was staged." and a name that fits several gives "More than one open task has that name, so nothing was staged. Say more of its name."); whether to loosen that is your decision (OPEN_POINTS). A turn that also added a task says "A task was added in this turn, so nothing was staged. Say the change again."; and a change that replaces one you staged on the page adds "This replaces a change you made on the page." once.
 4. **Nothing else changes**: Review aloud answers word for word as before, and a turn sent from any other tab is the request it was.
 
+**This release: the suggested link's question on Review (built 2026-11-29, branch `link-question`; design `docs/superpowers/specs/2026-11-29-suggested-link-question-design.md`, plan `docs/superpowers/plans/2026-11-29-suggested-link-question.md`; not yet deployed).**
+A suggested link whose kind is not known is asked above the note box and the decisions: "Is this task linked to Task-12?" with Link… (which opens five ways) and Not related, on either task's card; a way can be said in both
+directions; by voice the card closes "Link it, or not related?". **What ships:** code, the page (`app.js`, `app.css`) and the voice guide's three entries. **Nothing is paid** (no Claude run kind), **there is no Settings key,
+no table, no column and NO data change**: `PRAGMA user_version` stays 3 and the build before reads every row this release stages (a `link` row is the one `step` has always staged). **No connector's or skill's tool list
+changed: nothing to upload.** The page reloads and a live voice session ends at the restart.
+
+**Before the deploy.** The usual two checks: no Claude run in flight (`ps -eo pid,args | grep '[c]laude -p'`, ONE look) and no local hand-off live (`curl -s http://127.0.0.1:8750/api/handoff/live` lists none) unless linger
+has been seen; and a backup through the backup API (the source opened read-only) into `data/backups/`, checked to open at version 3.
+
+**The deploy.** There is no migration, so no stop-first rule. The one guarded line of "The deploy, step by step" (the merge of branch `link-question` pinned to the reviewed commit `<the reviewed commit>`, its full SHA, never the
+branch name, and the restart on ONE guarded line, written out above for "This release: hand-off approval" and used as it stands for the release sections since) is a step to be run as it stands, at the owner's word. `CHECKOUT` is
+the main checkout the service runs from and `DB=$CHECKOUT/data/factotum.db`; check that the main checkout is clean and at the deployed commit and that the reviewed commit follows it, then run the line.
+
+**After the deploy** (all GETs; nothing writes):
+
+- `systemctl show -p MainPID -p NRestarts -p ActiveState factotum`: a new PID, `NRestarts` one higher, `active`, the same PID 20 s later; `journalctl -u factotum -n 30 --no-pager`: "Application startup complete" and no `Traceback`.
+- `PRAGMA user_version` is still `3`, and `curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8750<route>` prints `200` for `/api/review`, `/api/review/pass/now`, `/api/tray`, `/api/voice/guide` and `/`.
+- The page: on Review, a card with a suggested link shows the question above the note box and the decisions (Link… and Not related for a link whose kind is not known; press Link… and the five ways open and nothing is staged); a card
+  without a suggested link looks as before.
+- Review aloud on a card whose suggested link has no known kind asks "Link it, or not related?"; "link it" answers "Which way? …". `GET /api/voice/guide` lists "link it", "not related" and "the other is a step of this one".
+- By your own hand, the step that writes (on a task pair you can spare): press Link…, then a way; the tray holds one `link` row; both tasks' cards show "Staged: …" with Remove; Remove brings the question back; Apply and Undo take it away.
+
+**Back out** if something is wrong after the start. ONE step FIRST: no Claude run in flight (`ps -eo pid,args | grep '[c]laude -p'`, one look). THEN the previous commit and a restart: `git -C "$CHECKOUT" status --porcelain` (it
+must print nothing), `git -C "$CHECKOUT" reset --hard <the deployed commit>` (the commit the service ran before this release), then end the service's main PID on the guarded line. **Nothing is restored**: this release made no table,
+no column and no setting, and a link row it staged is one every earlier build reads. The page goes back to the four buttons under the decisions. A live session ends at the restart.
+
 ## 19. Notifications from the app
 
 Factotum can send reminders and the evening review nudge as its own notifications, to every device

@@ -123,6 +123,21 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
 - **Keep does not answer a suggested link** (2026-11-20): a task on Review for a link suggestion that is kept comes back after the
   Apply, undecided, and a pass with one never ends `applied`. Judging the suggestion on Keep would drop it for good (a judged pair is
   never suggested again), so that is the owner's call, not a builder's.
+- **A suggested link whose kind is not known is answered in both directions, and its row lives on the task it changes** (2026-11-29;
+  `review_decide.OPTIONS`, `WITH_E`, `LINK_ANSWERS`, `WAY_KINDS`, `plan`; `review_pass.WAYS`, `WORDS` `way_*`, `options`): a kind-`any`
+  suggestion's options are `link:<E>` (Link…), `not_related:<E>` and the five ways `step`, `has_step`, `waits`, `frees`, `same` (option
+  kind `way`). `step` / `waits` stage the row on the card's task; `has_step` / `frees` stage it on the other task, as a suggestion from the
+  other side does, so either card can say which way the two are linked. `link:<E>` on kind `any` stages nothing and is refused in the old
+  words. One row per evidence: a second way, on either task, deletes the first, and an answer on either card settles both cards (the item is
+  `answered`, Remove brings the question back on both). A way on an answered suggestion is `Stale`/`Gone` as `step` is, and one that cannot
+  be written at Apply is skipped with `step`'s reason. Tests: `tests/test_link_question_rule.py::test_has_step_and_frees_stage_the_row_on_the_other_task`,
+  `::test_either_answer_settles_both_cards`, `::test_a_second_way_replaces_the_first_across_tasks`, `::test_a_way_on_an_answered_suggestion_is_stale`,
+  `::test_a_reverse_way_that_cannot_be_written_behaves_as_step_does`.
+- **The options of a `part_of`, `waits_on` or `same_as` suggestion, and of an item with none, never gain a key** (2026-11-29;
+  `review_pass.options`): they are compared key for key with literals taken from the code before the change, alone, all four on one card and
+  with `link:<E>` staged. The recordings (`tests/golden/`, `tests/frozen/`) hold no kind-`any` suggestion, which is why the new options
+  could be added beside them; a later change to a known kind's options moves those pins. Tests: `tests/test_link_question_rule.py::test_options_of_a_kind_any_suggestion`,
+  `::test_options_of_the_other_kinds_are_todays`, `::test_options_of_the_four_other_kinds_on_one_card_staged_or_not`, `::test_an_item_with_no_suggestion_has_todays_options`.
 
 - **A recommendation never stages anything; only `rec` does, and `rec` names what was shown** (2026-11-20, review of the second half):
   the page and the connector send `args.steps` (the recommendation's steps as drawn or said; on a group also `members`, the tasks
