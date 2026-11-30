@@ -507,7 +507,7 @@ body.tray-open .toast.ask { bottom: calc(38vh + 110px + env(safe-area-inset-bott
 .card .lsug .hint { margin: 0; }
 @media (max-width: 700px) { .card .lsug .btn { width: 100%; min-height: 44px; } }
 /* The suggested link's question (2026-11-29), above the note box and the decisions: why, the sentence, then Link (or Link…) and Not related;
-   the ways under Link… two per line; what Keep does under the blocks; an answered one's staged row where the block used to be. */
+   the ways under Link… two per line; what Keep does under the blocks; an answered one's staged row in the question's place. */
 .card .lq { flex-direction: column; align-items: stretch; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius); }
 .card .lq .lqhead { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .card .lq .lqq { margin: 0; max-width: none; color: var(--fg); font-weight: 600; overflow-wrap: anywhere; }

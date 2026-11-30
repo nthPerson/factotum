@@ -3474,7 +3474,7 @@
   function linkWaiting(item) {
     return ((item && item.link_suggestions) || []).some(s => !suggestionStaged(s.evidence_id));
   }
-  // A suggested link the tray answers, on either task's card, where the block was before 2026-11-29 (after the planner's lines): the row staged
+  // A suggested link the tray answers, on either task's card, in the question's place (above the note box and the decisions): the row staged
   // for it (a link on this task or on the other, a merge, or Not related) with its task in front, as the tray's line reads it, and Remove
   // (data-lunstage: wired in wire(), no Review option).
   function linkStagedHtml(item) {
@@ -3499,6 +3499,16 @@
   function linkWaysToggle(key, eid) {
     ui.lWays = linkWaysOpen(key, eid) ? null : { key: String(key), eid: +eid, at: rp.drawnAt };
     render();
+    if (ui.lWays) linkWaysReveal();
+  }
+  // On a phone, the opened ways are scrolled above Review's bar at the bottom, never behind it (as followKindsReveal does for the kinds).
+  function linkWaysReveal() {
+    if (!PHONE()) return;
+    const box = document.querySelector('#panel .review .card .lqways'); if (!box) return;
+    const big = document.querySelector('#panel .review .card .rvbar');
+    const b = big && big.getClientRects().length ? big.getBoundingClientRect() : null;
+    const over = box.getBoundingClientRect().bottom - ((b && b.height ? b.top : innerHeight) - 8);
+    if (over > 0) window.scrollBy(0, over);
   }
   // Whether a decision's answer left the item answered in the pass it carries (a link that was all the card was here for).
   function linkAnswered(pass, key) {
@@ -7171,14 +7181,13 @@
         <p data-rvwhy="${x.id}">${esc(x.why_now || (x.score_reasons || []).join(' · '))}</p>${x.context && !edit ? `<p class="ctx ${ui.ctxOpen === x.id ? 'open' : ''}">${esc(x.context)}</p><button class="btn small more" data-ctx-more="${x.id}">${ui.ctxOpen === x.id ? 'Less' : 'More'}</button>` : ''}
         <div class="rvedit-bar"><button class="btn small" data-rv-edit aria-expanded="${edit}">${edit ? 'Close the editor' : '✎ Edit this task'}</button>${edit ? '' : '<span class="hint">name, text, date, project, effort, who, links</span>'}</div>
         ${edit ? rvEditHtml(x) : ''}
-        ${recHtml(entry)}${linkSuggestionsHtml(it, entry.key)}
+        ${recHtml(entry)}${linkSuggestionsHtml(it, entry.key)}${linkStagedHtml(it)}
         <textarea id="rv-note" rows="2" placeholder="${PHONE() ? 'Note · Done or Drop: the outcome · Keep or Later: added to the text' : `Optional note · Done or Drop: the outcome (up to ${OUTCOME_MAX} characters) · Keep or Later: added to the text`}">${esc(note)}</textarea>
         <div class="links">${x.source_link ? `<a href="${esc(x.source_link)}" target="_blank" rel="noopener">${x.source === 'Plaud' ? 'Plaud note' : 'Source'}</a>` : ''}</div>
         <div class="rvbar">${rvnavHtml(v)}<div class="big">${big}</div></div>
         <div class="later-menu ${ui.laterOpen ? 'on' : ''}"><span class="hint">Comes back on:</span>${later}<button class="btn small" data-opt="pickdate">📅 ${ui.datePick ? 'Hide date' : 'Pick a date…'}</button></div>
         ${ui.laterOpen && ui.datePick ? `<div class="remform datepick"><label for="rv-date" class="hint">Comes back on</label><input type="date" id="rv-date" min="${isoPlus(1)}" value="${isoPlus(1)}" aria-label="Pick a date"><button class="btn small primary" data-opt="until-date">Use this date</button></div>` : ''}
         ${(it.evidence || []).filter(e => e.change && !staged.has('e:' + e.id)).map(e => e.by === 'ripple' ? rippleLineHtml(e, x.id) : e.change.op === 'follow_thread' ? (suggestionStaged(e.id) ? '' : mailAboutHtml(e, x.id)) : `<div class="extra"><span class="chip">Planner suggests</span><span>${esc(e.label)}${e.reason ? ` <span class="hint" style="margin:0">— ${esc(e.reason)}</span>` : ''}</span><button class="btn small primary" data-opt="accept:${e.id}">Accept</button><button class="btn small" data-opt="dismiss:${e.id}">Dismiss</button></div>`).join('')}
-        ${linkStagedHtml(it)}
         <div class="extra"><button class="btn small" data-opt="pin" aria-pressed="${!!x.top_rank}">${x.top_rank ? '★ On Top · unpin' : '★ Pin to Top'}</button><button class="btn small" data-opt="longterm" aria-pressed="${!!x.longterm}">${x.longterm ? 'Long-term · clear' : 'Mark long-term (never fades)'}</button>${dueForm(x.id, x.due, x.hard)}${planFormHtml(x.id, x.planned)}${reminderForm(x.id)}</div>
         ${reviewPlaceHtml(x.id)}
         ${sayHtml(entry)}

@@ -20,7 +20,7 @@ BASE = "bf6c09d"                     # the page before the suggested link's ques
 TODAY = date(2026, 11, 29)
 BAD = "<b>bold</b> & \"q\" $&"
 FORBIDDEN = {"blocked", "dependency"}
-NEW_FUNCS = ("linkWaysOpen", "linkWaysToggle", "linkStagedHtml", "linkUnstage", "linkWaiting", "linkAnswered")
+NEW_FUNCS = ("linkWaysOpen", "linkWaysToggle", "linkWaysReveal", "linkStagedHtml", "linkUnstage", "linkWaiting", "linkAnswered")
 
 
 @functools.lru_cache(maxsize=1)
@@ -106,7 +106,11 @@ const trayKey = k => k, cardProv = () => [], deviceLabel = () => 'dev', chipLeft
 const passAnswer = () => {}, trayAnswer = () => {}, traySig = () => '', trayMetaSig = () => '', trayRedraw = () => {}, trayPoll = () => {};
 const passMove = id => { moves.push(id); };
 const data = { today: '2026-11-29' };
-const view = t => t, isOpenRow = () => true, PHONE = () => false, OUTCOME_MAX = 300, isoPlus = () => '2026-11-30', nameOf = () => null;
+let phone = false; const scrolls = [], looked = [];
+const PHONE = () => phone, innerHeight = 800, window = { scrollBy: (x, y) => scrolls.push([x, y]) };
+const rect = (top, bottom, height) => ({ getClientRects: () => [1], getBoundingClientRect: () => ({ top, bottom, height }) });
+const document = { querySelector: q => { looked.push(q); return q.endsWith('.lqways') ? rect(700, 980, 280) : q.endsWith('.rvbar') ? rect(740, 800, 60) : null; } };
+const view = t => t, isOpenRow = () => true, OUTCOME_MAX = 300, isoPlus = () => '2026-11-30', nameOf = () => null;
 const evidenceLinesHtml = () => '<evl></evl>', reviewSubHtml = x => `<sub ${x.id}>`, sinceHtml = () => '<since></since>', rvEditHtml = () => '<rvedit></rvedit>';
 const dueForm = id => `<due ${id}>`, planFormHtml = id => `<plan ${id}>`, reminderForm = id => `<rem ${id}>`, reviewPlaceHtml = id => `<place ${id}>`;
 const sayHtml = () => '<say></say>', rippleLineHtml = () => '<ripple></ripple>';
@@ -310,7 +314,8 @@ out.c = card('any_in'); linkUnstage(9); out.left2 = [...staged.keys()];
         h = r[k]
         assert f"<b>Staged: Task-34 {label}</b>" in h and '<button class="btn small" data-lunstage="9">Remove</button>' in h, k
         assert "Is this task linked" not in h and _opts(h, ":9") == [] and KEEP_LINE not in h, k
-        assert h.index("data-lunstage") > h.index('class="rvbar"'), k                    # where the block was: after the planner's lines
+        assert h.index("data-lunstage") < h.index('id="rv-note"') < h.index('class="rvbar"'), k   # in the question's place, above the decisions
+        assert h.count("data-lunstage") == 1, k
         assert HELP_OLD in h, k
     assert r["left"] == ["5", "e:3"] and r["synced"] == 1 and r["drawn"] == 1             # every row of that answer, sent once
     for k in ("a2", "b2"):
@@ -360,17 +365,28 @@ out.keepAnswered = await go('any', 'keep', '', 'decided');
     assert r["keepAnswered"] == []                                                        # the link already answered: Keep as before
 
 
+PIN_LINE = '\n        <div class="extra"><button class="btn small" data-opt="pin"'
+
+
+def _less_one_line(h):
+    """BASE's card with the one template line it drew the link block on (empty here) taken out: the block and the staged line now stand
+    above the note box, so the run of whitespace before the Pin / Long-term line is one "\n        " shorter. That run, once, and
+    nothing else is all that may differ from what BASE drew (fix round 1, 2026-11-29: the ruling accepted it)."""
+    assert h.count("\n        " + PIN_LINE) == 1
+    return h.replace("\n        " + PIN_LINE, PIN_LINE)
+
+
 def test_a_card_without_a_suggestion_is_drawn_as_before():
     body = "out.plain = card('plain'); out.bare = card('bare'); ui.laterOpen = true; ui.datePick = true; out.later = card('plain');"
     now = _run(body)
-    assert now["plain"] == PLAIN_CARD
+    assert _less_one_line(PLAIN_CARD) == now["plain"]
     assert HELP_OLD in now["plain"] and "lsug" not in now["plain"] and "data-lunstage" not in now["plain"]
     old = _base_js()
     if old is None:
         return
     was = _run(body, old)
-    assert was["plain"] == PLAIN_CARD                                                     # the literal is what BASE drew
-    assert now == was
+    assert was["plain"] == PLAIN_CARD                                                     # the literal is what BASE drew, exactly
+    assert {k: _less_one_line(v) for k, v in was.items()} == now
 
 
 def test_the_words_are_the_servers_and_pass_the_forbidden_lists():
@@ -401,3 +417,17 @@ def test_the_css_lays_out_the_question():
     phone = phone[:phone.index("\n}\n")]
     assert ".card .lq .lqtop { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }" in phone
     assert ".card .lq .lqways { grid-template-columns: minmax(0, 1fr); }" in phone
+
+
+def test_opening_the_ways_reveals_them_on_a_phone_and_closing_does_not():
+    r = _run("""
+phone = true; rp.view = pass(ENTRY.any, ENTRY.next); rp.drawnAt = 100;
+linkWaysToggle('t:12', 9); out.open = scrolls.slice(); out.looked = looked.slice();
+linkWaysToggle('t:12', 9); out.shut = scrolls.slice();
+phone = false; linkWaysToggle('t:12', 9); out.desk = scrolls.slice();
+""")
+    assert r["open"] == [[0, 248]]                                       # 980 - (740 - 8): the ways' bottom clears the fixed bar
+    assert r["looked"] == ["#panel .review .card .lqways", "#panel .review .card .rvbar"]
+    assert r["shut"] == r["open"]                                        # closing scrolls nothing
+    assert r["desk"] == r["open"]                                        # not on a desktop
+    assert "if (ui.lWays) linkWaysReveal();" in _fn("linkWaysToggle")
