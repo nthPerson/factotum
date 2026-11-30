@@ -505,3 +505,4 @@ the owner's open questions and the paid checks still to run. Newest stage last.
   card. The review tools' GUIDE says a yes is the suggested answer (`rec`), so on a kind-`any` card the Claude app's yes gets "no suggested answer" and then the choices; no tool description or schema was changed.
   THE PAGE: the staged line reads "Staged: Task-N <the row's label>" (the tray's wording), and a Keep with an over-long note shows the server's note toast, not the Keep sentence. `review_pass.WORDS` `step`, `waits` and `same`
   are read only by the frozen copy now and were left in the table. Removing the old template line changed one run of whitespace between two elements on every task card.
+  A press dropped by the hold after a link answer (`linkShiftedAt`, page.md) is still counted as a press by Review aloud's frozen `aloudCounts`, which lets the spoken question go though nothing is sent; it needs Review aloud running and a second click within 400 ms of a link answer.
