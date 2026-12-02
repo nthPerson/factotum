@@ -3623,7 +3623,8 @@ no column and no setting, and a link row it staged is one every earlier build re
 
 **This release: a task the owner named, after reading (built 2026-12-02, branch `named-after-read`; design and plan `docs/superpowers/specs/2026-12-02-named-task-after-reading-design.md`; NOT YET DEPLOYED).**
 In Talk, after Claude has read your mail, messages or anything else in a talk, `assistant_edit` still stages a change on a task you named in the SAME sentence: by its number ("Task 12 has changed. Read my email and update the
-task as you see fit.") or by its whole name; at most three tasks, never "everything planned for Friday". A part of a name, or a task named in an earlier sentence, needs the number. Any other call after others' words is refused whole with
+task as you see fit.") or by its whole name, every word of it including a last "task" or "project", said in the sentence; at most three tasks, never "everything planned for Friday". A part of a name, or a task named in an earlier
+sentence, needs the number, and "task, 12" or "the task. 12" is not a number said. Any other call after others' words is refused whole with
 the new sentence "Once a task, a list or someone else's words have come up in a talk, I change only a task you name in the same sentence. Say its number with the change, or stop, tap Talk again, and say it." A number you say in the
 sentence ("task 12", "task number 12") also counts as given in a talk without others' words. **What ships:** code (`factotum/mcp_server.py`, `factotum/review_mcp.py`) and two reworded lines of `prompts/assistant.md`; no page change. **There is no
 Settings key, no table, no column and NO data change**: `PRAGMA user_version` stays 3. **No new paid run kind**; the tool's description changed, but `assistant_edit` is `assistant_only` and `skill_only`, so **no connector's or

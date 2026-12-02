@@ -2256,13 +2256,6 @@ def _named_candidates(w, T: dict) -> list[tuple[int, list[str]]]:
             if _open_here({"id": r[0], "status": r[2]}, T)]
 
 
-def _find_run(w, words: list[str], T: dict) -> list[int]:
-    """`_find_named`'s first rule alone: the open tasks whose normalised name holds `words` as one run of whole words. What
-    a name passed after others' words is found by (a task the owner named, after reading, 2026-12-02): never any order."""
-    run = f" {' '.join(words)} "
-    return [i for i, ns in _named_candidates(w, T) if run in f" {' '.join(ns)} "]
-
-
 def _find_named(w, words: list[str], T: dict) -> list[int]:
     """The open tasks (as they will be after Apply: `_open_here`) whose normalised name holds `words` as one run of words; only
     when none does, those whose name holds every one of them in any order. Ids only; nothing is recorded or handed out."""
@@ -2272,7 +2265,7 @@ def _find_named(w, words: list[str], T: dict) -> list[int]:
     return hit or [i for i, ns in cands if set(words) <= set(ns)]
 
 
-def edit_many(ctx, args, *, check=None, record=None, strict_names: set[int] | None = None) -> dict:
+def edit_many(ctx, args, *, check=None, record=None, approved: dict[int, int] | None = None) -> dict:
     """assistant_edit (calendar edit and Talk, design §5.5): `edits` names tasks, each by number (`task`) or by the owner's words
     for it (`name`: found among the open tasks by `_find_named`, after `check`; none `many_noname`, more than one `many_which`),
     each with its `changes`; `planned_on`
@@ -2284,8 +2277,8 @@ def edit_many(ctx, args, *, check=None, record=None, strict_names: set[int] | No
     `record(w, act)` in the same write (the caller notes the session's own doing and its act for "undo"); `check(w)` runs first
     inside the write, after the guard, and may answer a refusal for the call (nothing written). Answers {"status": "staged",
     "said": the read-back, "tasks": the ids changed}. `act["replaced"]`: a row it put replaced one the owner staged on the page.
-    `strict_names` (a task the owner named, after reading, 2026-12-02): the indexes of `edits` whose `name` is found by its run
-    of words alone (`_find_run`, never the any-order rule); read after `check`, which may fill it inside the write."""
+    `approved` (a task the owner named, after reading, 2026-12-02): entry index -> the task id the caller's `check` approved
+    for that entry's `name` inside the same write; that id is staged as given and the name is not found again by any rule."""
     from .mcp_server import ToolError                                  # lazy: mcp_server imports this module at its end
     _need_writer(ctx)
     today = _today(ctx)
@@ -2333,8 +2326,10 @@ def edit_many(ctx, args, *, check=None, record=None, strict_names: set[int] | No
                 if "task" in x:
                     ids.append(x["task"])
                     continue
-                find = _find_run if strict_names and i in strict_names else _find_named
-                hit = find(w, _name_words(x["name"]), T)
+                if approved and i in approved:                         # the gate's own pick: never found a second time
+                    ids.append(approved[i])
+                    continue
+                hit = _find_named(w, _name_words(x["name"]), T)
                 if not hit:
                     raise _Refuse(_refused(SAID["many_noname"]))
                 if len(hit) > 1:

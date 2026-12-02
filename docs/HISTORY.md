@@ -543,10 +543,12 @@ OPEN_POINTS "Known open points after the suggested link's question". The deploy 
 A task the owner named, after reading (built 2026-12-02, asked for and designed the same day, branch `named-after-read`, not yet deployed; design `docs/superpowers/specs/2026-12-02-named-task-after-reading-design.md`).
 In Talk he said, as the first sentence of a fresh talk, that a task (by its number) had changed and asked for it to be updated from his mail; the model read the task and the mail and called `assistant_edit`, which refused
 every time, because the others'-words gate closes on the very read the change needs, and "task 12" in `name` was looked for among task names. Now, after others' words, `assistant_edit` still takes a task the same sentence
-names, by "task <N>" or by its whole name (two or more of his words that are exactly one open task's whole name; never the any-order fit), at most three, with no `planned_on`; any other call is refused whole with a new sentence
+names, by "task <N>" or by its whole name (the task's own name, generic words at its end not trimmed, standing in his sentence and the name of exactly one open task; never the any-order fit), at most three, with no `planned_on`; any other call is refused whole with a new sentence
 that says so and offers the number ("Once a task, a list or someone else's words have come up in a talk, I change only a task you name in the same sentence. Say its number with the change, or stop, tap Talk again, and say it."). The
 first build also took a part of a name and a number said in an earlier turn; an automatic security review the same day found that a run of the instruction ("check my email") could then pick another task, so it was tightened before any
-release. A number he says in the sentence counts as given in any talk, and a `name` that is only a number is that task. A talk without others' words answers as before otherwise. No migration, no setting, no new paid run kind. What it left open: OPEN_POINTS "Known open
+release; a second review found that comparing names after the trailing generic word was taken off ("Update the project" read as "update the") and
+reading numbers from words with their punctuation removed ("the task. 12 more") still let a stranger's text choose, so the whole name is now compared
+untrimmed, the approved task is the one staged, and numbers are read from his raw words. A number he says in the sentence counts as given in any talk, and a `name` that is only a number is that task. A talk without others' words answers as before otherwise. No migration, no setting, no new paid run kind. What it left open: OPEN_POINTS "Known open
 points after a task the owner named, after reading". The deploy is SETUP §18 "This release: a task the owner named, after reading".
 
 **The task-stats design is built out with this stage** (1a, 1f, 1s, 1v, 1b, 1t, 2 and 3). What the design still leaves open is only what OPEN_POINTS lists under each stage, above

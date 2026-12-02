@@ -274,14 +274,14 @@ def test_only_his_own_sentences_count(adb, cfg, tmp_path):
          "'typed', 'change task 12', 'claude')", (s.sid, seq + 500))                # a LATER turn: not yet said
     assert s.read(lambda c: S.claude_turn(c, s.sid)["seq"]) == seq
     refused_whole(s, ctx, {"edits": [{"task": 12, "changes": {"plan": "friday"}}]})
-    assert s.read(M._owner_words, s.sid, seq) == ["read my mail about the shop"]
+    assert s.read(M._owner_words, s.sid, seq) == ["Read my mail about the shop."]
     assert s.read(M._owner_words, s.sid, seq + 500) == ["change task 12"] and s.read(M._owner_words, s.sid, 0) == []
     end_claude(s)
     s2 = Sess(adb, cfg)                                                            # an EARLIER turn of the same talk: no longer counts
     _, _, seq1 = said_turn(adb, cfg, tmp_path, "Task 12 has changed.", s=s2)
     end_claude(s2)
     _, ctx2, seq2 = said_turn(adb, cfg, tmp_path, "Now fix it.", s=s2)
-    assert s2.read(M._owner_words, s2.sid, seq2) == ["now fix it"] and s2.read(M._owner_words, s2.sid, seq1) == ["task 12 has changed"]
+    assert s2.read(M._owner_words, s2.sid, seq2) == ["Now fix it."] and s2.read(M._owner_words, s2.sid, seq1) == ["Task 12 has changed."]
     before = state(s2)
     err, res, _ = edit(ctx2, edits=[{"task": 12, "changes": {"plan": "friday"}}])  # without others' words: not given, not said now
     assert err and res == NOT_SEEN and state(s2) == before, res
@@ -326,6 +326,102 @@ def test_the_helpers_read_his_words_with_bounded_patterns(adb):
                 M._owner_words(c, *bad)
     finally:
         c.close()
+
+
+# --- fix round 1 (the attack review of 8add867..2620e17) ------------------------------------------------------------------
+
+def _named_world(adb, *names):
+    c = connect(adb)
+    for i, n in names:
+        mk(c, i, name=n)
+    c.close()
+
+
+def test_a_trimmed_generic_word_never_makes_a_part_of_his_instruction_a_whole_name(adb, cfg, tmp_path):
+    """The reviewer's case (CRITICAL): "Update the project" trimmed to "update the" by `_name_words` matched a run of his
+    instruction "update the task", so a stranger's text could choose it. Now the task's whole name, with no trailing trim,
+    must stand in his sentence."""
+    _named_world(adb, (15, "Update the project"))
+    s, ctx, seq = said_turn(adb, cfg, tmp_path, OWNERS)
+    steer(adb, s, seq)
+    for bad in ({"edits": [{"name": "update the", "changes": {"effort": "L"}}]},
+                {"edits": [{"name": "update the project", "changes": {"effort": "L"}}]},
+                {"edits": [{"task": 12, "changes": {"effort": "L"}}, {"name": "update the", "changes": {"effort": "L"}}]},
+                {"edits": [{"task": 12, "changes": {"effort": "L"}}, {"name": "update the project", "changes": {"effort": "L"}}]}):
+        refused_whole(s, ctx, bad)
+    assert staged_keys(s) == set()
+    err, res, _ = edit(ctx, edits=[{"task": 12, "changes": {"effort": "L"}}])
+    assert not err and res["status"] == "staged" and res["tasks"] == [12] and staged_keys(s) == {"12:edit-effort"}, res
+
+
+@pytest.mark.parametrize("task_name,run", [("Finish the work", "finish the"), ("Read the stuff", "read the"),
+                                           ("Sort the ones", "sort the")])
+def test_other_generic_endings_are_not_trimmed_off_the_tasks_name(adb, cfg, tmp_path, task_name, run):
+    _named_world(adb, (15, task_name))
+    s, ctx, seq = said_turn(adb, cfg, tmp_path, "Task 12 has changed. Read the thread, finish the reply, sort the notes and update the task.")
+    steer(adb, s, seq)
+    refused_whole(s, ctx, {"edits": [{"name": run, "changes": {"effort": "L"}}]})
+    refused_whole(s, ctx, {"edits": [{"name": task_name, "changes": {"effort": "L"}}]})
+    refused_whole(s, ctx, {"edits": [{"task": 12, "changes": {"effort": "L"}}, {"name": run, "changes": {"effort": "L"}}]})
+
+
+@pytest.mark.parametrize("given", ["the print shop call task", "print shop call task", "Print shop call", "the print shop call"])
+def test_a_whole_name_he_said_with_a_trailing_task_is_named(adb, cfg, tmp_path, given):
+    _named_world(adb, (16, "Print shop call"), (17, "Call the print shop"))
+    s, ctx, seq = said_turn(adb, cfg, tmp_path, "Read my mail, then the print shop call task moves to Friday.")
+    steer(adb, s, seq)
+    err, res, _ = edit(ctx, edits=[{"name": given, "changes": {"plan": "friday"}}])
+    assert not err and res["status"] == "staged" and res["tasks"] == [16] and staged_keys(s) == {"16:plan"}, res
+
+
+def test_the_same_words_in_another_order_do_not_name_a_task(adb, cfg, tmp_path):
+    _named_world(adb, (16, "Print shop call"), (17, "Call the print shop"))
+    s, ctx, seq = said_turn(adb, cfg, tmp_path, "Read my mail, then the print shop call task moves to Friday.")
+    steer(adb, s, seq)
+    refused_whole(s, ctx, {"edits": [{"name": "call the print shop", "changes": {"plan": "friday"}}]})
+    refused_whole(s, ctx, {"edits": [{"name": "print shop call tasks please", "changes": {"plan": "friday"}}]})
+
+
+def test_the_id_approved_is_the_id_staged(adb, cfg, tmp_path, monkeypatch):
+    """Two open tasks where a run-of-words find over the trimmed name ("budget review") fits both, and only one has the whole
+    name he said: the staged row is on that one, found once by the gate's own equality; no other find runs."""
+    _named_world(adb, (17, "Budget review"), (18, "Budget review project"))
+    s, ctx, seq = said_turn(adb, cfg, tmp_path, "After my mail, the budget review project moves to Friday.")
+    steer(adb, s, seq)
+    monkeypatch.setattr(RM, "_find_named", lambda *a, **k: (_ for _ in ()).throw(AssertionError("a second find")))
+    err, res, _ = edit(ctx, edits=[{"name": "budget review project", "changes": {"plan": "friday"}}])
+    assert not err and res["status"] == "staged" and res["tasks"] == [18] and staged_keys(s) == {"18:plan"}, res
+
+
+def test_two_open_tasks_with_the_same_whole_name_are_refused(adb, cfg, tmp_path):
+    _named_world(adb, (16, "Print shop call"), (19, "print shop call!"))
+    s, ctx, seq = said_turn(adb, cfg, tmp_path, "Read my mail, then the print shop call moves to Friday.")
+    steer(adb, s, seq)
+    refused_whole(s, ctx, {"edits": [{"name": "print shop call", "changes": {"plan": "friday"}}]})
+
+
+NAMES_12 = ["Task 12", "task-12", "Task #12", "task number 12", "Task 12.", "(task 12)", "Move task 12, please.", "TASK 12 now"]
+NAMES_NOT_12 = ["the task. 12 more", "task, 12", "task 12.5", "task 120", "subtask 12", "task 0", "task 0012345678901",
+                "task ١٢", "task １２", "task  -12", "task--12", "task#12", "task 12th", "task 12,5", "task\n12"]
+
+
+@pytest.mark.parametrize("words", NAMES_12)
+def test_these_name_task_12(words):
+    assert 12 in M._said_numbers([words]), words
+
+
+@pytest.mark.parametrize("words", NAMES_NOT_12)
+def test_these_name_no_task_12(words):
+    assert 12 not in M._said_numbers([words]), words
+    assert M._said_numbers([words]) <= ({120} if words == "task 120" else set()), words
+
+
+def test_punctuation_between_task_and_a_number_names_nothing_end_to_end(adb, cfg, tmp_path):
+    for i, words in enumerate(("Read my mail about the task. 12 more things.", "Check the task, 12 people wrote.")):
+        s, ctx, seq = said_turn(adb, cfg, tmp_path / f"p{i}", words)
+        steer(adb, s, seq)
+        refused_whole(s, ctx, {"edits": [{"task": 12, "changes": {"plan": "friday"}}]})
+        end_claude(s)
 
 
 # --- it fails closed ----------------------------------------------------------------------------------------------------

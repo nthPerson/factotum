@@ -34,13 +34,15 @@ the `heard` of the Claude turn's own row (`aloud_turns` at this session and this
 `'claude'` (what he said or typed and was handed to the model; never what was read out, never a tool's result). No earlier
 turn counts. Two ways, nothing else:
 
-- **by number:** the normalised words (`views._norm`) hold `task <N>` or `task number <N>` (so "Task 12", "task-12",
-  "Task number 12"); or
-- **by whole name:** an edit's `name`, as `review_mcp._name_words` reads it, is **at least two words**, is one unbroken run
-  of his normalised words of this turn, resolves by the run-only find (`_find_named`'s first rule only, never its any-order
-  fallback) to exactly ONE open task, AND equals that task's WHOLE name as `_name_words` reads the task's own name (the same
-  trimming applied to the task's name; the two word lists equal). A run that is only part of the task's name does not name
-  it after others' words.
+- **by number:** his RAW words, lower-cased, hold "task", then only spaces or ONE hyphen, an optional "number", an optional
+  "#", then one to nine ASCII digits standing alone (so "Task 12", "task-12", "Task #12", "task number 12", "Task 12.",
+  "(task 12)"; never "the task. 12 more", "task, 12", "task 12.5", "task 120" for 12, "subtask 12", "task 0"); or
+- **by whole name:** with `canon(x)` = `views._norm(x)`'s words with only leading `views._LEADING` words taken off (NO
+  trailing trim) and `full` = `canon(<the task's own name>)`: `full` has at least two words, is one unbroken run of his
+  normalised words of this turn, `canon(<the edit's name>)` equals `full` or `full` followed by exactly one of "task" /
+  "tasks", and exactly ONE open task (as applied) has that `full`. The task so approved is the task staged: the name is not
+  resolved a second time by any rule, and the run and any-order finds of `_find_named` are not used for it. A run that is
+  only part of the task's name does not name it after others' words.
 
 With that:
 
@@ -70,6 +72,10 @@ shape *what* is staged on a task he named (that is what "update it from my mail"
 with the task's name, the tray shows it, and "undo" takes it back.
 
 Tightened on 2026-12-02 after an automatic security review of the first build: a part of a name and an earlier sentence no longer name a task after others' words.
+Tightened again the same day after a second review: the whole name is compared with no trailing generic word taken off (an
+open task "Update the project" was taken for his "update the task"), the approved task is the task staged, and the number is
+read from his raw words ("the task. 12 more" named 12). What remains: a task whose entire name, two or more words, is a
+phrase of his own sentence; and the app's own voice heard back as a new sentence (the echo guard is the only defence).
 
 Left as it is, on purpose: `planned_on` after others' words; more than three tasks after others' words; a one-word name
 after others' words (he is told to say the number); Review mode; every other tool.
@@ -94,7 +100,8 @@ Branch `named-after-read` in `.worktrees/named-after-read`. Tests from the workt
   `_number_name(name) -> int | None`. `_EDIT_DESC` reworded for rule 4.
 - `factotum/review_mcp.py`: `SAID["many_read"]`'s new words; `edit_many` gains what `check` needs to demand the run-only
   find for chosen entries (the builder picks the smallest change that keeps every unsteered answer as today: for example a
-  keyword such as `strict_names: set[int]` of entry indexes, or resolving those names inside `check`).
+  keyword such as `strict_names: set[int]` of entry indexes, or resolving those names inside `check`). As built after the
+  second review: `edit_many(approved: dict[int, int])`, entry index -> the task id `check` approved, staged as given.
 - `prompts/assistant.md`: the lines on naming a task.
 - `tests/test_assistant_edit_named.py` (new), modelled on `tests/test_assistant_edit.py` (its `adb`, `turn_on`, `edit`,
   `_read_row`, `next_turn` helpers and the `how` cases of `test_a_strangers_words_earlier_in_the_talk_…`).
