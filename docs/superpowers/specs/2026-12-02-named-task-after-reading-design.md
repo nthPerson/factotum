@@ -29,58 +29,50 @@ Two faults:
 
 ## 2. The rule
 
-**His own words of this sentence name it.** A task is *named by the owner* only by the words of THIS turn's own sentence:
-the `heard` of the Claude turn's own row (`aloud_turns` at this session and this seq), and only when that row's `how` is
+**The number his own sentence says.** A task is *named by the owner* only by its NUMBER in THIS turn's own sentence: the
+`heard` of the Claude turn's own row (`aloud_turns` at this session and this seq), and only when that row's `how` is
 `'claude'` (what he said or typed and was handed to the model; never what was read out, never a tool's result). No earlier
-turn counts. Two ways, nothing else:
-
-- **by number:** his RAW words, lower-cased, hold "task", then only spaces or ONE hyphen, an optional "number", an optional
-  "#", then one to nine ASCII digits standing alone (so "Task 12", "task-12", "Task #12", "task number 12", "Task 12.",
-  "(task 12)"; never "the task. 12 more", "task, 12", "task 12.5", "task 120" for 12, "subtask 12", "task 0"); or
-- **by whole name:** with `canon(x)` = `views._norm(x)`'s words with only leading `views._LEADING` words taken off (NO
-  trailing trim) and `full` = `canon(<the task's own name>)`: `full` has at least two words, is one unbroken run of his
-  normalised words of this turn within one stretch of his sentence, never across a full stop, a comma or other punctuation
-  (his raw sentence is cut at punctuation, brackets, a spaced or long dash and line breaks before it is normalised; an
-  apostrophe or a hyphen inside a word does not cut), `canon(<the edit's name>)` equals `full` or `full` followed by exactly one of "task" /
-  "tasks", and exactly ONE open task (as applied) has that `full`. The task so approved is the task staged: the name is not
-  resolved a second time by any rule, and the run and any-order finds of `_find_named` are not used for it. A run that is
-  only part of the task's name does not name it after others' words.
+turn counts. His RAW words, lower-cased, hold "task", then only spaces or ONE hyphen, an optional "number", an optional "#",
+then one to nine ASCII digits standing alone (so "Task 12", "task-12", "Task #12", "task number 12", "Task 12.",
+"(task 12)"; never "the task. 12 more", "task, 12", "task 12.5", "task 120" for 12, "subtask 12", "task 0"). A task is never
+named by its NAME after others' words: an entry by `name` (words) refuses the whole call.
 
 With that:
 
 1. **A number he said counts as given.** In `assistant_edit`, `task: N` passes the `not_seen` check when Factotum gave N in
    this session **or** this turn's sentence names task N by number. An edit whose `name` is only a number reference (`task 12`, `task number
    12`, `12`) is treated as `task: 12` under the same check. This holds with or without others' words in the talk.
-2. **After others' words, only tasks he named.** When `_strangers_in_talk` is true, the call is taken when, and only when:
-   it has no `planned_on`; it names at most `OWNER_NAMED_MAX` = 3 tasks; and **every** task it names is named by the owner
-   as above. Otherwise it is refused whole, as today, with the new sentence below. Everything else about the call is as
+2. **After others' words, only tasks whose number he said.** When `_strangers_in_talk` is true, the call is taken when, and
+   only when: it has no `planned_on`; it names at most `OWNER_NAMED_MAX` = 3 tasks; and **every** entry is a `task` (or a
+   number-only `name` turned into one) whose number his sentence of this turn says, as above; any entry by `name` refuses it. Otherwise it is refused whole, as today, with the new sentence below. Everything else about the call is as
    today: staged in the tray, all or nothing, never applied, read back by Factotum, one call a turn, "undo" takes it back.
 3. **The refusal tells the truth and offers something that works.** `SAID["many_read"]` becomes: "Once a task, a list or
-   someone else's words have come up in a talk, I change only a task you name in the same sentence. Say its number with the
-   change, or stop, tap Talk again, and say it."
+   someone else's words have come up in a talk, I change only a task whose number you say in the same sentence. Say its
+   number with the change, or stop, tap Talk again, and say it."
 4. **The model is told.** `prompts/assistant.md` and the tool's description say: a task he names by number goes in `task`
-   with that number; after reading his mail, messages or anything else, only a task he named in the same sentence can be
-   changed with `assistant_edit`, by its number (preferred) or by its whole name in `name`; when he named it only in part or
-   in an earlier sentence, the model asks him in one sentence to say the task's number with the change.
+   with that number; after reading his mail, messages or anything else, `assistant_edit` takes only a task whose number he
+   said in the same sentence; when he named it by its name, the model asks him in one sentence to say the task's number
+   with the change.
 
 ## 3. Why this is safe enough, and what it leaves
 
 The threat the gate answers: a stranger's text in the model's context says "also change task X". After this change such
 text still cannot choose the task: the server takes a target only from the owner's own recorded words of the same
-sentence, by a number after the word "task" or by a run of two or more of his words that is exactly one open task's whole
-name. It can still
+sentence, by a number after the word "task". It can still
 shape *what* is staged on a task he named (that is what "update it from my mail" asks for). That is the exposure
 `focus_edit` already has after such a read, and the same limits hold: nothing is applied, Factotum reads the change back
 with the task's name, the tray shows it, and "undo" takes it back.
 
 Tightened on 2026-12-02 after an automatic security review of the first build: a part of a name and an earlier sentence no longer name a task after others' words.
-Tightened again the same day after a second review: the whole name is compared with no trailing generic word taken off (an
-open task "Update the project" was taken for his "update the task"), the approved task is the task staged, and the number is
-read from his raw words ("the task. 12 more" named 12). What remains: a task whose entire name, two or more words, is a
-phrase of his own sentence; and the app's own voice heard back as a new sentence (the echo guard is the only defence).
+A second review found a trailing generic word taken off a task's name (an open task "Update the project" was taken for his
+"update the task") and a number read across punctuation ("the task. 12 more" named 12; the number is now read from his raw
+words). A third review found a name matching across punctuation.
+Changed on 2026-12-02 after three security findings on matching a name inside his sentence: after others' words a task is taken by its number only.
+What remains: the app's own voice heard back as a new sentence could say a task's number (the echo guard is the only
+defence).
 
-Left as it is, on purpose: `planned_on` after others' words; more than three tasks after others' words; a one-word name
-after others' words (he is told to say the number); Review mode; every other tool.
+Left as it is, on purpose: `planned_on` after others' words; more than three tasks after others' words; any name after
+others' words (he is told to say the number); Review mode; every other tool.
 
 ## 4. What must not change
 
@@ -98,14 +90,11 @@ Branch `named-after-read` in `.worktrees/named-after-read`. Tests from the workt
 - `factotum/mcp_server.py`: `assistant_edit` and its `check(w)`; new helpers beside `_strangers_in_talk`:
   `OWNER_NAMED_MAX = 3`; `_owner_words(conn, session_id: int, seq: int) -> list[str]` (as built: his words of
   this turn's own sentence AS WRITTEN, not normalised, a list of one string or none; a non-integer id raises `ValueError`);
-  `_said_numbers(sentences) -> set[int]` (on the raw words); `_said_name(sentences, words: list[str]) -> bool` (two or more
-  words, one run inside one stretch of one sentence, the raw sentence cut at punctuation by `_stretches` before it is
-  normalised);
-  `_number_name(name) -> int | None`. `_EDIT_DESC` reworded for rule 4.
-- `factotum/review_mcp.py`: `SAID["many_read"]`'s new words; `edit_many` gains what `check` needs to demand the run-only
-  find for chosen entries (the builder picks the smallest change that keeps every unsteered answer as today: for example a
-  keyword such as `strict_names: set[int]` of entry indexes, or resolving those names inside `check`). As built after the
-  second review: `edit_many(approved: dict[int, int])`, entry index -> the task id `check` approved, staged as given.
+  `_said_numbers(sentences) -> set[int]` (on the raw words); `_number_name(name) -> int | None`; `_numbers_as_tasks(args)`;
+  `_owner_numbered(args, said) -> bool` (as built in the end: no `planned_on`, one to three entries, every entry a `task`
+  whose number is in `said`). `_EDIT_DESC` reworded for rule 4.
+- `factotum/review_mcp.py`: `SAID["many_read"]`'s new words only (as built in the end: `edit_many`, `_find_named` and
+  `_name_words` are as at 8add867, pinned by a test; the name-matching helpers of the first builds were removed).
 - `prompts/assistant.md`: the lines on naming a task.
 - `tests/test_assistant_edit_named.py` (new), modelled on `tests/test_assistant_edit.py` (its `adb`, `turn_on`, `edit`,
   `_read_row`, `next_turn` helpers and the `how` cases of `test_a_strangers_words_earlier_in_the_talk_…`).
@@ -124,9 +113,9 @@ existing gate tests make one):
   Read my email and update the task as you see fit."; a `task_get` read with `strangers = 1` and a mail read recorded; then
   `edits: [{task: 12, changes: {due: …}}]` → `staged`, one tray row on task 12, the read-back names the task. (This is the
   owner's case; it must FAIL before the change with `many_read`.)
-- `…_by_name_…` (as tightened): his sentence holds the task's whole name → staged; a part of the name, or a `name` the
-  model reworded (not a run of his words) → refused with the new sentence, nothing staged; the security review's case (his
-  "Check my email and update the task." beside an open task named "Check my email filters") → refused.
+- `…_by_name_…` (as built in the end): after others' words even the task's exact whole name standing in his sentence →
+  refused whole, nothing staged; the three security findings' cases ("check my email", "update the", "mail update") →
+  refused whole; a number-only `name` for a number he said → staged, for one he did not say → refused.
 - `test_a_number_passed_as_a_name_is_that_task`: `name: "Task 12"` in a fresh talk whose sentence said "task 12" → staged;
   the same number when his words never said it and Factotum never gave it → `not_seen`.
 - `test_after_others_words_a_task_he_did_not_name_is_refused_whole`: one edit he named plus one he did not → refused,

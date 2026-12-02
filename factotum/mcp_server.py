@@ -2476,10 +2476,9 @@ _EDIT_DESC = ("Stage changes on tasks the owner names that are not the focus, or
               "by its number goes in `task` with that number), never both, with its `changes`: the fields focus_edit takes "
               "outside Review. "
               "`planned_on` with `changes` takes every open task planned for that day. Either or both, at most ten tasks in all, "
-              "each named once and each open. After his mail, messages or anything else was read in the talk, only a task he "
-              "named in the same sentence is taken, by its number in `task` (preferred) or by its whole name in `name`, at most "
-              "three and no `planned_on`; no other task is. When he named it only in part or in an earlier sentence, ask him in "
-              "one sentence to say the task's number with the change. Nothing is applied: everything is staged in the tray, all or nothing, and "
+              "each named once and each open. After his mail, messages or anything else was read in the talk, only a task whose "
+              "number he said in the same sentence is taken, in `task`, at most three and no `planned_on`; no task by `name` is. "
+              "When he named it by its name, ask him in one sentence to say the task's number with the change. Nothing is applied: everything is staged in the tray, all or nothing, and "
               "the owner applies or undoes it. One call per turn; the focus stays where it is, and is still changed with "
               "focus_edit. The answer's `status` is staged, same (everything is so already) or refused (for a name: no open task, "
               "or more than one, has it), and Factotum itself says its `said` to the "
@@ -2526,23 +2525,16 @@ def _strangers_in_talk(conn, session_id: int, seq: int) -> bool:
 
 
 # ---- a task the owner named, after reading (2026-12-02, design 2026-12-02-named-task-after-reading §2) --------------------
-# After others' words, `assistant_edit` takes only tasks his OWN sentence of THIS turn names: the `heard` of the Claude turn's
-# own row, only when its `how` is 'claude'; never an earlier turn, a tool's result, or what was read out. By number ("task 12",
-# "task number 12", read from his raw words) or by the task's WHOLE name: the task's own name with only leading words taken off
-# (`_canon`, NO trailing trim) is two or more words, stands as one run in his sentence, is the `name` given (or it followed by
-# "task" / "tasks"), and belongs to exactly one open task; that task's id is the one staged (`edit_many(approved=…)`), found
-# by nothing else (tightened twice on 2026-12-02 after automatic security reviews: a part of a name, an earlier sentence and a
-# name whose trailing generic word was trimmed no longer name a task). A number his sentence of this turn names also counts as
-# given.
+# After others' words, `assistant_edit` takes only tasks whose NUMBER the owner's own sentence of THIS turn says: the `heard`
+# of the Claude turn's own row, only when its `how` is 'claude'; never an earlier turn, a tool's result, or what was read out.
+# Every entry must be a `task` (a `name` that is only a number reference becomes one first); any entry by `name` refuses the
+# whole call (changed on 2026-12-02 after three security findings on matching a name inside his sentence). A number his
+# sentence of this turn says also counts as given, in any talk.
 OWNER_NAMED_MAX = 3                                     # tasks one call may change after others' words were read in the talk
 # On his RAW words, lower-cased: "task", then only spaces or ONE hyphen, an optional "number", an optional "#", then 1 to 9
 # ASCII digits standing alone (not "task. 12", "task, 12", "task 12.5", "task 120" for 12, "subtask 12", "task 12th").
 _SAID_NUMBER = re.compile(r"(?<!\w)task(?: +|-)(?:number +)?#?([0-9]{1,9})(?!\w|[.,]\w)")
 _NUMBER_NAME = re.compile(r"(?:task (?:number )?)?([0-9]{1,9})")
-_NAMED_SUFFIX = ("task", "tasks")                      # what may follow a task's whole name in an edit's `name`
-# Where his raw sentence is cut before a whole name is looked for in it (fix round 2): never inside a word ("follow-up",
-# "Kim's"), always at punctuation and line breaks.
-_BREAKS = re.compile(r"[.,;:!?()\[\]{}–—\r\n\u0085  ]|\s+-+\s*|\s*-+\s+")
 
 
 def _owner_words(conn, session_id: int, seq: int) -> list[str]:
@@ -2555,39 +2547,13 @@ def _owner_words(conn, session_id: int, seq: int) -> list[str]:
 
 
 def _said_numbers(sentences) -> set[int]:
-    """The task numbers his raw sentences name (`_SAID_NUMBER`, lower-cased); N at least 1."""
+    """The task numbers his raw sentences say (`_SAID_NUMBER`, lower-cased); N at least 1."""
     got = set()
     for s in sentences or ():
         for m in _SAID_NUMBER.finditer(s.lower() if isinstance(s, str) else ""):
             if int(m.group(1)) >= 1:
                 got.add(int(m.group(1)))
     return got
-
-
-def _canon(text) -> list[str]:
-    """`views._norm`'s words with only the leading words of `views._LEADING` taken off; NOTHING off the end."""
-    ws = views._norm(text).split() if isinstance(text, str) else []
-    while ws and ws[0] in views._LEADING:
-        ws = ws[1:]
-    return ws
-
-
-def _stretches(sentence) -> list[str]:
-    """His RAW sentence cut at punctuation BEFORE it is normalised (fix round 2: a name never runs across a break): a full
-    stop, comma, semicolon, colon, exclamation or question mark, a bracket, an em or en dash, a hyphen with a space on
-    either side, any line break. An apostrophe and a hyphen inside a word do not cut. Each stretch normalised (`views._norm`)."""
-    if not isinstance(sentence, str):
-        return []
-    return [n for n in (views._norm(p) for p in _BREAKS.split(sentence)) if n]
-
-
-def _said_name(sentences, words: list[str]) -> bool:
-    """`words` are two or more words and one unbroken run of whole words inside ONE stretch of one of his sentences
-    (`_stretches`: never across a full stop, a comma or other punctuation)."""
-    if not isinstance(words, list) or len(words) < 2:
-        return False
-    run = f" {' '.join(words)} "
-    return any(run in f" {p} " for s in sentences or () for p in _stretches(s))
 
 
 def _number_name(name) -> int | None:
@@ -2611,56 +2577,22 @@ def _numbers_as_tasks(args):
     return dict(args, edits=edits)
 
 
-def _whole_named(w, name, mine: list[str], T: dict) -> int | None:
-    """The one open task (as applied: `review_mcp._named_candidates`) whose whole name (`_canon`, no trailing trim) is two or
-    more words, is `_canon(name)` or that followed by "task" / "tasks", and stands as one run in his sentence `mine`; None when
-    none or more than one fits. No other find is used."""
-    want = _canon(name)
-    if len(want) < 2:
-        return None
-    fulls = [want] + ([want[:-1]] if want[-1] in _NAMED_SUFFIX else [])
-    hit = [(i, _canon(" ".join(ns))) for i, ns in _rv._named_candidates(w, T)]
-    hit = [(i, full) for i, full in hit if len(full) >= 2 and full in fulls]
-    if len(hit) != 1 or not _said_name(mine, hit[0][1]):
-        return None
-    return hit[0][0]
-
-
-def _owner_named(w, args: dict, mine: list[str], said: set[int], approved: dict[int, int]) -> bool:
-    """After others' words: the call is his only when it has no `planned_on`, names one to OWNER_NAMED_MAX tasks, and every
-    entry is named by his sentence of this turn `mine` (`said`: the numbers it names): a `task` he said, or a `name` that is a
-    task's whole name standing in his sentence (`_whole_named`). Each such entry's index and the task's id go into `approved`,
-    the id `edit_many` stages for it. Inside the write; reads only."""
-    from . import tray
+def _owner_numbered(args: dict, said: set[int]) -> bool:
+    """After others' words: the call is his only when it has no `planned_on`, one to OWNER_NAMED_MAX entries, and EVERY entry
+    is a `task` whose number his sentence of this turn says (`said`). An entry by `name` (words) refuses it. Reads nothing."""
     edits = args.get("edits") or []
     if args.get("planned_on") is not None or not edits or len(edits) > OWNER_NAMED_MAX:
         return False
-    T = None
-    found = {}
-    for i, x in enumerate(edits):
-        if not isinstance(x, dict):
-            return False
-        if "task" in x:
-            if type(x["task"]) is not int or x["task"] not in said:
-                return False
-            continue
-        if T is None:
-            T = {k: e for k, e, _ in tray.read(w)["entries"]}
-        tid = _whole_named(w, x.get("name"), mine, T)
-        if tid is None:
-            return False
-        found[i] = tid
-    approved.update(found)
-    return True
+    return all(isinstance(x, dict) and "name" not in x and type(x.get("task")) is int and x["task"] in said for x in edits)
 
 
 @tool("assistant_edit", _EDIT_DESC, _edit_many_props(), [], skill_only=True, assistant_only=True, annotations=WRITES)
 def assistant_edit(ctx: Context, args: dict) -> dict:
     """Changes on named tasks (design §5.5): Review mode, or a session started for Review only, refused (`edit_review`) and
     nothing written; with the switch off `many_off`; one staged call a turn (`one_edit`, read before and again inside the
-    write); a task named that Factotum never gave this session and whose number this turn's sentence does not name `not_seen` (as
-    `assistant_focus`: F2); after others' words in the talk, refused (`many_read`) unless every task is one he named in this sentence
-    (`_owner_named`, 2026-12-02); else `review_mcp.edit_many` behind the aloud guard, whose one write also notes the rows as
+    write); a task named that Factotum never gave this session and whose number this turn's sentence does not say `not_seen` (as
+    `assistant_focus`: F2); after others' words in the talk, refused (`many_read`) unless every entry is a task whose number
+    this sentence says (`_owner_numbered`, 2026-12-02); else `review_mcp.edit_many` behind the aloud guard, whose one write also notes the rows as
     the session's own doing and records the act (`aloud.assist.note_named`, `_act` kind `named` with this turn's seq) for
     "undo"."""
     from .aloud import assist, session as aloud_session
@@ -2676,7 +2608,6 @@ def assistant_edit(ctx: Context, args: dict) -> dict:
         raise ToolError(ASSISTANT_SAID["one_edit"])
     turn: dict = {}
     args = _numbers_as_tasks(args)                               # a `name` that is only "task 12" is task 12 (2026-12-02)
-    approved: dict[int, int] = {}                               # entry index -> the task the gate approved: filled by check, staged by edit_many
 
     def check(w):                                                # inside the write, after the guard (edit_many checked the shape)
         from .aloud import focus as F
@@ -2694,12 +2625,12 @@ def assistant_edit(ctx: Context, args: dict) -> dict:
             steered = _strangers_in_talk(w, ctx.session_id, seq)
         except Exception:                                        # noqa: BLE001: an unreadable record refuses (fail closed)
             return {"status": "refused", "said": _rv.SAID["many_read"], "tasks": []}
-        try:                                                     # his own sentence of this turn (2026-12-02): what names a task
+        try:                                                     # his own sentence of this turn (2026-12-02): the numbers it says
             mine = _owner_words(w, ctx.session_id, seq)
         except Exception:                                        # noqa: BLE001: his words unreadable name nothing (fail closed)
             mine = []
         said = _said_numbers(mine)
-        if steered and not _owner_named(w, args, mine, said, approved):   # after others' words, only tasks this sentence names
+        if steered and not _owner_numbered(args, said):          # after others' words, only tasks whose number this sentence says
             return {"status": "refused", "said": _rv.SAID["many_read"], "tasks": []}
         named = [x["task"] for x in args.get("edits") or [] if "task" in x]   # a `name` is the server's own find: never "seen"
         if set(named) - F.seen_of(w, ctx.session_id, named) - said:   # every task it names, Factotum gave it in this session
@@ -2712,7 +2643,7 @@ def assistant_edit(ctx: Context, args: dict) -> dict:
         w.execute("UPDATE aloud_turns SET named_json = ? WHERE session_id = ? AND seq = ?",
                   (json.dumps(act, sort_keys=True, separators=(",", ":")), ctx.session_id, turn["seq"]))
         assist._act(w, ctx.session_id, dict(act, kind="named", seq=turn["seq"]))
-    return _rv.edit_many(ctx, args, check=check, record=record, approved=approved)
+    return _rv.edit_many(ctx, args, check=check, record=record)
 
 
 # ---- the assistant, stage 4: the gate tool (design §5.11, §6.1 B4, B11; Planner's call 9) ---------------------------------

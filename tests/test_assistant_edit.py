@@ -41,7 +41,7 @@ NEW_SAID = {"many_staged": "Staged for {n} tasks.", "many_one": "{name}: {parts}
             # the fix round (2026-11-29): the lead's ruling on others' words, the builder's add-or-change choice, the page's row
             # moved on purpose (calendar edit and Talk, 2026-11-28): the whole-stage fix pass's true sentence; moved on purpose
             # again (a task the owner named, after reading, 2026-12-02): after others' words a task he names himself is changed
-            "many_read": "Once a task, a list or someone else's words have come up in a talk, I change only a task you name in the same sentence. Say its number with the change, or stop, tap Talk again, and say it.",
+            "many_read": "Once a task, a list or someone else's words have come up in a talk, I change only a task whose number you say in the same sentence. Say its number with the change, or stop, tap Talk again, and say it.",
             "many_added": "A task was added in this turn, so nothing was staged. Say the change again.",
             "many_replaced": "This replaces a change you made on the page.",
             # names found by Factotum (2026-11-29)
@@ -55,11 +55,11 @@ PROMPT_LINES = [
     "the words he used for it, or by `task`, a number Factotum gave you or he said in this sentence, with its changes, and `planned_on` with `changes` "
     "takes every task planned for that day; a task he names by its number goes in `task` with that number.",
     # moved on purpose (calendar edit and Talk, 2026-11-28): no lookup before the call; Factotum says when more than one fits;
-    # moved on purpose again (2026-12-02): after others' words only a task he named in the same sentence can be changed
+    # moved on purpose again (2026-12-02): after others' words only a task whose number he said in the same sentence is taken
     "Do not look a task up before `assistant_edit`: pass his words in `name` and Factotum finds it; when it says more than one "
     "fits, ask him for more of the name in one sentence. After his mail, messages or anything else was read, `assistant_edit` "
-    "changes only a task he named in the same sentence, by its number in `task` (preferred) or by its whole name in `name`; when he "
-    "named it only in part or in an earlier sentence, ask him in one sentence to say the task's number with the change.",
+    "takes only a task whose number he said in the same sentence, in `task`; when he named it by its name, ask him in one "
+    "sentence to say the task's number with the change.",
     "`assistant_edit` only stages: never say a change is saved, and say nothing after it, Factotum reads the changes back.",
     "The focus is still changed with `focus_edit` only.",
 ]

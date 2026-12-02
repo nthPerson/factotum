@@ -185,10 +185,8 @@ SAID = {
     "many_undone": "Taken back the changes to {n} tasks.",                                     # the builder's: "undo" of several tasks
     # V3's fix round (2026-11-29): the lead's ruling on others' words; the builder's one-act choice (an add and named changes are
     # never both in one turn); the owner's own staged row replaced, said once after the tasks
-    # a task the owner named, after reading (2026-12-02): after others' words only a task his sentence of the turn names is
-    # changed (tightened the same day after the security review: the same sentence, by number or by its whole name)
-    "many_read": "Once a task, a list or someone else's words have come up in a talk, I change only a task you name in the same "
-                 "sentence. Say its number with the change, or stop, tap Talk again, and say it.",
+    "many_read": "Once a task, a list or someone else's words have come up in a talk, I change only a task whose number you say in "
+                 "the same sentence. Say its number with the change, or stop, tap Talk again, and say it.",   # 2026-12-02: by number only
     "many_added": "A task was added in this turn, so nothing was staged. Say the change again.",
     "many_replaced": "This replaces a change you made on the page.",
     # names found by Factotum (2026-11-29, after the lead's paid check): an entry names its task by the owner's words
@@ -2249,23 +2247,18 @@ def _name_words(v) -> list[str] | None:
     return ws
 
 
-def _named_candidates(w, T: dict) -> list[tuple[int, list[str]]]:
-    """The open tasks as they will be after Apply (`_open_here`), each with its normalised name's words, by id."""
-    from . import views
-    return [(r[0], views._norm(r[1]).split()) for r in w.execute("SELECT id, name, status FROM tasks WHERE status = 'open' ORDER BY id")
-            if _open_here({"id": r[0], "status": r[2]}, T)]
-
-
 def _find_named(w, words: list[str], T: dict) -> list[int]:
     """The open tasks (as they will be after Apply: `_open_here`) whose normalised name holds `words` as one run of words; only
     when none does, those whose name holds every one of them in any order. Ids only; nothing is recorded or handed out."""
-    cands = _named_candidates(w, T)
+    from . import views
+    cands = [(r[0], views._norm(r[1]).split()) for r in w.execute("SELECT id, name, status FROM tasks WHERE status = 'open' ORDER BY id")
+             if _open_here({"id": r[0], "status": r[2]}, T)]
     run = f" {' '.join(words)} "
     hit = [i for i, ns in cands if run in f" {' '.join(ns)} "]
     return hit or [i for i, ns in cands if set(words) <= set(ns)]
 
 
-def edit_many(ctx, args, *, check=None, record=None, approved: dict[int, int] | None = None) -> dict:
+def edit_many(ctx, args, *, check=None, record=None) -> dict:
     """assistant_edit (calendar edit and Talk, design §5.5): `edits` names tasks, each by number (`task`) or by the owner's words
     for it (`name`: found among the open tasks by `_find_named`, after `check`; none `many_noname`, more than one `many_which`),
     each with its `changes`; `planned_on`
@@ -2276,9 +2269,7 @@ def edit_many(ctx, args, *, check=None, record=None, approved: dict[int, int] | 
     tasks are already stage nothing ({"status": "same", "said": edit_same}). Else ONE tray write of origin `ctx.source`, then
     `record(w, act)` in the same write (the caller notes the session's own doing and its act for "undo"); `check(w)` runs first
     inside the write, after the guard, and may answer a refusal for the call (nothing written). Answers {"status": "staged",
-    "said": the read-back, "tasks": the ids changed}. `act["replaced"]`: a row it put replaced one the owner staged on the page.
-    `approved` (a task the owner named, after reading, 2026-12-02): entry index -> the task id the caller's `check` approved
-    for that entry's `name` inside the same write; that id is staged as given and the name is not found again by any rule."""
+    "said": the read-back, "tasks": the ids changed}. `act["replaced"]`: a row it put replaced one the owner staged on the page."""
     from .mcp_server import ToolError                                  # lazy: mcp_server imports this module at its end
     _need_writer(ctx)
     today = _today(ctx)
@@ -2322,12 +2313,9 @@ def edit_many(ctx, args, *, check=None, record=None, approved: dict[int, int] | 
             T = {k: e for k, e, _ in whole}
             theirs = {k for k, _, m in whole if m.get("origin") in ON_SCREEN}       # rows the owner staged on the page
             ids = []
-            for i, x in enumerate(edits):                              # a name is resolved here, after every gate, over open tasks
+            for x in edits:                                            # a name is resolved here, after every gate, over open tasks
                 if "task" in x:
                     ids.append(x["task"])
-                    continue
-                if approved and i in approved:                         # the gate's own pick: never found a second time
-                    ids.append(approved[i])
                     continue
                 hit = _find_named(w, _name_words(x["name"]), T)
                 if not hit:
