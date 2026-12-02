@@ -424,6 +424,62 @@ def test_punctuation_between_task_and_a_number_names_nothing_end_to_end(adb, cfg
         end_claude(s)
 
 
+# --- fix round 2: a whole name never spans a break in his sentence ---------------------------------------------------------
+
+def test_a_whole_name_never_runs_across_a_full_stop(adb, cfg, tmp_path):
+    """The re-review's case: "Read my mail. Update the budget." normalised to "read my mail update the budget" held the run
+    "mail update", the whole name of another open task. His sentence is now cut at punctuation before it is normalised."""
+    _named_world(adb, (21, "Mail update"))
+    s, ctx, seq = said_turn(adb, cfg, tmp_path, "Task 12 has changed. Read my mail. Update the budget as you see fit.")
+    steer(adb, s, seq)
+    refused_whole(s, ctx, {"edits": [{"name": "mail update", "changes": {"effort": "L"}}]})
+    refused_whole(s, ctx, {"edits": [{"task": 12, "changes": {"effort": "L"}}, {"name": "mail update", "changes": {"effort": "L"}}]})
+    assert staged_keys(s) == set()
+    err, res, _ = edit(ctx, edits=[{"task": 12, "changes": {"effort": "L"}}])
+    assert not err and res["status"] == "staged" and res["tasks"] == [12] and staged_keys(s) == {"12:edit-effort"}, res
+
+
+@pytest.mark.parametrize("words", ["Read my mail, update the budget.", "Read my mail? Update the budget.", "Read my mail\nupdate the budget",
+                                   "Read my mail\r\nupdate the budget", "Read my (mail) update the budget", "Read my mail (update the budget)",
+                                   "Read my mail - update the budget", "Read my mail -update the budget", "Read my mail — update the budget",
+                                   "Read my mail–update the budget", "Read my mail; update the budget", "Read my mail: update the budget",
+                                   "Read my mail! Update the budget"])
+def test_a_whole_name_never_runs_across_other_punctuation(adb, cfg, tmp_path, words):
+    _named_world(adb, (21, "Mail update"))
+    s, ctx, seq = said_turn(adb, cfg, tmp_path, words)
+    steer(adb, s, seq)
+    refused_whole(s, ctx, {"edits": [{"name": "mail update", "changes": {"effort": "L"}}]})
+    assert not M._said_name([words], ["mail", "update"])
+
+
+def test_a_whole_name_inside_one_stretch_is_still_taken(adb, cfg, tmp_path):
+    _named_world(adb, (16, "Print shop call"))
+    s, ctx, seq = said_turn(adb, cfg, tmp_path, "Read my mail and update the print shop call task.")
+    steer(adb, s, seq)
+    err, res, _ = edit(ctx, edits=[{"name": "print shop call", "changes": {"effort": "L"}}])
+    assert not err and res["status"] == "staged" and res["tasks"] == [16], res
+
+
+@pytest.mark.parametrize("task_name,words", [("Follow-up call", "After my mail, the follow-up call moves to Friday."),
+                                             ("Kim's review notes", "After my mail, Kim's review notes move to Friday."),
+                                             ("Kim’s review notes", "After my mail, Kim's review notes move to Friday.")])
+def test_an_inner_hyphen_or_an_apostrophe_does_not_cut_his_sentence(adb, cfg, tmp_path, task_name, words):
+    _named_world(adb, (20, task_name))
+    s, ctx, seq = said_turn(adb, cfg, tmp_path, words)
+    steer(adb, s, seq)
+    err, res, _ = edit(ctx, edits=[{"name": task_name, "changes": {"plan": "friday"}}])
+    assert not err and res["status"] == "staged" and res["tasks"] == [20], res
+
+
+def test_a_tasks_own_comma_said_with_the_comma_is_refused(adb, cfg, tmp_path):
+    """The known answer: a task whose own name holds punctuation is cut where he says it, so it needs the number."""
+    _named_world(adb, (22, "Budget, phase two"))
+    s, ctx, seq = said_turn(adb, cfg, tmp_path, "After my mail, budget, phase two moves to Friday.")
+    steer(adb, s, seq)
+    refused_whole(s, ctx, {"edits": [{"name": "budget, phase two", "changes": {"plan": "friday"}}]})
+    refused_whole(s, ctx, {"edits": [{"name": "budget phase two", "changes": {"plan": "friday"}}]})
+
+
 # --- it fails closed ----------------------------------------------------------------------------------------------------
 
 def test_the_gate_still_fails_closed(adb, cfg, tmp_path, monkeypatch):

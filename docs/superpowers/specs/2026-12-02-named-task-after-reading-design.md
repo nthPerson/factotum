@@ -39,7 +39,9 @@ turn counts. Two ways, nothing else:
   "(task 12)"; never "the task. 12 more", "task, 12", "task 12.5", "task 120" for 12, "subtask 12", "task 0"); or
 - **by whole name:** with `canon(x)` = `views._norm(x)`'s words with only leading `views._LEADING` words taken off (NO
   trailing trim) and `full` = `canon(<the task's own name>)`: `full` has at least two words, is one unbroken run of his
-  normalised words of this turn, `canon(<the edit's name>)` equals `full` or `full` followed by exactly one of "task" /
+  normalised words of this turn within one stretch of his sentence, never across a full stop, a comma or other punctuation
+  (his raw sentence is cut at punctuation, brackets, a spaced or long dash and line breaks before it is normalised; an
+  apostrophe or a hyphen inside a word does not cut), `canon(<the edit's name>)` equals `full` or `full` followed by exactly one of "task" /
   "tasks", and exactly ONE open task (as applied) has that `full`. The task so approved is the task staged: the name is not
   resolved a second time by any rule, and the run and any-order finds of `_find_named` are not used for it. A run that is
   only part of the task's name does not name it after others' words.
@@ -94,9 +96,11 @@ Branch `named-after-read` in `.worktrees/named-after-read`. Tests from the workt
 
 **Files**
 - `factotum/mcp_server.py`: `assistant_edit` and its `check(w)`; new helpers beside `_strangers_in_talk`:
-  `OWNER_NAMED_MAX = 3`; `_owner_words(conn, session_id: int, seq: int) -> list[str]` (as tightened: the normalised words of
-  this turn's own sentence only, a list of one string or none; a non-integer id raises `ValueError`); `_said_numbers(sentences) ->
-  set[int]`; `_said_name(sentences, words: list[str]) -> bool` (two or more words, one run inside one sentence);
+  `OWNER_NAMED_MAX = 3`; `_owner_words(conn, session_id: int, seq: int) -> list[str]` (as built: his words of
+  this turn's own sentence AS WRITTEN, not normalised, a list of one string or none; a non-integer id raises `ValueError`);
+  `_said_numbers(sentences) -> set[int]` (on the raw words); `_said_name(sentences, words: list[str]) -> bool` (two or more
+  words, one run inside one stretch of one sentence, the raw sentence cut at punctuation by `_stretches` before it is
+  normalised);
   `_number_name(name) -> int | None`. `_EDIT_DESC` reworded for rule 4.
 - `factotum/review_mcp.py`: `SAID["many_read"]`'s new words; `edit_many` gains what `check` needs to demand the run-only
   find for chosen entries (the builder picks the smallest change that keeps every unsteered answer as today: for example a

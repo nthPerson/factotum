@@ -2540,6 +2540,9 @@ OWNER_NAMED_MAX = 3                                     # tasks one call may cha
 _SAID_NUMBER = re.compile(r"(?<!\w)task(?: +|-)(?:number +)?#?([0-9]{1,9})(?!\w|[.,]\w)")
 _NUMBER_NAME = re.compile(r"(?:task (?:number )?)?([0-9]{1,9})")
 _NAMED_SUFFIX = ("task", "tasks")                      # what may follow a task's whole name in an edit's `name`
+# Where his raw sentence is cut before a whole name is looked for in it (fix round 2): never inside a word ("follow-up",
+# "Kim's"), always at punctuation and line breaks.
+_BREAKS = re.compile(r"[.,;:!?()\[\]{}–—\r\n\u0085  ]|\s+-+\s*|\s*-+\s+")
 
 
 def _owner_words(conn, session_id: int, seq: int) -> list[str]:
@@ -2569,12 +2572,22 @@ def _canon(text) -> list[str]:
     return ws
 
 
+def _stretches(sentence) -> list[str]:
+    """His RAW sentence cut at punctuation BEFORE it is normalised (fix round 2: a name never runs across a break): a full
+    stop, comma, semicolon, colon, exclamation or question mark, a bracket, an em or en dash, a hyphen with a space on
+    either side, any line break. An apostrophe and a hyphen inside a word do not cut. Each stretch normalised (`views._norm`)."""
+    if not isinstance(sentence, str):
+        return []
+    return [n for n in (views._norm(p) for p in _BREAKS.split(sentence)) if n]
+
+
 def _said_name(sentences, words: list[str]) -> bool:
-    """`words` are two or more words and one unbroken run of whole words inside ONE of his sentences (normalised here)."""
+    """`words` are two or more words and one unbroken run of whole words inside ONE stretch of one of his sentences
+    (`_stretches`: never across a full stop, a comma or other punctuation)."""
     if not isinstance(words, list) or len(words) < 2:
         return False
     run = f" {' '.join(words)} "
-    return any(isinstance(s, str) and run in f" {views._norm(s)} " for s in sentences or ())
+    return any(run in f" {p} " for s in sentences or () for p in _stretches(s))
 
 
 def _number_name(name) -> int | None:

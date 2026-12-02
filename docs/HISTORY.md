@@ -548,7 +548,8 @@ that says so and offers the number ("Once a task, a list or someone else's words
 first build also took a part of a name and a number said in an earlier turn; an automatic security review the same day found that a run of the instruction ("check my email") could then pick another task, so it was tightened before any
 release; a second review found that comparing names after the trailing generic word was taken off ("Update the project" read as "update the") and
 reading numbers from words with their punctuation removed ("the task. 12 more") still let a stranger's text choose, so the whole name is now compared
-untrimmed, the approved task is the one staged, and numbers are read from his raw words. A number he says in the sentence counts as given in any talk, and a `name` that is only a number is that task. A talk without others' words answers as before otherwise. No migration, no setting, no new paid run kind. What it left open: OPEN_POINTS "Known open
+untrimmed, the approved task is the one staged, and numbers are read from his raw words; a last review found a name matching across a full stop
+("Read my mail. Update the budget." named a task "Mail update"), so a whole name is now looked for within one stretch of his sentence. A number he says in the sentence counts as given in any talk, and a `name` that is only a number is that task. A talk without others' words answers as before otherwise. No migration, no setting, no new paid run kind. What it left open: OPEN_POINTS "Known open
 points after a task the owner named, after reading". The deploy is SETUP §18 "This release: a task the owner named, after reading".
 
 **The task-stats design is built out with this stage** (1a, 1f, 1s, 1v, 1b, 1t, 2 and 3). What the design still leaves open is only what OPEN_POINTS lists under each stage, above
