@@ -39,8 +39,9 @@ NEW_SAID = {"many_staged": "Staged for {n} tasks.", "many_one": "{name}: {parts}
             "many_bad": "Each task is named by its number with its changes, so nothing was staged.",
             "many_undone": "Taken back the changes to {n} tasks.",
             # the fix round (2026-11-29): the lead's ruling on others' words, the builder's add-or-change choice, the page's row
-            # moved on purpose (calendar edit and Talk, 2026-11-28): the whole-stage fix pass's true sentence
-            "many_read": "I can change tasks by name only at the start of a talk, before a task, a list or someone else's words come up. Close what is open, stop, tap Talk again, and say the change.",
+            # moved on purpose (calendar edit and Talk, 2026-11-28): the whole-stage fix pass's true sentence; moved on purpose
+            # again (a task the owner named, after reading, 2026-12-02): after others' words a task he names himself is changed
+            "many_read": "Once a task, a list or someone else's words have come up in a talk, I change only a task you name yourself. Say its number with the change, or stop, tap Talk again, and say it.",
             "many_added": "A task was added in this turn, so nothing was staged. Say the change again.",
             "many_replaced": "This replaces a change you made on the page.",
             # names found by Factotum (2026-11-29)
@@ -49,12 +50,15 @@ NEW_SAID = {"many_staged": "Staged for {n} tasks.", "many_one": "{name}: {parts}
 D_M_EDIT_MANY = "Claude stages the change on each task you name. Factotum reads them back and nothing is saved until you say apply."
 PROMPT_LINES = [
     # moved on purpose (calendar edit and Talk, 2026-11-28): Factotum finds a task by his words (`name`), so no lookup closes the talk
+    # moved on purpose again (a task the owner named, after reading, 2026-12-02): a number he said goes in `task`
     "To change a task that is not the focus, or several tasks at once, call `assistant_edit` once: `edits` names each task by `name`, "
-    "the words he used for it, or by `task`, a number Factotum gave you, with its changes, and `planned_on` with `changes` takes "
-    "every task planned for that day.",
-    # moved on purpose (calendar edit and Talk, 2026-11-28): no lookup before the call; Factotum says when more than one fits
+    "the words he used for it, or by `task`, a number Factotum gave you or he said, with its changes, and `planned_on` with `changes` "
+    "takes every task planned for that day; a task he names by its number goes in `task` with that number.",
+    # moved on purpose (calendar edit and Talk, 2026-11-28): no lookup before the call; Factotum says when more than one fits;
+    # moved on purpose again (2026-12-02): after others' words a task he named himself can still be changed, and no other
     "Do not look a task up before `assistant_edit`: pass his words in `name` and Factotum finds it; when it says more than one "
-    "fits, ask him for more of the name in one sentence.",
+    "fits, ask him for more of the name in one sentence. After his mail, messages or anything else was read, `assistant_edit` "
+    "still changes a task he named himself, by its number in `task` or by his own words for it in `name`, and no other task.",
     "`assistant_edit` only stages: never say a change is saved, and say nothing after it, Factotum reads the changes back.",
     "The focus is still changed with `focus_edit` only.",
 ]
