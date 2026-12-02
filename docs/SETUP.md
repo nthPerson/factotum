@@ -3621,7 +3621,7 @@ left to the owner: the step that writes (below) and the listening check.
 must print nothing), `git -C "$CHECKOUT" reset --hard <the deployed commit>` (the commit the service ran before this release), then end the service's main PID on the guarded line. **Nothing is restored**: this release made no table,
 no column and no setting, and a link row it staged is one every earlier build reads. The page goes back to the four buttons under the decisions. A live session ends at the restart.
 
-**This release: a task the owner named, after reading (built 2026-12-02, branch `named-after-read`; design and plan `docs/superpowers/specs/2026-12-02-named-task-after-reading-design.md`; NOT YET DEPLOYED).**
+**This release: a task the owner named, after reading (built 2026-12-02, branch `named-after-read`; design and plan `docs/superpowers/specs/2026-12-02-named-task-after-reading-design.md`; deployed 2026-12-02 at 15:41 PST).**
 In Talk, after Claude has read your mail, messages or anything else in a talk, `assistant_edit` still stages a change on a task whose NUMBER you say in the SAME sentence ("Task 12 has changed. Read my email and update the
 task as you see fit."); at most three tasks, never "everything planned for Friday". A task named by its name, or by its number in an earlier
 sentence, needs the number said again, and "task, 12" or "the task. 12" is not a number said. Any other call after others' words is refused whole with
@@ -3638,6 +3638,14 @@ a staged change on the named task, nothing applied, the copy's tray and the task
 **The deploy.** There is no migration, so no stop-first rule. The one guarded line of "The deploy, step by step" (the merge of branch `named-after-read` pinned to the reviewed commit `<the reviewed commit>`, its full SHA, never
 the branch name, and the restart on ONE guarded line, written out above for "This release: hand-off approval" and used as it stands for the release sections since) is a step to be run as it stands, at the owner's word.
 `CHECKOUT` is the main checkout the service runs from and `DB=$CHECKOUT/data/factotum.db`; check that the main checkout is clean and at the deployed commit and that the reviewed commit follows it, then run the line.
+**Deployed 2026-12-02 at 15:41 PST**, in ONE guarded step pinned to `5b63cd7b5ede8d9048d485ac0517644747a7be13`, at the owner's word ("apply a fix as you see fit", and "pick up where we left off" on the listed steps). Before
+it: the main checkout clean at `8add867`, a fast-forward possible, no Claude run in flight, no hand-off live, no voice session live, the service without a child process; the backup
+`data/backups/factotum-before-named-after-read-20261202T234126Z.db` through the backup API, opened at version 3 with its integrity check ok; the whole suite on the reviewed commit 7223 passed, 2 skipped. **The paid check, as
+run** (two model turns on a backup-API copy with the branch's code, $0.2514 in all of the $0.60 ceiling): the first turn did not reach the mail (the command let `.env` override `FACTOTUM_CONFIG`, so the starter settings were in
+use; run it with `dotenv run --no-override` and an absolute `FACTOTUM_CONFIG`), said so and staged nothing; the second read the named task in full and the mail thread, then staged two rows on that task, origin `assistant`,
+read back by Factotum, nothing applied, the live database untouched. After it, as seen: the old process shut down a few seconds after the signal, a new main PID, `NRestarts` 16 → 17, `active`; "Application startup complete" at
+15:41:48 and no `Traceback`; `PRAGMA user_version` 3; `200` from `/api/review`, `/api/review/pass/now`, `/api/tray`, `/api/aloud`, `/api/voice/guide`, `/api/review/count` and `/`; the prompt line present once. Left to the
+owner: the check by his own voice below.
 
 **After the deploy** (all GETs; nothing writes):
 

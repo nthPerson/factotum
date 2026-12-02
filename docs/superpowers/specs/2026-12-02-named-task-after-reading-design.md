@@ -4,6 +4,10 @@
 ask for the assistant to update the task based on a sweep of some input source … apply a fix as you see fit"). This
 settles, narrowly, the decision `docs/OPEN_POINTS.md` left open on 2026-11-29 (the strict gate of `assistant_edit`).
 
+Status: built and released on 2026-12-02 (15:41 PST, pinned to 5b63cd7). As released, after others' words a task is taken by
+its NUMBER only; naming it by its name after reading was built, found unsafe three times and removed (section 3), and is
+an open point for a design of its own (`docs/OPEN_POINTS.md`).
+
 Names in the examples are made up: **Task-12** "Call with the print shop".
 
 ## 1. What went wrong

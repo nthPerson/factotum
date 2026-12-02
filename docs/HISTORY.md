@@ -540,7 +540,7 @@ task, so either card can say which way, and an answer on either card settles bot
 Keep says the link still waits (on a kind-`any` card; the page says it on every kind). Known kinds' options, the recordings and a card with no suggestion are unchanged. No migration, no setting, no paid run. What it left open:
 OPEN_POINTS "Known open points after the suggested link's question". The deploy is SETUP §18 "This release: the suggested link's question".
 
-A task the owner named, after reading (built 2026-12-02, asked for and designed the same day, branch `named-after-read`, not yet deployed; design `docs/superpowers/specs/2026-12-02-named-task-after-reading-design.md`).
+A task the owner named, after reading (built 2026-12-02, asked for and designed the same day, branch `named-after-read`, released 2026-12-02 at 15:41 PST pinned to 5b63cd7; design `docs/superpowers/specs/2026-12-02-named-task-after-reading-design.md`).
 In Talk he said, as the first sentence of a fresh talk, that a task (by its number) had changed and asked for it to be updated from his mail; the model read the task and the mail and called `assistant_edit`, which refused
 every time, because the others'-words gate closes on the very read the change needs, and "task 12" in `name` was looked for among task names. Now, after others' words, `assistant_edit` still takes a task whose number the same
 sentence says ("task <N>", read from his raw words), at most three, with no `planned_on`; any entry by name and any other call is refused whole with a new sentence
