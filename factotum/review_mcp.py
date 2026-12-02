@@ -185,9 +185,10 @@ SAID = {
     "many_undone": "Taken back the changes to {n} tasks.",                                     # the builder's: "undo" of several tasks
     # V3's fix round (2026-11-29): the lead's ruling on others' words; the builder's one-act choice (an add and named changes are
     # never both in one turn); the owner's own staged row replaced, said once after the tasks
-    # a task the owner named, after reading (2026-12-02): after others' words only a task his own sentence names is changed
-    "many_read": "Once a task, a list or someone else's words have come up in a talk, I change only a task you name yourself. "
-                 "Say its number with the change, or stop, tap Talk again, and say it.",
+    # a task the owner named, after reading (2026-12-02): after others' words only a task his sentence of the turn names is
+    # changed (tightened the same day after the security review: the same sentence, by number or by its whole name)
+    "many_read": "Once a task, a list or someone else's words have come up in a talk, I change only a task you name in the same "
+                 "sentence. Say its number with the change, or stop, tap Talk again, and say it.",
     "many_added": "A task was added in this turn, so nothing was staged. Say the change again.",
     "many_replaced": "This replaces a change you made on the page.",
     # names found by Factotum (2026-11-29, after the lead's paid check): an entry names its task by the owner's words

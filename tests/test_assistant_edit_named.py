@@ -1,8 +1,9 @@
-"""A task the owner named, after reading (design 2026-12-02-named-task-after-reading §2, §5): `assistant_edit` after
-others' words were read in a talk takes a call only when every task it names is named by the owner's OWN sentences (the
-`heard` of the session's turns that went to the model, `aloud_turns.how = 'claude'`, up to this turn): by number ("task
-12", "task number 12") or by a `name` of two or more words that is one run of his words and one run of exactly one open
-task's name (never the any-order find); at most three tasks, never `planned_on`. A number he said counts as given with or
+"""A task the owner named, after reading (design 2026-12-02-named-task-after-reading §2, §5, tightened the same day after
+the security review of the first build): `assistant_edit` after others' words were read in a talk takes a call only when
+every task it names is named by the owner's sentence of THIS turn (the `heard` of the Claude turn's own row, only when its
+`how` is 'claude'; no earlier turn): by number ("task 12", "task number 12") or by a `name` of two or more words that is one
+run of his words, finds exactly one open task by its run alone (never the any-order find) and is that task's WHOLE name as
+`_name_words` reads it; at most three tasks, never `planned_on`. A number this sentence names counts as given with or
 without others' words, and a `name` that is only a number reference is that task. Everything else is as before: refused
 whole with the new `many_read` sentence after others' words, and every answer of a talk without them as it was (literals
 captured from the code before this change). No `claude` runs; made-up names only."""
@@ -21,25 +22,27 @@ from factotum import mcp_server as M, review_mcp as RM, spoken
 from factotum.aloud import session as S
 from factotum.db import begin_write, connect
 
-NEW_READ = ("Once a task, a list or someone else's words have come up in a talk, I change only a task you name yourself. "
+NEW_READ = ("Once a task, a list or someone else's words have come up in a talk, I change only a task you name in the same sentence. "
             "Say its number with the change, or stop, tap Talk again, and say it.")
 OLD_READ = ("I can change tasks by name only at the start of a talk, before a task, a list or someone else's words come up. "
             "Close what is open, stop, tap Talk again, and say the change.")
 NOT_SEEN = "Factotum did not give that task in this session. Name only a ref Factotum gave. Nothing was changed."
 FRI_SAID = "Friday, November twentieth"
 OWNERS = "Task 12 has changed. Read my email and update the task as you see fit."
-SHOP, PAY, CABLES = "Book the print shop call", "Pay the print shop", "Sort the spare cables"
+SHOP, PAY, CABLES, FILTERS = "Book the print shop call", "Pay the print shop", "Sort the spare cables", "Check my email filters"
 
 
 # --- the world ----------------------------------------------------------------------------------------------------------
 
 @pytest.fixture(autouse=True)
 def _shop(adb):
-    """Three more made-up tasks: 12 (named in the owner's case), 13 (shares "print shop" with 12), 120 (a longer number)."""
+    """Four more made-up tasks: 12 (named in the owner's case), 13 (shares "print shop" with 12), 120 (a longer number), 14
+    (its name shares a run with the instruction part of his sentence: the security review's case)."""
     c = connect(adb)
     mk(c, 12, name=SHOP)
     mk(c, 13, name=PAY)
     mk(c, 120, name=CABLES)
+    mk(c, 14, name=FILTERS)
     c.close()
 
 
@@ -120,25 +123,46 @@ def test_the_owners_sentence_that_names_the_task_by_number_is_changed_after_a_ma
 
 # --- by name ------------------------------------------------------------------------------------------------------------
 
-def test_the_owners_sentence_that_names_the_task_by_name_is_changed_after_a_mail_read(adb, cfg, tmp_path):
-    words = "Move the print shop call to Friday once you have read my mail."
+def test_the_owners_sentence_that_names_the_task_by_its_whole_name_is_changed_after_a_mail_read(adb, cfg, tmp_path):
+    words = "Book the print shop call moves to Friday once you have read my mail."
     s, ctx, seq = said_turn(adb, cfg, tmp_path, words)
     steer(adb, s, seq)
-    err, res, _ = edit(ctx, edits=[{"name": "print shop call", "changes": {"plan": "friday"}}])
+    err, res, _ = edit(ctx, edits=[{"name": "Book the print shop call", "changes": {"plan": "friday"}}])
     assert not err and res == {"status": "staged", "said": f"Staged for “{SHOP}”: planned for {FRI_SAID}.", "tasks": [12]}, res
     assert staged_keys(s) == {"12:plan"}
     end_claude(s)
-    s2, ctx2, seq2 = said_turn(adb, cfg, tmp_path, words)                          # the model reworded his name for it
+    s2, ctx2, seq2 = said_turn(adb, cfg, tmp_path, words)
     steer(adb, s2, seq2)
-    refused_whole(s2, ctx2, {"edits": [{"name": "book the print shop call", "changes": {"plan": "friday"}}]})
+    refused_whole(s2, ctx2, {"edits": [{"name": "print shop call", "changes": {"plan": "friday"}}]})        # a part of its name
     refused_whole(s2, ctx2, {"edits": [{"name": "print shop call friday", "changes": {"plan": "friday"}}]})   # not one run of his
+    end_claude(s2)
+    s3, ctx3, seq3 = said_turn(adb, cfg, tmp_path, "Move the print shop call to Friday once you have read my mail.")
+    steer(adb, s3, seq3)                                                           # he said only a part: the model reworded it whole
+    refused_whole(s3, ctx3, {"edits": [{"name": "book the print shop call", "changes": {"plan": "friday"}}]})
+    refused_whole(s3, ctx3, {"edits": [{"name": "print shop call", "changes": {"plan": "friday"}}]})
 
 
-def test_a_name_with_leading_and_generic_words_is_his_run_once_they_are_taken_off(adb, cfg, tmp_path):
-    s, ctx, seq = said_turn(adb, cfg, tmp_path, "Read the thread and then fix the print shop call task.")
+def test_after_others_words_a_part_of_a_name_in_the_instruction_is_refused(adb, cfg, tmp_path):
+    """The security review's case: a run of the INSTRUCTION part of his sentence ("check my email") that is a unique run of
+    another open task's name ("Check my email filters") no longer names that task; nor does the task's whole name, which his
+    words do not hold. Task 12, named by number in the same sentence, is still changed."""
+    s, ctx, seq = said_turn(adb, cfg, tmp_path, "Task 12 has changed. Check my email and update the task.")
     steer(adb, s, seq)
-    err, res, _ = edit(ctx, edits=[{"name": "the print shop call task", "changes": {"effort": "M"}}])
-    assert not err and res["status"] == "staged" and res["tasks"] == [12], res
+    text = refused_whole(s, ctx, {"edits": [{"name": "check my email", "changes": {"effort": "L"}}]})
+    assert FILTERS not in text
+    refused_whole(s, ctx, {"edits": [{"name": "check my email filters", "changes": {"effort": "L"}}]})
+    refused_whole(s, ctx, {"edits": [{"task": 12, "changes": {"effort": "L"}}, {"name": "check my email", "changes": {"effort": "L"}}]})
+    refused_whole(s, ctx, {"edits": [{"name": "update the task", "changes": {"effort": "L"}}]})
+    assert staged_keys(s) == set()
+    err, res, _ = edit(ctx, edits=[{"task": 12, "changes": {"effort": "L"}}])
+    assert not err and res["status"] == "staged" and res["tasks"] == [12] and staged_keys(s) == {"12:edit-effort"}, res
+
+
+def test_a_whole_name_with_leading_and_generic_words_is_his_run_once_they_are_taken_off(adb, cfg, tmp_path):
+    s, ctx, seq = said_turn(adb, cfg, tmp_path, "Read the thread, then the pay the print shop task gets a medium effort.")
+    steer(adb, s, seq)
+    err, res, _ = edit(ctx, edits=[{"name": "the Pay the print shop task", "changes": {"effort": "M"}}])
+    assert not err and res["status"] == "staged" and res["tasks"] == [13], res
 
 
 # --- a number he said ---------------------------------------------------------------------------------------------------
@@ -251,15 +275,20 @@ def test_only_his_own_sentences_count(adb, cfg, tmp_path):
     assert s.read(lambda c: S.claude_turn(c, s.sid)["seq"]) == seq
     refused_whole(s, ctx, {"edits": [{"task": 12, "changes": {"plan": "friday"}}]})
     assert s.read(M._owner_words, s.sid, seq) == ["read my mail about the shop"]
+    assert s.read(M._owner_words, s.sid, seq + 500) == ["change task 12"] and s.read(M._owner_words, s.sid, 0) == []
     end_claude(s)
-    s2 = Sess(adb, cfg)                                                            # an EARLIER turn of the same talk names it
+    s2 = Sess(adb, cfg)                                                            # an EARLIER turn of the same talk: no longer counts
     _, _, seq1 = said_turn(adb, cfg, tmp_path, "Task 12 has changed.", s=s2)
     end_claude(s2)
-    _, ctx2, seq2 = said_turn(adb, cfg, tmp_path, "Now read my mail and fix it.", s=s2)
+    _, ctx2, seq2 = said_turn(adb, cfg, tmp_path, "Now fix it.", s=s2)
+    assert s2.read(M._owner_words, s2.sid, seq2) == ["now fix it"] and s2.read(M._owner_words, s2.sid, seq1) == ["task 12 has changed"]
+    before = state(s2)
+    err, res, _ = edit(ctx2, edits=[{"task": 12, "changes": {"plan": "friday"}}])  # without others' words: not given, not said now
+    assert err and res == NOT_SEEN and state(s2) == before, res
     steer(adb, s2, seq2)
-    err, res, _ = edit(ctx2, edits=[{"task": 12, "changes": {"plan": "friday"}}])
-    assert not err and res["status"] == "staged" and res["tasks"] == [12], res
-    assert s2.read(M._owner_words, s2.sid, seq2) == ["task 12 has changed", "now read my mail and fix it"]
+    refused_whole(s2, ctx2, {"edits": [{"task": 12, "changes": {"plan": "friday"}}]})   # after others' words: refused
+    see(s2, [12])
+    refused_whole(s2, ctx2, {"edits": [{"task": 12, "changes": {"plan": "friday"}}]})   # given by Factotum is not named by him
     s3, ctx3, seq3 = said_turn(adb, cfg, tmp_path / "three", "Read my mail.")      # another session's words name nothing here
     steer(adb, s3, seq3)
     refused_whole(s3, ctx3, {"edits": [{"task": 12, "changes": {"plan": "friday"}}]})
@@ -327,11 +356,11 @@ def test_the_gate_still_fails_closed(adb, cfg, tmp_path, monkeypatch):
 
 def test_the_any_order_fallback_is_never_reached_for_a_steered_name(adb, cfg, tmp_path, monkeypatch):
     """After others' words, a name is found by its run alone: `_find_named` (with its any-order rule) is not called for it."""
-    s, ctx, seq = said_turn(adb, cfg, tmp_path, "Move the print shop call to Friday.")
+    s, ctx, seq = said_turn(adb, cfg, tmp_path, "Book the print shop call for Friday.")
     steer(adb, s, seq)
     called = []
     monkeypatch.setattr(RM, "_find_named", lambda *a, **k: called.append(1) or (_ for _ in ()).throw(AssertionError("any order")))
-    err, res, _ = edit(ctx, edits=[{"name": "print shop call", "changes": {"plan": "friday"}}])
+    err, res, _ = edit(ctx, edits=[{"name": "book the print shop call", "changes": {"plan": "friday"}}])
     assert not err and res["tasks"] == [12] and called == [], res
 
 
@@ -397,4 +426,4 @@ def test_the_new_sentence_passes_the_spoken_checks(cfg):
         assert not spoken.FORBIDDEN.search(t), t
         assert not any(w in t.lower() for w in ("overdue", "slipped", "late ", "missed", "blocked", "dependency")), t
     assert M.ALOUD_DESC["assistant_edit"] == M._EDIT_DESC and M._EDIT_DESC.endswith(RM.DATA) and "ten" in M._EDIT_DESC
-    assert "named himself" in M._EDIT_DESC and "three" in M._EDIT_DESC
+    assert "named in the same sentence" in M._EDIT_DESC and "whole name" in M._EDIT_DESC and "three" in M._EDIT_DESC
