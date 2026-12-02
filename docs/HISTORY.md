@@ -540,6 +540,14 @@ task, so either card can say which way, and an answer on either card settles bot
 Keep says the link still waits (on a kind-`any` card; the page says it on every kind). Known kinds' options, the recordings and a card with no suggestion are unchanged. No migration, no setting, no paid run. What it left open:
 OPEN_POINTS "Known open points after the suggested link's question". The deploy is SETUP §18 "This release: the suggested link's question".
 
+A task the owner named, after reading (built 2026-12-02, asked for and designed the same day, branch `named-after-read`, not yet deployed; design `docs/superpowers/specs/2026-12-02-named-task-after-reading-design.md`).
+In Talk he said, as the first sentence of a fresh talk, that a task (by its number) had changed and asked for it to be updated from his mail; the model read the task and the mail and called `assistant_edit`, which refused
+every time, because the others'-words gate closes on the very read the change needs, and "task 12" in `name` was looked for among task names. Now, after others' words, `assistant_edit` still takes a task his own sentences in the
+talk name, by "task <N>" or by a run of two or more of his words that is a run of exactly one open task's name (never the any-order fit), at most three, with no `planned_on`; any other call is refused whole with a new sentence
+that says so and offers the number ("Once a task, a list or someone else's words have come up in a talk, I change only a task you name yourself. Say its number with the change, or stop, tap Talk again, and say it."). A number he
+said counts as given in any talk, and a `name` that is only a number is that task. A talk without others' words answers as before otherwise. No migration, no setting, no new paid run kind. What it left open: OPEN_POINTS "Known open
+points after a task the owner named, after reading". The deploy is SETUP §18 "This release: a task the owner named, after reading".
+
 **The task-stats design is built out with this stage** (1a, 1f, 1s, 1v, 1b, 1t, 2 and 3). What the design still leaves open is only what OPEN_POINTS lists under each stage, above
 all "Known open points after task stats 3": two figures the design names and does not define (elapsed days for dated deliverables, the catalogue's F5), the reading of the resume's
 floors for large tasks, no egress row for the export, and what was not rehearsed.
