@@ -2547,10 +2547,21 @@ def _owner_words(conn, session_id: int, seq: int) -> list[str]:
 
 
 def _said_numbers(sentences) -> set[int]:
-    """The task numbers his raw sentences say (`_SAID_NUMBER`, lower-cased); N at least 1."""
+    """The task numbers his raw sentences say (`_SAID_NUMBER`, lower-cased); N at least 1. Fails closed (fix round 4): a
+    sentence holding any Unicode format character (category Cf: a zero-width space, a joiner, a direction mark, a soft
+    hyphen, a byte order mark) says no number at all; in a sentence as long as the kept words' cap (`session.HEARD_CAP`,
+    where `close_turn` cuts `heard`) or longer, a number whose digits end at the very end of the text may have been cut
+    ("task 123" kept as "task 12") and is not counted."""
+    import unicodedata
+    from .aloud import session as aloud_session
     got = set()
     for s in sentences or ():
-        for m in _SAID_NUMBER.finditer(s.lower() if isinstance(s, str) else ""):
+        if not isinstance(s, str) or any(unicodedata.category(c) == "Cf" for c in s):
+            continue
+        t = s.lower()
+        for m in _SAID_NUMBER.finditer(t):
+            if len(s) >= aloud_session.HEARD_CAP and m.end(1) == len(t):
+                continue
             if int(m.group(1)) >= 1:
                 got.add(int(m.group(1)))
     return got

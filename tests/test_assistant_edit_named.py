@@ -369,6 +369,41 @@ def test_punctuation_between_task_and_a_number_names_nothing_end_to_end(adb, cfg
         end_claude(s)
 
 
+# --- fix round 4: a number cut at the limit, format characters ---------------------------------------------------------
+
+def test_a_number_that_ends_where_the_kept_words_were_cut_is_not_counted():
+    from factotum.aloud import session as AS_, turns as T_
+    assert AS_.HEARD_CAP == T_.HEARD_CAP == 300
+    cut = ("x" * 292 + " task 123 has changed")[:AS_.HEARD_CAP]
+    assert len(cut) == 300 and cut.endswith("task 12")
+    assert M._said_numbers([cut]) == set()                                         # he said 123; the row keeps "task 12"
+    short = "y" * 291 + " task 12"
+    assert len(short) == 299 and M._said_numbers([short]) == {12}                  # shorter than the cap: counted
+    middle = "Task 12 has changed. " + "z" * 300
+    assert len(middle) > 300 and M._said_numbers([middle]) == {12}                 # a long sentence, the number in the middle
+    assert M._said_numbers([("w" * 290 + " task 12.")[:300]]) == {12}             # at the cap, but the digits end before it
+
+
+def test_the_owners_real_phrasing_names_its_number():
+    assert M._said_numbers(["Task 508 has been updated. I'd like you to check my email and update the task as you see fit."]) == {508}
+
+
+@pytest.mark.parametrize("mark", ["​", "­", "‎", "‏", "‍", "⁠", "﻿", "‮"])
+@pytest.mark.parametrize("where", ["inside", "start", "end"])
+def test_a_format_character_anywhere_names_nothing(mark, where):
+    words = {"inside": f"Task 1{mark}2 has changed.", "start": f"{mark}Task 12 has changed.", "end": f"Task 12 has changed.{mark}"}[where]
+    assert M._said_numbers([words]) == set(), (mark, where)
+
+
+@pytest.mark.parametrize("mark", ["​", "­", "‎"])
+def test_a_format_character_refuses_the_call_after_others_words(adb, cfg, tmp_path, mark):
+    s, ctx, seq = said_turn(adb, cfg, tmp_path, f"Task 1{mark}2 has changed. Read my mail.")
+    steer(adb, s, seq)
+    refused_whole(s, ctx, {"edits": [{"task": 1, "changes": {"plan": "friday"}}]})
+    refused_whole(s, ctx, {"edits": [{"task": 12, "changes": {"plan": "friday"}}]})
+    assert staged_keys(s) == set()
+
+
 # --- it fails closed ----------------------------------------------------------------------------------------------------
 
 def test_the_gate_still_fails_closed(adb, cfg, tmp_path, monkeypatch):
