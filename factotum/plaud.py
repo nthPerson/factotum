@@ -1,7 +1,8 @@
 """The Plaud CLI as a source (SPEC.md §6 "Plaud"). Transcripts and summaries come to disk through
 `plaud … -o`, never through a tool result, so the 40 KB MCP spill cannot happen.
 
-    locate(cfg, subject, date)         -> Recording | None   (plaud search, within ±1 day of the mail or the title's MM-DD)
+    locate(cfg, subject, date)         -> Recording | None   (plaud search, within ±1 day of the mail or the title's MM-DD;
+                                                             `taken=` refuses a keyword hit already spoken for)
     details(cfg, id)                   -> {name, start_at, created_at, duration, …}
     fetch_files(cfg, id, dest_dir)     -> Files(summary, transcript)
 """
@@ -116,10 +117,14 @@ def title_day(title: str, received_date: str) -> date | None:
     return None
 
 
-def locate(cfg: dict, subject: str, received_date: str, run_=subprocess.run) -> Recording | None:
+def locate(cfg: dict, subject: str, received_date: str, run_=subprocess.run, taken=None) -> Recording | None:
     """The recording a Plaud mail announces: same title, within a day of the mail, or of the day the title
     names when the mail came late. Plaud's mail never carries the id, so the title is the join (the id
-    becomes the durable key from here on). Returns None rather than guessing when nothing matches."""
+    becomes the durable key from here on). Returns None rather than guessing when nothing matches.
+    When no title matches exactly, a hit of the title's longest words is taken, the newest: that finds a
+    recording Plaud renamed after mailing. `taken` (optional, a callable on a Recording; the trigger passes
+    `sync_file.spoken_for`) refuses such a fallback hit when the recording is spoken for; a keyword whose
+    hits are all refused counts as no hit. An exact title match is never refused. Without `taken`, as before."""
     title = strip_subject(cfg, subject)
     d = date.fromisoformat(received_date[:10])
     start = min(d, title_day(title, received_date) or d)
@@ -134,7 +139,9 @@ def locate(cfg: dict, subject: str, received_date: str, run_=subprocess.run) -> 
         if not recs:
             continue
         exact = [r for r in recs if r.name.lower() == title.lower()]
-        pool = exact or recs
+        pool = exact or ([r for r in recs if not taken(r)] if taken is not None else recs)
+        if not pool:
+            continue
         pool.sort(key=lambda r: r.date, reverse=True)
         return pool[0]
     return None

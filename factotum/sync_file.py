@@ -114,6 +114,32 @@ def keep_recording(conn: sqlite3.Connection, rec: dict) -> None:
                  (rec["id"], rec.get("start_utc"), rec.get("duration_s"), now_iso()))
 
 
+SEEN_TITLES_CAP = 2000     # the newest trigger_seen subjects read by spoken_for
+
+
+def spoken_for(conn: sqlite3.Connection, cfg: dict, subject: str):
+    """For `plaud.locate(taken=)`: a callable that says whether a recording is already spoken for, so a keyword
+    fallback hit may not take it (2026-12-10: three late mails resolved to recordings other mails named). Spoken
+    for: Factotum holds it (its id is a `recordings.ref` or a `plaud_note` link's ref), or its name is exactly the
+    title of another mail the trigger has seen (`trigger_seen.subject` stripped by `plaud.strip_subject`, case and
+    runs of spaces ignored; the mail being located is left out). Reads only."""
+    from . import plaud
+
+    def norm(text) -> str:
+        return " ".join(str(text or "").split()).lower()
+    own = norm(plaud.strip_subject(cfg, subject or ""))
+    titles = {norm(plaud.strip_subject(cfg, r[0])) for r in
+              conn.execute("SELECT subject FROM trigger_seen WHERE subject IS NOT NULL ORDER BY at DESC LIMIT ?", (SEEN_TITLES_CAP,))}
+    titles -= {own, ""}
+
+    def taken(rec) -> bool:
+        if norm(rec.name) in titles:
+            return True
+        return conn.execute("SELECT 1 FROM recordings WHERE ref = ? UNION ALL SELECT 1 FROM links WHERE kind = 'plaud_note' AND ref = ? LIMIT 1",
+                            (rec.id, rec.id)).fetchone() is not None
+    return taken
+
+
 def _when(rec: dict) -> str:
     v = rec.get("start_at") or rec.get("date") or ""
     try:
@@ -497,10 +523,13 @@ def _alert(cfg: dict):
 
 
 def run(conn: sqlite3.Connection, cfg: dict, *, subject: str | None, received: str | None, plaud_id: str | None = None, dry_run: bool = False,
-        today: date | None = None, runner=None, plaud_run=None, notes=None, calendar="auto", alert=None, sleep=None, retry_delay_s: int | None = None) -> dict:
+        today: date | None = None, runner=None, plaud_run=None, notes=None, calendar="auto", alert=None, sleep=None, retry_delay_s: int | None = None,
+        refuse_spoken_for: bool = False) -> dict:
     """Sync one recording. Locates it from the mail subject (or takes `plaud_id`), pulls the two
     files, runs Claude once (one retry on any failure), applies the JSON, writes the note page,
-    logs the run. A failure alerts and writes nothing. Returns {"ok", "rec", "summary", …}."""
+    logs the run. A failure alerts and writes nothing. Returns {"ok", "rec", "summary", …}.
+    `refuse_spoken_for` (the trigger's path): the subject's keyword fallback may not take a recording
+    `spoken_for` names; the hand-run `sync-file --subject` passes nothing and is as before."""
     import subprocess
     import time as _time
     from . import plaud
@@ -524,7 +553,8 @@ def run(conn: sqlite3.Connection, cfg: dict, *, subject: str | None, received: s
         if plaud_id:
             rec = recording(cfg, plaud.details(cfg, plaud_id, run_=plaud_run))
         else:
-            found = plaud.locate(cfg, subject or "", (received or today.isoformat())[:10], run_=plaud_run)
+            found = plaud.locate(cfg, subject or "", (received or today.isoformat())[:10], run_=plaud_run,
+                                 taken=spoken_for(conn, cfg, subject or "") if refuse_spoken_for else None)
             if not found:
                 return fail(f"no Plaud recording matches the subject within a day of the mail: {subject!r}")
             rec = recording(cfg, plaud.details(cfg, found.id, run_=plaud_run), found.name, found.date)
