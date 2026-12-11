@@ -3646,7 +3646,7 @@ owner: the check by his own voice below.
 must print nothing), `git -C "$CHECKOUT" reset --hard <the deployed commit>` (the commit the service ran before this release), then end the service's main PID on the guarded line. **Nothing is restored**: this release made no
 table, no column and no setting, and a change it staged is an ordinary tray row of origin `assistant` that every earlier build reads and applies. A live session ends at the restart.
 
-**This release: the December backlog round (built 2026-12-11, integration branch `backlog-dec`; the owner's order of 2026-12-10; deployed: TO BE FILLED IN BY THE LEAD).**
+**This release: the December backlog round (built 2026-12-11, integration branch `backlog-dec`; the owner's order of 2026-12-10; deployed 2026-12-11 at 07:35 PST as `291078c`, at the owner's word).**
 Six pieces of work in one release. (1) **ntfy is removed**: the app's own notifications are the one way a reminder, "Task-N is free now", the
 evening review nudge and the public page's reminder go out, and a failed recording's alert goes to the app, else to the brief's address (§19;
 SPEC §10). (2) **A Claude run the service's end cut short** leaves one failed `runs` row at the next start, counted by the day's bounds
@@ -3668,15 +3668,15 @@ reloads and a live voice session ends at the restart.
 before is not marked, so one cut by this restart leaves no row) and no local hand-off live (`curl -s http://127.0.0.1:8750/api/handoff/live`
 lists none) unless linger has been seen; and a backup through the backup API (the source opened read-only) into `data/backups/`, checked to open
 at version 3. And one look at Settings → Notifications: at least one device is listed under "Devices with notifications on" (from the release
-on, a reminder with no device waits and is not sent anywhere else). The backup as made: TO BE FILLED IN BY THE LEAD. The whole suite on the
-reviewed commit: TO BE FILLED IN BY THE LEAD.
+on, a reminder with no device waits and is not sent anywhere else). The backup as made: `data/backups/factotum-before-december-backlog-20261211T153535Z.db` through the backup API, opened read-only afterwards at version 3 with `integrity_check` ok; no Claude run in flight, no live voice session, no hand-off live, two devices with notifications on and the sender already the app. The whole suite on the
+reviewed commit: 7393 passed, 2 skipped (`-n 8`, 13 minutes).
 
 **The deploy.** The migration is additive, so no stop-first rule. The one guarded line of "The deploy, step by step" (the merge of branch
 `backlog-dec` pinned to the reviewed commit `<the reviewed commit>`, its full SHA, never the branch name, and the restart on ONE guarded line,
 written out above for "This release: hand-off approval" and used as it stands for the release sections since) is a step to be run as it stands,
 at the owner's word. `CHECKOUT` is the main checkout the service runs from and `DB=$CHECKOUT/data/factotum.db`; check that the main checkout is
 clean and at the deployed commit and that the reviewed commit follows it, then run the line. The reviewed commit, the time and the checks as
-seen: TO BE FILLED IN BY THE LEAD.
+seen: `291078ce7e5225973ba5b52eb99f360d3ac3155d`, fast-forward from `0a34c16`, the old main PID ended at 07:35:41 PST on 2026-12-11; 12 s later the page answered 200 under a new PID with `NRestarts` one higher, `active`, the same PID after 20 s; the journal says "Application startup complete" with no `Traceback`; the database is at version 3 with `runs_open` (no mark, no restart row: no run was in flight) and the two new `aloud_turns` columns; `/api/push` has no `provider` key and `/api/settings` no ntfy key; the served `app.js` is the merged file; the prompt check prints `1`. The reminder on the phone and the paid check of the design's section 6 are the owner's, not run here.
 
 **After the deploy** (all GETs; nothing writes):
 
