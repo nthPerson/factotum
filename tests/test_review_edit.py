@@ -265,13 +265,15 @@ def test_the_apply_read_back_names_claudes_changes(cfg, db):
     nxt = P.view(connect(db), cfg, D, spoken=False)["cursor_key"]
     staged(ctx, nxt, {"name": "Rehearse the funding pitch twice", "note": "The venue changed."})
     a = RM.apply(said, {})
-    assert a["status"] == "confirm" and "Two changes were staged by Claude: renamed, a note added." in a["ask"]
+    # moved on purpose (2026-12-11, the owner's answer: the read-back says the new name, quoted as Claude's words)
+    renamed = "renamed to “Rehearse the funding pitch twice”"
+    assert a["status"] == "confirm" and f"Two changes were staged by Claude: {renamed}, a note added." in a["ask"]
     assert a["ask"].index("decision") < a["ask"].index("staged by Claude")
-    assert "Rehearse" not in a["ask"] and "venue" not in a["ask"]
+    assert "venue" not in a["ask"]
     con = ctx_for(db, cfg, source="connector", apply=True)
-    assert "Two changes were staged by Claude: renamed, a note added." in RM.apply(con, {})["ask"]
+    assert f"Two changes were staged by Claude: {renamed}, a note added." in RM.apply(con, {})["ask"]
     staged(ctx, nxt, {"effort": "XS"} if task(db, int(nxt[2:]))["effort"] != "XS" else {"effort": "L"})
-    assert "Three changes were staged by Claude: renamed, a note added, effort" in RM.apply(said, {})["ask"]
+    assert f"Three changes were staged by Claude: {renamed}, a note added, effort" in RM.apply(said, {})["ask"]
 
 
 def test_the_read_back_of_one_claude_change_and_of_many(cfg, db):
@@ -391,7 +393,8 @@ def test_the_read_back_of_a_tray_with_only_claudes_rows(cfg, db):
     front = RM.start(said, {})["item"]["ref"]
     staged(aloud(db, cfg), front, {"name": "Totally new name", "note": "A note."})
     a = RM.apply(said, {})
-    assert a["ask"] == "Apply two staged changes? Two changes were staged by Claude: renamed, a note added."
+    # moved on purpose (2026-12-11): the Apply read-back says the new name
+    assert a["ask"] == "Apply two staged changes? Two changes were staged by Claude: renamed to “Totally new name”, a note added."
 
 
 @pytest.mark.parametrize("br", ["\n", "\r", "\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029"])
