@@ -73,7 +73,7 @@ class FakeMail:
     def call(self, tool, args=None):
         self.calls.append((tool, args))
         if tool == "list_accounts":
-            return [{"id": 1, "email": "rashe7414@sdsu.edu", "name": "SDSU"}]
+            return [{"id": 1, "email": "alex.rivera@example.edu", "name": "School"}]
         if tool == "search_conversations":
             return [{"conversationId": "c1", "subject": "PD session", "lastMessageId": 77, "lastSender": "Max", "receivedAtUtc": "2026-10-29T15:03:00Z",
                      "accountId": 1, "messageCount": 2, "preview": "p" * 3000, "folderId": -2, "actualFolders": [1, 2]}]
@@ -81,7 +81,7 @@ class FakeMail:
             return {"conversationId": "c1", "subject": "PD session", "messages": [{"id": 76, "from": {"address": "max@x.org", "name": "Max"}, "preview": "a", "receivedAtUtc": "2026-10-28T10:00:00Z"},
                                                                                 {"id": 77, "from": {"address": "max@x.org", "name": "Max"}, "preview": "b", "receivedAtUtc": "2026-10-29T15:03:00Z"}]}
         if tool == "get_message":
-            return {"id": 77, "conversationId": "c1", "subject": "PD session", "from": {"address": "max@x.org", "name": "Max"}, "to": [{"address": "rashe7414@sdsu.edu"}],
+            return {"id": 77, "conversationId": "c1", "subject": "PD session", "from": {"address": "max@x.org", "name": "Max"}, "to": [{"address": "alex.rivera@example.edu"}],
                     "receivedAtUtc": "2026-10-29T15:03:00Z", "body": "hello " * 5000, "attachments": [{"name": "a.pdf", "size": 1}]}
         raise AssertionError(tool)
 
@@ -99,20 +99,20 @@ def test_mcp_seen_thread_without_an_account_is_resolved_through_its_folder(conn,
         def call(self, tool, args=None):
             self.calls.append((tool, args))
             if tool == "list_accounts":
-                return [{"id": 1, "email": "rashe7414@sdsu.edu"}, {"id": 2, "email": "robertashe2.0@gmail.com"}]
+                return [{"id": 1, "email": "alex.rivera@example.edu"}, {"id": 2, "email": "alex.rivera.home@example.com"}]
             if tool == "list_folders":
                 return {1: [{"id": 11, "name": "Inbox"}, {"id": 12, "name": "Sent"}], 2: [{"id": 21, "name": "Inbox"}]}[args["accountId"]]
             if tool == "search_conversations":
                 return [{"conversationId": "u1", "subject": "Unified", "lastMessageId": 5, "folderId": -2, "actualFolders": [21]},
-                        {"conversationId": "s1", "subject": "SDSU", "lastMessageId": 6, "folderId": 12},
+                        {"conversationId": "s1", "subject": "School", "lastMessageId": 6, "folderId": 12},
                         {"conversationId": "n1", "subject": "Nowhere", "lastMessageId": 7}]
             raise AssertionError(tool)
     mail = Mail()
     ctx = M.Context(conn, cfg, run_dir=tmp_path, mail=lambda: mail)
     res = json.loads(_text(_rpc(ctx, 1, "tools/call", {"name": "mail_search", "arguments": {"query": "x"}})))
-    assert [c["account"] for c in res["conversations"]] == ["robertashe2.0@gmail.com", "rashe7414@sdsu.edu", None]
+    assert [c["account"] for c in res["conversations"]] == ["alex.rivera.home@example.com", "alex.rivera@example.edu", None]
     seen = M.seen_threads(tmp_path)
-    assert seen["u1"]["account"] == "robertashe2.0@gmail.com" and seen["s1"]["account"] == "rashe7414@sdsu.edu" and "account" not in seen["n1"]
+    assert seen["u1"]["account"] == "alex.rivera.home@example.com" and seen["s1"]["account"] == "alex.rivera@example.edu" and "account" not in seen["n1"]
     assert sum(1 for t, _ in mail.calls if t == "list_folders") == 2       # once per account, cached for the run
 
 
@@ -121,9 +121,9 @@ def test_mcp_mail_tools_trim_results_record_drafts_and_seen_threads_and_never_se
     upsert_task(conn, task(id=9, name="Ask Erica for a block", counterpart="Erica <erica@x.org>")); conn.commit()
     mail = FakeMail()
     ctx = M.Context(conn, cfg, run_dir=tmp_path, mail=lambda: mail)
-    r = _rpc(ctx, 1, "tools/call", {"name": "mail_search", "arguments": {"query": "from:max", "account": "rashe7414@sdsu.edu"}})
+    r = _rpc(ctx, 1, "tools/call", {"name": "mail_search", "arguments": {"query": "from:max", "account": "alex.rivera@example.edu"}})
     res = json.loads(_text(r))
-    assert res["conversations"][0]["conversation_id"] == "c1" and res["conversations"][0]["account"] == "rashe7414@sdsu.edu" and res["conversations"][0]["last_message_id"] == 77
+    assert res["conversations"][0]["conversation_id"] == "c1" and res["conversations"][0]["account"] == "alex.rivera@example.edu" and res["conversations"][0]["last_message_id"] == 77
     assert len(_text(r)) < 2000 and mail.calls[-1] == ("search_conversations", {"query": "from:max", "accountId": 1, "limit": 10})
     th = json.loads(_text(_rpc(ctx, 2, "tools/call", {"name": "mail_thread", "arguments": {"conversation_id": "c1"}})))
     assert [m["id"] for m in th["messages"]] == [76, 77]
@@ -131,29 +131,29 @@ def test_mcp_mail_tools_trim_results_record_drafts_and_seen_threads_and_never_se
     assert msg["from"] == "Max <max@x.org>" and len(msg["body"]) <= 6100 and msg["truncated"] and msg["attachments"] == ["a.pdf"]
     d = json.loads(_text(_rpc(ctx, 4, "tools/call", {"name": "mail_draft_reply", "arguments": {"conversation_id": "c1", "body": "Thanks Max, Tuesday works."}})))
     assert d["draft_message_id"] == 900 and mail.writes == [("reply_to_conversation", {"conversationId": "c1", "body": "Thanks Max, Tuesday works.", "showInUi": False})]
-    d2 = json.loads(_text(_rpc(ctx, 5, "tools/call", {"name": "mail_draft_new", "arguments": {"account": "rashe7414@sdsu.edu", "to": ["erica@x.org"], "subject": "Block", "body": "Hi"}})))
+    d2 = json.loads(_text(_rpc(ctx, 5, "tools/call", {"name": "mail_draft_new", "arguments": {"account": "alex.rivera@example.edu", "to": ["erica@x.org"], "subject": "Block", "body": "Hi"}})))
     assert d2["draft_message_id"] == 900 and mail.writes[-1][0] == "create_draft" and mail.writes[-1][1]["accountId"] == 1 and mail.writes[-1][1]["to"] == [{"email": "erica@x.org"}]
     assert _rpc(ctx, 6, "tools/call", {"name": "mail_draft_new", "arguments": {"account": "nobody@x.org", "to": ["erica@x.org"], "subject": "s", "body": "b"}})["result"]["isError"]
     # a stranger (an address no task, account or fetched message names) never gets a draft: injected mail cannot stage exfiltration
-    stranger = _rpc(ctx, 8, "tools/call", {"name": "mail_draft_new", "arguments": {"account": "rashe7414@sdsu.edu", "to": ["attacker@evil.example"], "subject": "s", "body": "b"}})
+    stranger = _rpc(ctx, 8, "tools/call", {"name": "mail_draft_new", "arguments": {"account": "alex.rivera@example.edu", "to": ["attacker@evil.example"], "subject": "s", "body": "b"}})
     assert stranger["result"]["isError"] and "known contact" in _text(stranger) and len(mail.writes) == 2
     # someone who only appears in fetched mail is not a contact either (a CC in a hostile mail must not become one)…
-    assert _rpc(ctx, 9, "tools/call", {"name": "mail_draft_new", "arguments": {"account": "rashe7414@sdsu.edu", "to": ["max@x.org"], "subject": "s", "body": "b"}})["result"]["isError"]
+    assert _rpc(ctx, 9, "tools/call", {"name": "mail_draft_new", "arguments": {"account": "alex.rivera@example.edu", "to": ["max@x.org"], "subject": "s", "body": "b"}})["result"]["isError"]
     # …and a recipient is one bare address, parsed once and sent as checked: no "Erica <erica@x.org>, attacker@evil" tricks
     for tricky in ("Erica <erica@x.org>", "erica@x.org, attacker@evil.example", "erica@x.org attacker@evil.example"):
-        assert _rpc(ctx, 10, "tools/call", {"name": "mail_draft_new", "arguments": {"account": "rashe7414@sdsu.edu", "to": [tricky], "subject": "s", "body": "b"}})["result"]["isError"]
-    ok = _rpc(ctx, 11, "tools/call", {"name": "mail_draft_new", "arguments": {"account": "rashe7414@sdsu.edu", "to": ["ERICA@x.org"], "cc": ["rashe7414@sdsu.edu"], "subject": "s", "body": "b"}})
+        assert _rpc(ctx, 10, "tools/call", {"name": "mail_draft_new", "arguments": {"account": "alex.rivera@example.edu", "to": [tricky], "subject": "s", "body": "b"}})["result"]["isError"]
+    ok = _rpc(ctx, 11, "tools/call", {"name": "mail_draft_new", "arguments": {"account": "alex.rivera@example.edu", "to": ["ERICA@x.org"], "cc": ["alex.rivera@example.edu"], "subject": "s", "body": "b"}})
     assert not ok["result"]["isError"] and mail.writes[-1][1]["to"] == [{"email": "erica@x.org"}] and len(mail.writes) == 3
-    assert M.seen_threads(tmp_path)["c1"]["people"] == ["max@x.org", "rashe7414@sdsu.edu"]
+    assert M.seen_threads(tmp_path)["c1"]["people"] == ["alex.rivera@example.edu", "max@x.org"]
     # a reply needs a thread this turn read; one to an address no task names is saved but flagged for the UI
     assert _rpc(ctx, 12, "tools/call", {"name": "mail_draft_reply", "arguments": {"conversation_id": "never-fetched", "body": "x"}})["result"]["isError"] and len(mail.writes) == 3
     flagged = json.loads(_text(_rpc(ctx, 13, "tools/call", {"name": "mail_draft_reply", "arguments": {"conversation_id": "c1", "body": "y"}})))
     assert "warned" in flagged["note"] and M.drafts_made(tmp_path)[-1]["warn"].endswith("max@x.org")
     drafts = [json.loads(l) for l in (tmp_path / "drafts.jsonl").read_text().splitlines()]
-    assert [d["draft_message_id"] for d in drafts] == [900, 900, 900, 900] and drafts[0]["conversation_id"] == "c1" and drafts[0]["account"] == "rashe7414@sdsu.edu" and drafts[1]["to"] == ["erica@x.org"]
+    assert [d["draft_message_id"] for d in drafts] == [900, 900, 900, 900] and drafts[0]["conversation_id"] == "c1" and drafts[0]["account"] == "alex.rivera@example.edu" and drafts[1]["to"] == ["erica@x.org"]
     assert drafts[0]["warn"] is not None and drafts[2]["warn"] is None       # Max is a stranger in this test; Erica is a counterpart
     seen = M.seen_threads(tmp_path)
-    assert seen["c1"]["subject"] == "PD session" and seen["c1"]["account"] == "rashe7414@sdsu.edu"
+    assert seen["c1"]["subject"] == "PD session" and seen["c1"]["account"] == "alex.rivera@example.edu"
     cfg["sources"]["mail"]["enabled"] = False
     off = _rpc(ctx, 7, "tools/call", {"name": "mail_search", "arguments": {"query": "x"}})
     assert off["result"]["isError"] and "Settings" in _text(off)
@@ -282,8 +282,8 @@ def test_chat_turn_stores_the_exchange_validates_proposals_links_seen_threads_an
     def fake_runner(cfg, kind, prompt, **kw):
         calls.append(kw)
         wd = Path(kw["workdir"])
-        (wd / "seen.jsonl").write_text(json.dumps({"conversation_id": "c1", "subject": "PD session", "account": "rashe7414@sdsu.edu"}) + "\n")
-        (wd / "drafts.jsonl").write_text(json.dumps({"draft_message_id": 900, "kind": "reply", "conversation_id": "c1", "account": "rashe7414@sdsu.edu", "subject": "PD session"}) + "\n")
+        (wd / "seen.jsonl").write_text(json.dumps({"conversation_id": "c1", "subject": "PD session", "account": "alex.rivera@example.edu"}) + "\n")
+        (wd / "drafts.jsonl").write_text(json.dumps({"draft_message_id": 900, "kind": "reply", "conversation_id": "c1", "account": "alex.rivera@example.edu", "subject": "PD session"}) + "\n")
         for ev in STREAM:
             kw["on_event"](ev)
         data = {"reply_md": "Max wrote on **Oct 29** and proposed Tuesday.", "proposals": [

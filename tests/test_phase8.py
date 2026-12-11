@@ -48,26 +48,26 @@ def test_watch_sent_closes_the_task_when_mail_to_the_address_is_sent_after_the_w
     seed_accounts(conn, cfg["sources"]["mail"]["seed_accounts"]); conn.commit()
     upsert_task(conn, task(id=1, name="Budget numbers for Reza", project="Caltrans", created_at="2026-10-20T00:00:00+00:00"))
     upsert_task(conn, task(id=2, name="No address anywhere", project="Personal"))
-    res = batches.apply(conn, [{"task_id": 1, "op": "watch_sent", "fields": {"to": "Reza@SDSU.edu"}}, {"task_id": 2, "op": "watch_sent"}, {"task_id": 2, "op": "watch_sent", "fields": {"to": "not an address"}}], "connector", TODAY)
+    res = batches.apply(conn, [{"task_id": 1, "op": "watch_sent", "fields": {"to": "Reza@Example.edu"}}, {"task_id": 2, "op": "watch_sent"}, {"task_id": 2, "op": "watch_sent", "fields": {"to": "not an address"}}], "connector", TODAY)
     assert res["applied"] == 1 and len(res["skipped"]) == 2 and "address" in res["skipped"][0]["why"]
     t = one(conn, "SELECT counterpart, close_on_sent_since, close_on_sent_to FROM tasks WHERE id = 1")
-    assert t["close_on_sent_to"] == "reza@sdsu.edu" and t["close_on_sent_since"] and t["counterpart"] is None       # the watch has its own address; nobody becomes a contact
+    assert t["close_on_sent_to"] == "reza@example.edu" and t["close_on_sent_since"] and t["counterpart"] is None       # the watch has its own address; nobody becomes a contact
     # a task owed to Alice, watched for mail to Reza; and a "reply" task under a watch
     upsert_task(conn, task(id=4, name="Slides for Alice", counterpart="alice@x.org", created_at="2026-10-20T00:00:00+00:00"))
-    upsert_task(conn, task(id=5, name="Email Reza the numbers", counterpart="reza@sdsu.edu", created_at="2026-10-20T00:00:00+00:00")); conn.commit()
-    batches.apply(conn, [{"task_id": 4, "op": "watch_sent", "fields": {"to": "reza@sdsu.edu"}}, {"task_id": 5, "op": "watch_sent"}], "connector", TODAY)
-    assert one(conn, "SELECT close_on_sent_to FROM tasks WHERE id = 5")["close_on_sent_to"] == "reza@sdsu.edu"       # no `to`: the counterpart's address
+    upsert_task(conn, task(id=5, name="Email Reza the numbers", counterpart="reza@example.edu", created_at="2026-10-20T00:00:00+00:00")); conn.commit()
+    batches.apply(conn, [{"task_id": 4, "op": "watch_sent", "fields": {"to": "reza@example.edu"}}, {"task_id": 5, "op": "watch_sent"}], "connector", TODAY)
+    assert one(conn, "SELECT close_on_sent_to FROM tasks WHERE id = 5")["close_on_sent_to"] == "reza@example.edu"       # no `to`: the counterpart's address
     conn.execute("UPDATE tasks SET close_on_sent_since = '2026-11-01T12:00:00+00:00' WHERE id IN (1, 4, 5)"); conn.commit()
     mb = FakeMailbird()
-    mb.add(7, "conv-early", "numbers (draft)", "2026-11-01T10:00:00", [_msg(201, "rashe7414@sdsu.edu", ["reza@sdsu.edu"], "2026-11-01T10:00:00", "early")])
-    mb.add(7, "conv-alice", "slides", "2026-11-01T13:00:00", [_msg(203, "rashe7414@sdsu.edu", ["alice@x.org"], "2026-11-01T13:00:00", "here")])
+    mb.add(7, "conv-early", "numbers (draft)", "2026-11-01T10:00:00", [_msg(201, "alex.rivera@example.edu", ["reza@example.edu"], "2026-11-01T10:00:00", "early")])
+    mb.add(7, "conv-alice", "slides", "2026-11-01T13:00:00", [_msg(203, "alex.rivera@example.edu", ["alice@x.org"], "2026-11-01T13:00:00", "here")])
     mail_sweep.sweep(conn, cfg, mb, datetime(2026, 11, 1, 19, 0))
     assert [r["status"] for r in rows(conn, "SELECT status FROM tasks WHERE id IN (1, 4, 5) ORDER BY id")] == ["open", "open", "open"]
     # ^ sent before the watch began (1, and 5 despite its reply-verb name); mail to Alice is not mail to Reza (4)
-    mb.add(2, "conv-inbox-later", "Lunch?", "2026-11-01T18:00:00", [_msg(204, "friend@example.com", ["rashe7414@sdsu.edu"], "2026-11-01T18:00:00", "?")])
+    mb.add(2, "conv-inbox-later", "Lunch?", "2026-11-01T18:00:00", [_msg(204, "friend@example.com", ["alex.rivera@example.edu"], "2026-11-01T18:00:00", "?")])
     mail_sweep.sweep(conn, cfg, mb, datetime(2026, 11, 1, 19, 10))
     # the sent message shows up in Mailbird after a newer Inbox conversation was already swept: still seen
-    mb.add(7, "conv-sent", "Budget numbers", "2026-11-01T17:00:00", [_msg(202, "rashe7414@sdsu.edu", ["reza@sdsu.edu", "x@example.com"], "2026-11-01T17:00:00", "attached")])
+    mb.add(7, "conv-sent", "Budget numbers", "2026-11-01T17:00:00", [_msg(202, "alex.rivera@example.edu", ["reza@example.edu", "x@example.com"], "2026-11-01T17:00:00", "attached")])
     out = mail_sweep.sweep(conn, cfg, mb, datetime(2026, 11, 1, 19, 20))
     t = one(conn, "SELECT status, closed_by, close_on_sent_since, close_on_sent_to FROM tasks WHERE id = 1")
     assert (t["status"], t["closed_by"]) == ("done", "mail-evidence") and "closed 3" in out and t["close_on_sent_since"] is None and t["close_on_sent_to"] is None
@@ -76,7 +76,7 @@ def test_watch_sent_closes_the_task_when_mail_to_the_address_is_sent_after_the_w
     assert one(conn, "SELECT 1 AS x FROM links WHERE task_id = 1 AND kind = 'mail_thread' AND ref = 'conv-sent'")
     # reopened ("that mail did not finish it"): the watch is over, a later mail does not close it again
     batches.apply(conn, [{"task_id": 1, "op": "reopen"}], "ui", TODAY)
-    mb.add(7, "conv-sent-2", "Budget numbers v2", "2026-11-01T18:30:00", [_msg(205, "rashe7414@sdsu.edu", ["reza@sdsu.edu"], "2026-11-01T18:30:00", "v2")])
+    mb.add(7, "conv-sent-2", "Budget numbers v2", "2026-11-01T18:30:00", [_msg(205, "alex.rivera@example.edu", ["reza@example.edu"], "2026-11-01T18:30:00", "v2")])
     mail_sweep.sweep(conn, cfg, mb, datetime(2026, 11, 1, 19, 40))
     assert one(conn, "SELECT status FROM tasks WHERE id = 1")["status"] == "open"
     # unwatch clears both columns; neither is settable from outside
@@ -108,7 +108,7 @@ def test_apply_changes_is_offered_only_when_the_deployment_opts_in_and_writes_on
         {"op": "create", "fields": {"name": "Study for the COMPE 510 midterm", "project": "COMPE 510", "due": "2026-11-12", "hard": True, "effort": "L", "context": "Chapters 4-7"},
          "reminders": [{"fire_at": "2026-11-09T18:00", "label": "start"}, {"fire_at": "2026-11-11T18:00", "label": "review", "repeat": None}]},
         {"task_id": 5, "op": "set", "fields": {"due": "2026-11-05"}},
-        {"task_id": 5, "op": "watch_sent", "fields": {"to": "max@sdsu.edu"}},
+        {"task_id": 5, "op": "watch_sent", "fields": {"to": "max@example.edu"}},
         {"task_id": 6, "op": "done"},
         {"task_id": 6, "op": "reopen"},
         {"op": "create", "fields": {"name": "reply to max"}},
@@ -120,7 +120,7 @@ def test_apply_changes_is_offered_only_when_the_deployment_opts_in_and_writes_on
     assert (t["name"], t["project"], t["area"], t["due"], t["hard"], t["effort"], t["source"]) == ("Study for the COMPE 510 midterm", "COMPE 510", "Academics", "2026-11-12", 1, "L", "Claude")
     assert len(rows(c, "SELECT 1 AS x FROM reminders WHERE task_id = ? AND status = 'pending'", (tid,))) == 2
     t5 = one(c, "SELECT due, counterpart, close_on_sent_since FROM tasks WHERE id = 5")
-    assert t5["due"] == "2026-11-05" and t5["close_on_sent_since"] and one(c, "SELECT close_on_sent_to FROM tasks WHERE id = 5")["close_on_sent_to"] == "max@sdsu.edu"
+    assert t5["due"] == "2026-11-05" and t5["close_on_sent_since"] and one(c, "SELECT close_on_sent_to FROM tasks WHERE id = 5")["close_on_sent_to"] == "max@example.edu"
     assert one(c, "SELECT status FROM tasks WHERE id = 6")["status"] == "open"                 # reopen is the one op a closed row takes
     assert one(c, "SELECT source FROM batches WHERE id = ?", (res["batch_id"],))["source"] == "connector"
     whys = " | ".join(res["rejected"])
@@ -177,7 +177,7 @@ def test_direct_writes_are_bounded_strict_and_never_make_a_contact(cfg, tmp_path
     from factotum.db import init_db
     db = tmp_path / "s.db"
     c = connect(db); init_db(c)
-    upsert_task(c, task(id=1, name="First row")); upsert_task(c, task(id=5, name="Reply to Max", counterpart="max@sdsu.edu"))
+    upsert_task(c, task(id=1, name="First row")); upsert_task(c, task(id=5, name="Reply to Max", counterpart="max@example.edu"))
     upsert_task(c, task(id=7, name="Écrire au doyen")); c.commit()
     mode = {"apply": True}
     ctx = M.Context(connect(db), cfg, run_dir=tmp_path / "r", writer=lambda: connect(db), apply_writes=lambda: mode["apply"], source="connector", mail=lambda: FakeMailbird())
@@ -187,15 +187,15 @@ def test_direct_writes_are_bounded_strict_and_never_make_a_contact(cfg, tmp_path
                                  {"task_id": 5, "op": "watch_sent", "fields": {"to": "evil3@attacker.example"}}])))
     assert res["applied"] == 3 and any("score" in x for x in res["ignored"])
     known = M.known_recipients(ctx)
-    assert "max@sdsu.edu" in known and not {"evil@attacker.example", "evil2@attacker.example", "evil3@attacker.example"} & known
+    assert "max@example.edu" in known and not {"evil@attacker.example", "evil2@attacker.example", "evil3@attacker.example"} & known
     batches.undo(c, res["batch_id"])
     assert not {"evil@attacker.example", "evil2@attacker.example"} & M.known_recipients(ctx)
     # the same address through the tray (the user's tap) or the UI is a contact
-    json.loads(_text(_rpc(ctx, 2, "tools/call", {"name": "stage_changes", "arguments": {"changes": [{"task_id": 1, "op": "set", "fields": {"counterpart": "dean@sdsu.edu"}}]}})))
+    json.loads(_text(_rpc(ctx, 2, "tools/call", {"name": "stage_changes", "arguments": {"changes": [{"task_id": 1, "op": "set", "fields": {"counterpart": "dean@example.edu"}}]}})))
     pid = one(c, "SELECT id FROM proposals ORDER BY id DESC LIMIT 1")["id"]
     b = batches.apply(c, json.loads(one(c, "SELECT changes_json FROM proposals WHERE id = ?", (pid,))["changes_json"]), "connector", TODAY)
     c.execute("UPDATE proposals SET applied_at = 'now', batch_id = ? WHERE id = ?", (b["batch_id"], pid)); c.commit()
-    assert "dean@sdsu.edu" in M.known_recipients(ctx)
+    assert "dean@example.edu" in M.known_recipients(ctx)
     # strict values, integer ids, twins, the cap
     res = json.loads(_text(call([{"op": "create", "fields": {"name": "Pay rent", "due": "next friday"}},
                                  {"op": "create", "fields": {"name": "Pay rent too", "effort": "huge"}},

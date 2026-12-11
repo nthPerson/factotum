@@ -17,8 +17,8 @@ from factotum.db import one, rows, upsert_task
 from conftest import task
 
 CALLBACK = "https://claude.ai/api/mcp/auth_callback"
-OWNER = "rashe7414@sdsu.edu"
-TEAM, AUD = "nthperson", "aud-tag-123"
+OWNER = "alex.rivera@example.edu"
+TEAM, AUD = "exampleteam", "aud-tag-123"
 
 
 def _oauth_cfg(cfg, **extra):
