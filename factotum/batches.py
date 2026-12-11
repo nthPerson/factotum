@@ -259,8 +259,11 @@ class TooMany(Exception):
 
 def apply(conn: sqlite3.Connection, changes: list[dict], source: str, today: date | None = None, closed_by: str | None = None, cause: dict | None = None,
           max_rows: int | None = None, time_bounds: dict[str, tuple[int, int]] | None = None,
-          tag_keys: dict[str, frozenset[str]] | None = None) -> dict:
-    """Apply a list of changes atomically; `cause` (what set the batch off) is stored as cause_json. `time_bounds`
+          tag_keys: dict[str, frozenset[str]] | None = None, before_commit=None) -> dict:
+    """Apply a list of changes atomically; `cause` (what set the batch off) is stored as cause_json. `before_commit`
+    (optional; `cards.accept`'s link from the card to its batch) is called as before_commit(cursor, batch_id or None,
+    created, skipped) after the batch is written and before its commit, in the same transaction: what it writes commits with the
+    batch, and an exception it raises rolls the whole batch back and is raised. `time_bounds`
     (`definitions.time_bounds(cfg)`, from the caller) gives a `time_answer` its stored interval: without it a time answer
     is skipped, so no path that does not know the owner's working day can write one. `tag_keys` (`tags.keys(cfg, conn)`,
     from the caller) is what a `tag` op may write: without it a tag op is skipped whole (NO_TAG_KEYS). With `max_rows`
@@ -322,6 +325,12 @@ def apply(conn: sqlite3.Connection, changes: list[dict], source: str, today: dat
         batch_id = None
     else:
         cur.execute("UPDATE batches SET undo_json = ? WHERE id = ?", (json.dumps(undo), batch_id))
+    if before_commit is not None:
+        try:
+            before_commit(cur, batch_id, list(created), list(skipped))
+        except Exception:
+            conn.rollback()
+            raise
     conn.commit()
     if created:
         from . import suggestions          # lazy: suggestions must not be imported at the top of batches
