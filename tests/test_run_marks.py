@@ -115,6 +115,31 @@ def test_a_process_that_does_not_mark_writes_nothing(tmp_path, cfg):
     assert res.ok and res.usage.mark is None
 
 
+def test_runs_a_restart_cut_are_no_failures_in_the_days_limits(path, cfg):
+    """The whole-round review's F1: three restarts in his day while a run was in flight must not rest tagging or highlights
+    "until tomorrow" for failures; the rows still count their budget, and a real failure beside them still counts."""
+    c = connect(path)
+    today = definitions.today(cfg)
+    at = now_iso()
+    for _ in range(max(tagging.DAY_FAILURES, H.DAY_FAILURES)):
+        _plant(c, kind="tagging", at=at, budget=0.01)
+        _plant(c, kind="highlight", at=at, budget=0.01)
+    assert marks.settle(c) == 2 * max(tagging.DAY_FAILURES, H.DAY_FAILURES)
+    rest = tagging._rested(c, cfg, today)
+    assert rest is None or rest["why"] != "failures"
+    assert H._day(c, cfg, today)[0] == 0
+    log_run(c, "tagging", 900, ok=False, error="timeout after 60s")
+    log_run(c, "highlight", 900, ok=False, error="timeout after 60s")
+    c.commit()
+    assert H._day(c, cfg, today)[0] == 1
+    for _ in range(tagging.DAY_FAILURES - 1):
+        log_run(c, "tagging", 900, ok=False, error="timeout after 60s")
+    c.commit()
+    rest = tagging._rested(c, cfg, today)
+    assert rest is not None and rest["why"] == "failures" and rest["n"] == tagging.DAY_FAILURES
+    c.close()
+
+
 def test_a_dead_processs_mark_becomes_one_failed_row_counted_by_the_day_bounds(path, cfg):
     c = connect(path)
     today = definitions.today(cfg)
@@ -136,8 +161,8 @@ def test_a_dead_processs_mark_becomes_one_failed_row_counted_by_the_day_bounds(p
     c.commit()
     rest = tagging._rested(c, cfg, today)                               # the restart's budget brings the day to its bound
     assert rest is not None and rest["why"] == "cost" and rest["usd"] == pytest.approx(tagging.DAY_USD)
-    # highlights' day gate: one failure, the budget
-    assert H._day(c, cfg, today) == (1, pytest.approx(H._budget(cfg)))
+    # highlights' day gate: the budget, and no failure (the whole-round review's F1: a run the restart cut did not fail)
+    assert H._day(c, cfg, today) == (0, pytest.approx(H._budget(cfg)))
     # Usage shows their cost as unknown (+), never the budget
     s = usage.summary(c, cfg, days=7)
     assert s["total"]["unknown_cost"] == 2 and s["total"]["cost_usd"] == pytest.approx(tagging.DAY_USD - budget)

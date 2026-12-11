@@ -439,8 +439,10 @@ def _row_cost(r, budget: float) -> float:
 
 def _day(conn, cfg, today: date) -> tuple[int, float]:
     """(failed runs, dollars) of today's `highlight` rows (the owner's day, as usage reads it), taps and the command included;
-    the once-a-day unavailable row is no failure."""
+    the once-a-day unavailable row is no failure, and neither is a run the service's end cut short (`marks.PREFIX`), which
+    counts its budget only."""
     from . import usage
+    from .claude import marks
     tz = usage._zone(cfg)
     since = (datetime.combine(today, datetime.min.time(), tzinfo=tz).astimezone(timezone.utc) - timedelta(days=1)).replace(microsecond=0).isoformat()
     budget = _budget(cfg)
@@ -448,8 +450,8 @@ def _day(conn, cfg, today: date) -> tuple[int, float]:
     for r in conn.execute("SELECT started_at, ok, cost_usd, error FROM runs WHERE kind = ? AND started_at >= ?", (KIND, since)).fetchall():
         if usage._day_of(r["started_at"], tz) != today:
             continue
-        if not r["ok"] and WORDS["unavailable"] not in str(r["error"] or ""):
-            fails += 1
+        if not r["ok"] and WORDS["unavailable"] not in str(r["error"] or "") and not str(r["error"] or "").startswith(marks.PREFIX):
+            fails += 1                                           # a run the service's end cut short did not fail: its budget counts, not a failure
         usd += _row_cost(r, budget)
     return fails, usd
 

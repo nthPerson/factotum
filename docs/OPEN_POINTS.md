@@ -584,6 +584,12 @@ the owner's open questions and the paid checks still to run. Newest stage last.
     because only `serve` names its database to `marks.mark_into`. A lookup whose record rolls back becomes a restart row at the next start
     (counted, with words that do not quite fit). A future caller that runs Claude and never logs that usage would leave a false restart row.
   - The wrapper: a unit that never started shows as running for up to 120 s, then ends failed or gone.
+  - From the whole-round review (verdict: deploy; its one finding to fix, a restart row counted as a failed run of the day by tagging and
+    highlights, is fixed), left as they are: writing a run's mark waits up to 5 s (`marks.BUSY_S`) when another connection holds the write
+    lock, and on a voice turn that wait falls inside the first answer's start timer (the run then goes ahead unmarked); the wrapper's
+    `run_bounded` answers the same for a `systemd-run` that passed its bound and one that could not be started at all, so the second, which
+    ran nothing, is now also kept as unsure (reachable only when the machine cannot start a process); a page still open from before the
+    release shows the old "Send reminders to" control until it is loaded again, and changing it there is answered 400.
   - The rename read-back: in Review mode the sentence right after a rename still says "Staged: renamed." (a new recording would be needed: the
     owner's decision); an Apply question asked AGAIN after a faint yes or a repeat is said again from the stored question without the mark (the
     same gap a decision question naming a card has); `assistant_edit`'s own tool answer carries no `data` (as for quoted task names).

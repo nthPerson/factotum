@@ -516,7 +516,7 @@ def _rested(conn, cfg: dict, today: date) -> dict | None:
     "cost", "usd", "line"} when today's ARRIVAL runs (rows whose summary does not start with WORDS["by_request"]) came to
     `claude.tagging.day_usd` or more: arrival rests, a request does not. Else None. Until the owner's next day."""
     from . import usage
-    from .claude import runner as _runner
+    from .claude import marks as _marks, runner as _runner
     tz = usage._zone(cfg)
     since = (datetime.combine(today, datetime.min.time(), tzinfo=tz).astimezone(timezone.utc) - timedelta(days=1)).replace(microsecond=0).isoformat()
     budget = float(C.get(cfg, f"claude.budgets_usd.{KIND}", _runner.BUDGETS_USD.get(KIND, 0.15)))
@@ -524,8 +524,8 @@ def _rested(conn, cfg: dict, today: date) -> dict | None:
     for r in conn.execute("SELECT started_at, ok, cost_usd, summary, error FROM runs WHERE kind = ? AND started_at >= ?", (KIND, since)).fetchall():
         if usage._day_of(r["started_at"], tz) != today:
             continue
-        if not r["ok"] and WORDS["unavailable"] not in str(r["error"] or ""):
-            fails += 1
+        if not r["ok"] and WORDS["unavailable"] not in str(r["error"] or "") and not str(r["error"] or "").startswith(_marks.PREFIX):
+            fails += 1                                           # a run the service's end cut short did not fail: its budget counts, not a failure
         if not str(r["summary"] or "").startswith(WORDS["by_request"]):
             usd += _row_cost(r, budget)
     n = _int(cfg, "day_failures", DAY_FAILURES)

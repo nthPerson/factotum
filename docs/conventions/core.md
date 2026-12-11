@@ -455,7 +455,10 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
   was in flight (it started {at}); what it cost is not known (it was allowed {budget})" (`marks.WORDS`, `PREFIX` "restart"); the service's stderr
   at start says "factotum: N Claude run(s) ended by the last restart recorded as failed". The money bounds count such a row at the run's budget
   (tagging's `_row_cost` by the `restart` prefix; highlights' day, `outside.counted_usd` and `assistant.counted_usd` already count a costless failed
-  row so); Usage shows it as an unknown cost; an hourly cap counts it as one run. A new caller that runs Claude logs its usage through
+  row so); it is NOT one of the day's failures for tagging or highlights (`tagging._rested`, `highlights._day` leave the `restart` prefix out of
+  the count that rests them until tomorrow: nothing failed; the whole-round review's F1,
+  `tests/test_run_marks.py::test_runs_a_restart_cut_are_no_failures_in_the_days_limits`); Usage shows it as an unknown cost; an hourly cap counts
+  it as one run. A new caller that runs Claude logs its usage through
   `db.log_run` with the runner's `usage`, or its mark becomes a false restart row at the next start. Tests: `tests/test_run_marks.py`
   (`::test_a_dead_processs_mark_becomes_one_failed_row_counted_by_the_day_bounds`, `::test_a_run_whose_row_never_committed_is_counted_once`,
   `::test_a_pid_used_again_or_another_boot_is_not_the_marks_process`, `::test_serve_settles_the_dead_marks_then_marks_its_own_runs`); the
