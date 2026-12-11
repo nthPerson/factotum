@@ -41,7 +41,7 @@ taxonomy:
       area: Academics
       weight: high
       never_fade: true
-      description: "SCIBER-CT, pronounced \"cyber city\": Example State's NSF Research Traineeship (NRT) graduate certificate; Alex is an inaugural-cohort NRT Fellow. Program matters only: certificate course planning, ARX framework, workshops, Summer 2027 internship, hackathon, symposium, cohort sessions, stipend/PayPortal, ethics training, travel, Pat (program manager), Dr. Quill/Marlow as director."
+      description: "SCIBER-CT, pronounced \"cyber city\": Example State's NSF Research Traineeship (NRT) graduate certificate; Alex is an inaugural-cohort NRT Fellow. Program matters only: certificate course planning, ARX framework, workshops, Summer 2027 internship, hackathon, symposium, cohort sessions, stipend/PayPortal, ethics training, travel, Pat (program manager), Dr. Ferrant/Marlow as director."
     - name: DiCE Lab
       area: Research
       weight: high

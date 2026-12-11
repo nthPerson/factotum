@@ -42,12 +42,20 @@ def published(conn, cfg, tmp_path, *, highlight=False, **kw):
     if highlight:
         tree = json.loads(conn.execute("SELECT bundle_json FROM stats_publishes").fetchone()[0])
         assert A_HIGHLIGHT in json.dumps(tree)
+    age.cfg = c
     return app, client, c
+
+
+def aged(c, days):
+    """A stamp `days` of the owner's days ago, at noon UTC of that day: counted from the owner's day, not from the machine's
+    clock (a stamp of "now less 40 days" read 39 of his days in the hour before his midnight across the autumn clock change)."""
+    d = definitions.today(c) - timedelta(days=days)
+    return datetime(d.year, d.month, d.day, 12, tzinfo=timezone.utc).isoformat()
 
 
 def age(conn, days):
     pub = get_settings(conn)[SPub.PUBLISHED_KEY]
-    pub["at"] = (datetime.now(timezone.utc) - timedelta(days=days)).replace(microsecond=0).isoformat()
+    pub["at"] = aged(age.cfg, days)
     set_setting(conn, SPub.PUBLISHED_KEY, pub)
     conn.commit()
 

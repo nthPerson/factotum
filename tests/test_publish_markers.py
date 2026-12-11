@@ -122,7 +122,8 @@ def test_no_marker_on_any_surface_of_what_leaves(conn, world, tmp_path):
     # the stale push and the brief's line
     published = get_settings(conn)[SPub.PUBLISHED_KEY]
     assert set(published) == {"at", "sha", "fp", "label"}
-    published["at"] = (datetime.now(timezone.utc) - timedelta(days=40)).replace(microsecond=0).isoformat()
+    aged = definitions.today(c) - timedelta(days=40)
+    published["at"] = datetime(aged.year, aged.month, aged.day, 12, tzinfo=timezone.utc).isoformat()
     published["fp"] = "0" * 64
     set_setting(conn, SPub.PUBLISHED_KEY, published)
     conn.commit()
