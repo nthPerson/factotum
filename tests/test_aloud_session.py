@@ -672,8 +672,9 @@ def test_a_move_presses_only_when_it_moved(cfg, tmp_path):
     assert client.get("/api/review/pass").status_code == 200 and _row(c, sid)["presses"] == 1     # a read is no press
 
 
-def test_the_group_route_presses(cfg, tmp_path):
-    from test_review_groups import new
+def test_the_group_route_presses(cfg, tmp_path, monkeypatch):
+    from test_review_groups import new, owners_day
+    owners_day(monkeypatch)
     client = TestClient(create_app(cfg, db_path=str(tmp_path / "g.db")))
     c = client.app.state.conn
     for i in (1, 2, 3):

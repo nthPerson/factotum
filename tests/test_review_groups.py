@@ -6,6 +6,7 @@ group broken into its members; a group left with one member is that task; a memb
 itself. `review.group_alike` off: no new groups, and a pass begun before the switch changed keeps its own."""
 import copy
 import json
+from datetime import datetime
 
 import pytest
 from fastapi.testclient import TestClient
@@ -13,7 +14,7 @@ from fastapi.testclient import TestClient
 from stage4_helpers import mk
 from test_review_pass import BY, D, begin, dec, mv, offered, view
 
-from factotum import config as C, relations, review_decide, review_pass as P, review_queue, tray
+from factotum import config as C, relations, reminders, review_decide, review_pass as P, review_queue, tray
 from factotum.api import create_app
 from factotum.db import add_link, now_iso
 
@@ -398,12 +399,18 @@ def test_switched_on_under_a_pass_groups_what_arrives(conn, cfg):
 
 # --- the route --------------------------------------------------------------------------------------------
 
+def owners_day(monkeypatch):
+    """Fix the owner's day the API reads to D, as the tasks of `new` are dated for it (they were made the day before)."""
+    monkeypatch.setattr(reminders, "local_now", lambda c: datetime(D.year, D.month, D.day, 9, 0))
+
+
 def _client(cfg, tmp_path, **kw):
     client = TestClient(create_app(cfg, db_path=str(tmp_path / "g.db")), **kw)
     return client, client.app.state.conn
 
 
 def test_the_group_route(cfg, tmp_path, monkeypatch):
+    owners_day(monkeypatch)
     client, c = _client(cfg, tmp_path)
     for i in (1, 2, 3):
         new(c, i, rec="of_aaa")
@@ -439,7 +446,8 @@ def test_the_group_route_lets_the_lock_go_on_an_unexpected_error(cfg, tmp_path, 
     assert r.status_code == 500 and not c.in_transaction
 
 
-def test_keep_all_through_the_decide_route_and_each_member_taken_back_alone(cfg, tmp_path):
+def test_keep_all_through_the_decide_route_and_each_member_taken_back_alone(cfg, tmp_path, monkeypatch):
+    owners_day(monkeypatch)
     client, c = _client(cfg, tmp_path)
     for i in (1, 2, 3):
         new(c, i, rec="of_aaa")
