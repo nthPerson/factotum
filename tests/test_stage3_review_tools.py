@@ -84,7 +84,7 @@ def test_day_said_names_the_weekday_and_the_date():
 
 def test_speakable_removes_what_must_not_be_said():
     s = RM.speakable("## Ask **Max** about Task-412 by 2026-11-20T14:00 — see [the doc](https://x.example.com/a?b=1), "
-                     "write max@example.edu or https://lavin.sdsu.edu/book `now`; id 3f2a9c1b7d4e5f60a1b2 and 123456789012\n\n- next", today=D)
+                     "write max@example.edu or https://lavin.example.edu/book `now`; id 3f2a9c1b7d4e5f60a1b2 and 123456789012\n\n- next", today=D)
     assert "Task-" not in s and "412" not in s and "2026" not in s and "@" not in s and "http" not in s
     assert not re.search(r"[*_`#\[\]<>|]", s) and "\n" not in s and "  " not in s
     assert "another task" in s and "tomorrow at 2 PM" in s and "the doc" in s and "an address" in s and "a link" in s

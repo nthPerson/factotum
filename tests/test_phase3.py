@@ -403,7 +403,7 @@ PASS = "mx.google.com; dkim=pass header.i=@plaud.ai header.s=abc header.b=xyz; d
 
 def _mail(uid, from_, subject, date="Mon, 2 Nov 2026 05:42:09 +0000", auth=PASS):
     raw = ((f"Authentication-Results: {auth}\r\n" if auth else "") +
-           f"From: {from_}\r\nTo: nthperson.dev@gmail.com\r\nSubject: {subject}\r\nDate: {date}\r\nMessage-ID: <{uid}@plaud>\r\n"
+           f"From: {from_}\r\nTo: alex.rivera.dev@example.com\r\nSubject: {subject}\r\nDate: {date}\r\nMessage-ID: <{uid}@plaud>\r\n"
            f"Content-Type: text/plain; charset=utf-8\r\n\r\nYour recording is ready.\r\n").encode()
     return uid, raw
 
@@ -446,8 +446,8 @@ def test_trigger_handles_only_plaud_mail_once_and_marks_it_seen(cfg, conn):
     ])
     handled = []
     from factotum.db import set_setting
-    set_setting(conn, "state.plaud_trigger.last_uid.nthperson.dev@gmail.com", 9); conn.commit()   # the mails above are new
-    t = plaud_trigger.PlaudTrigger(cfg, conn, handler=lambda subject, received: (handled.append((subject, received)), {"ok": True})[1], account="nthperson.dev@gmail.com")
+    set_setting(conn, "state.plaud_trigger.last_uid.alex.rivera.dev@example.com", 9); conn.commit()   # the mails above are new
+    t = plaud_trigger.PlaudTrigger(cfg, conn, handler=lambda subject, received: (handled.append((subject, received)), {"ok": True})[1], account="alex.rivera.dev@example.com")
     assert t.process_mailbox(server) == 1
     assert handled == [("[Plaud-AutoFlow] 11-01 Action Plan: Molina", "2026-11-02T05:42:09+00:00")]
     assert server.flags[10] == [b"\\Seen"] and all(u not in server.flags for u in (11, 12, 13, 14, 15))
@@ -473,10 +473,10 @@ def test_trigger_takes_every_configured_subject_prefix_and_says_what_it_passes_o
         _mail(22, '"PLAUD.AI" <no-reply@plaud.ai>', "Your weekly Plaud digest"),
     ])
     from factotum.db import set_setting
-    set_setting(conn, "state.plaud_trigger.last_uid.nthperson.dev@gmail.com", 19); conn.commit()
+    set_setting(conn, "state.plaud_trigger.last_uid.alex.rivera.dev@example.com", 19); conn.commit()
     handled, logged = [], []
     t = plaud_trigger.PlaudTrigger(cfg, conn, handler=lambda subject, received: (handled.append(subject), {"ok": True})[1],
-                                   account="nthperson.dev@gmail.com", log=logged.append)
+                                   account="alex.rivera.dev@example.com", log=logged.append)
     assert t.process_mailbox(server) == 2
     assert handled == ["[Plaud-AutoFlow] 12-07 Project Meeting", "[Plaud] 12-10 Planning: Merchant Analysis"]
     assert 22 not in server.flags and t.watermark() == 22

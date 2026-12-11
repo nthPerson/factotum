@@ -672,7 +672,7 @@ def test_calendar_fetch_parses_google_events(cfg):
     from factotum import gcal
     items = {"items": [
         {"id": "ev1", "summary": "Lab meeting", "htmlLink": "https://cal/ev1", "start": {"dateTime": "2026-11-01T10:00:00-07:00"}, "end": {"dateTime": "2026-11-01T11:00:00-07:00"},
-         "attendees": [{"email": "robertashe2.0@gmail.com", "self": True, "responseStatus": "accepted"}]},
+         "attendees": [{"email": "alex.rivera.home@example.com", "self": True, "responseStatus": "accepted"}]},
         {"id": "ev2", "summary": "Conference", "start": {"date": "2026-11-03"}, "end": {"date": "2026-11-05"}},
     ]}
     seen = {}

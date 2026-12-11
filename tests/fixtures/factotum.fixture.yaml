@@ -7,13 +7,13 @@
 # this file so a new user knows where the defaults live.
 
 owner:
-  name: Robert
+  name: Alex
   timezone: America/Los_Angeles
   # addresses that identify the owner (used by the mail sweep to recognise sent replies)
   emails:
-    - rashe7414@sdsu.edu
-    - robertashe2.0@gmail.com
-    - nthperson.dev@gmail.com
+    - alex.rivera@example.edu
+    - alex.rivera.home@example.com
+    - alex.rivera.dev@example.com
 
 taxonomy:
   areas: [Personal, Academics, Work, Research]
@@ -24,28 +24,28 @@ taxonomy:
       weight: high
       heard_as: []
       never_fade: true
-      description: "SDSU Big Data Analytics M.S. degree ADMIN only: program of study, electives approval, advising, candidacy, BDA 600 capstone / BDA 799A thesis logistics, graduation. Course content goes to the course; thesis research goes to its research project."
+      description: "Example State Big Data Analytics M.S. degree ADMIN only: program of study, electives approval, advising, candidacy, BDA 600 capstone / BDA 799A thesis logistics, graduation. Course content goes to the course; thesis research goes to its research project."
     - name: GEOG 582
       area: Academics
       weight: high
-      description: "Fall 2026 course Intro to GIS Programming (Atsushi Nara): GIS programming, spatial Python, ArcPy/QGIS/GDAL/GeoPandas, this course's lectures, assignments, projects."
+      description: "Fall 2026 course Intro to GIS Programming (Sam Okafor): GIS programming, spatial Python, ArcPy/QGIS/GDAL/GeoPandas, this course's lectures, assignments, projects."
     - name: COMPE 510
       area: Academics
       weight: high
-      description: "Fall 2026 course Machine Learning for Engineers (Dr. Junfei Xie): lectures, assignments, exams, study sessions. Course content files here even though it is also the SCIBER-CT ARX course."
+      description: "Fall 2026 course Machine Learning for Engineers (Dr. Lee Tanaka): lectures, assignments, exams, study sessions. Course content files here even though it is also the SCIBER-CT ARX course."
     - name: BDA 696
       area: Academics
       weight: high
-      description: "Fall 2026 course Process & Model Big Data (Ryan Lafler): pipelines, SQL/Spark-style processing, modeling at scale, the group project."
+      description: "Fall 2026 course Process & Model Big Data (Jordan Hale): pipelines, SQL/Spark-style processing, modeling at scale, the group project."
     - name: SCIBER-CT
       area: Academics
       weight: high
       never_fade: true
-      description: "SCIBER-CT, pronounced \"cyber city\": SDSU's NSF Research Traineeship (NRT) graduate certificate; Robert is an inaugural-cohort NRT Fellow. Program matters only: certificate course planning, ARX framework, workshops, Summer 2027 internship, hackathon, symposium, cohort sessions, stipend/PaymentWorks, CITI training, travel, Max (program manager), Dr. Haririan/Akhavian as director."
+      description: "SCIBER-CT, pronounced \"cyber city\": Example State's NSF Research Traineeship (NRT) graduate certificate; Alex is an inaugural-cohort NRT Fellow. Program matters only: certificate course planning, ARX framework, workshops, Summer 2027 internship, hackathon, symposium, cohort sessions, stipend/PayPortal, ethics training, travel, Pat (program manager), Dr. Quill/Marlow as director."
     - name: DiCE Lab
       area: Research
       weight: high
-      description: "Data-informed Construction Engineering Lab (Dr. Akhavian, SDSU), the lab's OWN work: lab meetings, robotics, AR/VR/XR, data collection, field testing, human-robot collaboration in construction."
+      description: "Data-informed Construction Engineering Lab (Dr. Marlow, Example State), the lab's OWN work: lab meetings, robotics, AR/VR/XR, data collection, field testing, human-robot collaboration in construction."
     - name: Caltrans
       area: Research
       weight: high
@@ -62,7 +62,7 @@ taxonomy:
     - name: ZIP Launchpad
       area: Work
       weight: high
-      description: "SDSU's ZIP Launchpad startup incubator program: cohort workshops, mentors, Lavin Seed Fund, startup-week events, the Car Sounds venture's program obligations."
+      description: "Example State's ZIP Launchpad startup incubator program: cohort workshops, mentors, Example Seed Fund, startup-week events, the Car Sounds venture's program obligations."
     - name: Car Sounds
       area: Work
       weight: medium
@@ -92,7 +92,7 @@ taxonomy:
   # Tie-breakers the sync run applies when a recording could file under two projects.
   tie_breakers: |
     - Prefer the most specific project: construction digital twins are Evidential Deep Learning, not DiCE Lab.
-    - SCIBER-CT vs DiCE Lab: the traineeship program (coursework planning, cohort, admin, internship, hackathon) is SCIBER-CT; the lab's research is DiCE Lab. Dr. Akhavian leads both, so his presence decides nothing.
+    - SCIBER-CT vs DiCE Lab: the traineeship program (coursework planning, cohort, admin, internship, hackathon) is SCIBER-CT; the lab's research is DiCE Lab. Dr. Marlow leads both, so his presence decides nothing.
     - A specific course's CONTENT (lectures, assignments, exams, study) is that course (GEOG 582, COMPE 510, BDA 696), Area Academics; only certificate-level matters are SCIBER-CT and only degree-level matters are BDA M.S.
     - Thesis admin (committee, candidacy, BDA 600/799A, defense) is BDA M.S.; thesis research content is its research project.
     - ZIP Launchpad vs Car Sounds: program obligations (workshops, mentors, funding) are ZIP Launchpad; the product and the data work are Car Sounds.
@@ -181,7 +181,7 @@ scoring:
 sources:
   plaud:
     enabled: true
-    trigger_account: nthperson.dev@gmail.com   # IMAP creds in .env
+    trigger_account: alex.rivera.dev@example.com   # IMAP creds in .env
     from_filter: plaud.ai                       # IMAP search narrowing (substring)
     sender: no-reply@plaud.ai                   # the parsed From must equal this, and the mail must carry…
     auth_server: mx.google.com                  # …this server's Authentication-Results with DKIM/DMARC pass for its domain
@@ -191,7 +191,7 @@ sources:
       max_undated_per_recording: 3
   canvas:
     enabled: true
-    base_url: https://sdsu.instructure.com
+    base_url: https://example.instructure.com
     days_back: 7
     days_ahead: 90
     sweep_minutes: 60             # how often items are pulled and submitted ones closed
@@ -215,21 +215,21 @@ sources:
                      "*notifications@*", "*notification@*", "*marketing@*", "*news@*", "*digest@*"]   # never candidates (allow / deny above still apply)
     # accounts are managed in Settings → Accounts (table `accounts`); these seed it on first run
     seed_accounts:
-      - { address: rashe7414@sdsu.edu,      display: SDSU,     roles: [monitor] }
-      - { address: robertashe2.0@gmail.com, display: Personal, roles: [monitor, brief_recipient] }
-      - { address: nthperson.dev@gmail.com, display: Dev,      roles: [monitor, plaud_trigger] }
-    allow: ["*@sdsu.edu", "*@*.sdsu.edu", "*@instructure.com", "*@*.instructure.com", "*"]
+      - { address: alex.rivera@example.edu,      display: School,    roles: [monitor] }
+      - { address: alex.rivera.home@example.com, display: Personal, roles: [monitor, brief_recipient] }
+      - { address: alex.rivera.dev@example.com, display: Dev,      roles: [monitor, plaud_trigger] }
+    allow: ["*@example.edu", "*@*.example.edu", "*@instructure.com", "*@*.instructure.com", "*"]
     deny:
-      - "sdsuathletics@engage.ticketmaster.com"
-      - "*San Diego State Athletics*"
-      - "police@comms.sdsu.edu"
+      - "exampleathletics@engage.ticketmaster.com"
+      - "*Example State Athletics*"
+      - "police@comms.example.edu"
       - "*Student Health Services*"
-      - "sdsubookstore@comms.sdsu.edu"
-      - "whp@comms.sdsu.edu"
-      - "vpforsacd@comms.sdsu.edu"
-      - "president@comms.sdsu.edu"
-      - "awongnickerson@comms.sdsu.edu"
-      - "gradlife-sdsu.edu@shared1.ccsend.com"
+      - "bookstore@comms.example.edu"
+      - "whp@comms.example.edu"
+      - "vpforsacd@comms.example.edu"
+      - "president@comms.example.edu"
+      - "ajones@comms.example.edu"
+      - "gradlife-example.edu@shared1.ccsend.com"
       - "*Arts & Letters Homeroom*"
   slack:
     enabled: false                # Chat and the skills can search and read; never post. Toggle in Settings.
@@ -260,14 +260,14 @@ sinks:
   notion_notes:
     enabled: true
     # 🎙️ Plaud Synced Notes — database id and data source id (both appear in Notion URLs / API)
-    database_id: 61e12e128c7f473b94f22641d8a36260
-    data_source_id: bbc6c9aa-a96b-4501-a41a-8bd1b5a75866
+    database_id: 0a1b2c3d4e5f60718293a4b5c6d7e8f9
+    data_source_id: 00000000-aaaa-4bbb-8ccc-000000000001
     source_link_prefix: https://web.plaud.ai/file/
   notion_tasks_mirror:
     enabled: true                 # one-way mirror of every task row; never read back. Toggle in Settings.
     sweep_minutes: 10             # how often rows edited since the last pass are pushed (Settings can override)
-    database_id: b1c52e69d3924aea8962bee32440ffbe
-    data_source_id: be0b1624-4ea6-43dd-acc2-3a828a8ab07e
+    database_id: 9f8e7d6c5b4a39281706f5e4d3c2b1a0
+    data_source_id: 00000000-aaaa-4bbb-8ccc-000000000002
     # property names in the Notion Tasks database, in case a user's differ
     properties:
       title: Name
@@ -304,7 +304,7 @@ notify:
   morning_brief:
     enabled: true
     time: "06:30"
-    to: robertashe2.0+planner@gmail.com
+    to: alex.rivera.home+planner@example.com
 
 links: { suggestions_per_review: 5 }
 
@@ -391,7 +391,7 @@ claude:
 server:
   host: 127.0.0.1
   port: 8750
-  public_url: https://factotum.nthperson.dev
+  public_url: https://factotum.fixture.invalid
   mcp_writes: stage             # what a skill or connector may do with tasks: `stage` = a batch waits in the tray for Apply;
                                 # `apply` = apply_changes writes at once (still one undoable batch in the Log). Settings → Connections.
   mcp_apply_hourly_cap: 100     # direct changes (apply mode) allowed per hour, a spoken Review's Apply included; beyond it Claude must stage and the owner applies on the screen
