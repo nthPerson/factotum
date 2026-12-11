@@ -1,6 +1,6 @@
 ---
 name: factotum-ops
-description: Operate and troubleshoot the Factotum service (the task system that replaced plaud-sync) — the systemd unit, the scheduler and its sweeps (mail, Canvas, calendar, Notion mirror, links), the morning brief and planner, ripples and filing, reminders through ntfy or the app's own notifications, the Plaud trigger, headless Claude runs and their cost, config keys and secrets, the Log tab. Use for "is Factotum running", "why didn't the brief arrive", "the reminder didn't fire", "what did the planner do", restarting after a deploy, checking a connector, and adjusting intervals or budgets.
+description: Operate and troubleshoot the Factotum service (the task system that replaced plaud-sync) — the systemd unit, the scheduler and its sweeps (mail, Canvas, calendar, Notion mirror, links), the morning brief and planner, ripples and filing, reminders through the app's own notifications, the Plaud trigger, headless Claude runs and their cost, config keys and secrets, the Log tab. Use for "is Factotum running", "why didn't the brief arrive", "the reminder didn't fire", "what did the planner do", restarting after a deploy, checking a connector, and adjusting intervals or budgets.
 ---
 
 <!-- skill-version: 2026-11-28 -->
@@ -72,24 +72,25 @@ checkout while the old service is still up, run only those two (docs/SETUP.md §
   `{"name": "factotum", "status": "failed"}` and the model answers from nothing. `chat-check`
   reproduces it; the cause is usually `PYTHONPATH` or a print to stdout before the protocol starts.
 - **`cp data/factotum.db` is stale** (WAL): copy with `sqlite3.Connection.backup` or `VACUUM INTO`.
-- **ntfy caps a delay at 3 days** and 250 messages a day; the service publishes at fire time.
+- **Reminders go out only as the app's own notifications** (ntfy was removed on 2026-12-11): a reminder waits,
+  pending, until a device has notifications on (Settings → Notifications); the service sends at fire time.
 - **A plaud_note link may hold a Plaud id, not a Notion page** (2026-11-02): the mirror once pushed
   one into the Notes relation and Notion 404'd three rows. `mirror --task 395 396 397` re-pushes
   named rows once the cause is fixed; `mirror --all` is the heavy alternative.
 - **The consent page says "not expecting a new connector"**: tap "Allow a new connector" in Settings →
   Connections first (10 minutes), then retry from claude.ai. A consent page nobody asked for is Deny.
-- **A reminder tap shows the message in ntfy** (no Click header since 2026-11-02); "Open" is one of
-  its three buttons. `notify.ntfy.tap_opens_app: true` restores the old jump.
+- **A reminder notification's tap opens the task**; its Done and Snooze buttons are the reminder's own links
+  (`/r/<token>`, good for 24 hours, behind the sign-in). An old ntfy notification still on a phone keeps working.
 
 ## Where a setting lives
 
 | Changing… | Where |
 |---|---|
 | review time, fade days, sweep intervals (Slack too), planner on/off, chat budget, ripples and filing on/off (and the ripple's quiet period, hourly cap, budget and model), suggested links a day, sources and sinks on/off, the connector on/off, arming and revoking connectors | Settings tab (stored in the DB; saves on change) |
-| where reminders go (`notify.provider`: ntfy, the app or both), the count on the app icon | Settings → Notifications; each device turns the app's notifications on there for itself ("Turn on notifications on this device", then "Send a test") |
+| the app's notifications on each device, the count on the app icon | Settings → Notifications; each device turns the app's notifications on there for itself ("Turn on notifications on this device", then "Send a test") |
 | the Access team and AUD tag the consent page verifies, the callback allowlist, token lifetimes | `config/factotum.yaml` `server.oauth` (docs/SETUP.md §16) |
 | projects, weights, Canvas course map, mail allow/deny, Notion property names, Slack workspaces, Discord servers | `config/factotum.yaml` |
-| tokens and passwords (Notion, Mailbird, ntfy, Canvas, SMTP, IMAP, Slack, Discord, the MCP route) | `.env` — never print its values |
+| tokens and passwords (Notion, Mailbird, Canvas, SMTP, IMAP, Slack, Discord, the MCP route) | `.env` — never print its values |
 | models, budgets, timeouts per run kind | `config/factotum.yaml` `claude:` (the chat budget also in Settings) |
 
 Person-specific facts never go in a `.py` file; that is a bug, not a shortcut.
