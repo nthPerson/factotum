@@ -14,6 +14,8 @@ Which voice reader each test holds to the speech reading (a mutant passing `spee
 `views.run`: "what's due tomorrow", whose only task the model made wait on someone (its "Nothing …" sentence and its
 left-out clause are said from `run`'s rows); `views._people`: the model's `assistant_view("waiting", person=<the text it
 staged>)` through a stand-in Claude, said by the server."""
+import re
+
 import pytest
 
 from aloud_fakes import FakeClaude  # noqa: F401 — test_assist_assistant's harness needs it importable
@@ -91,6 +93,12 @@ def test_no_staged_free_text_of_another_origin_is_said(db, cfg, origin, text):
     stage_all(db, origin, text)
     said = drive(s)
     leaked = {f: ws for f, ws in _markers_in(said, text, FIELDS).items() if ws}
+    if origin == "assistant":
+        # moved on purpose (2026-12-11, the owner's answer): the Apply read-back says the model's new name, quoted as its words,
+        # and only there; every other path still says the stored name
+        assert leaked.pop("name", None) == ["apply"], (leaked, said)
+        assert re.search(r"renamed to “" + marker(text, "name") + r"[^“”]*”", said["apply"]), said["apply"]
+        assert said["apply"].count("“") == said["apply"].count("”") == 1, said["apply"]
     assert leaked == {}, (leaked, said)
     assert said["where were we"].startswith(f"We were on {NAMES[3]}")      # the stored name, not silence
     assert said["what's due tomorrow"] == "One due tomorrow. Draft the consent form."      # `run`: the stored waiting_on
@@ -216,13 +224,15 @@ def test_a_person_staged_on_the_page_is_one_the_view_finds(aw_of):
     assert any("Zorvexw" in x for x in texts(r)), (texts(r), w.fake.tool_results)
 
 
-def test_a_name_the_model_staged_is_read_back_as_renamed_and_said_as_stored(aw_of):
+def test_a_name_the_model_staged_is_read_back_quoted_and_said_as_stored(aw_of):
+    """Moved on purpose (2026-12-11, the owner's answer): the read-back right after the model's rename says the new name, quoted
+    as its words ("renamed to “…”"), and only there; until Apply every other path says the stored name (Ruling 27)."""
     name = HOSTILE[0].format(f="n")
     w = aw_of([])
     ref = w.s.say("what's overdue").list["keys_said"][0]
     w.fake.turns = [[_edit_step(w, {"ref": ref, "changes": {"name": name}}), {"result": {}}]]
     r, _ = w.say()
-    assert not any("Zorvexn" in x for x in texts(r)), texts(r)
+    assert [x for x in texts(r) if "Zorvexn" in x] == [f"Staged: renamed to “{name}”."], texts(r)
     for words in ("where were we", "read them again", "the first one", "whats most important"):
         assert "Zorvexn" not in " ".join(w.s.say(words).reply), words
 

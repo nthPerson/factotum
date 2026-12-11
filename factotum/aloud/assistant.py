@@ -2276,8 +2276,10 @@ class Assistant:
                 return said
         return review_mcp.SAID["cant_plain"]
 
-    def _read_back(self, t: _Turn, rows: list) -> str | None:
-        words = [review_mcp.speakable(x, 120, t.today) for k, e, m in rows for x in review_mcp._claude_words(k, e, m, t.today)]
+    def _read_back(self, t: _Turn, rows: list, name_said: bool = False) -> str | None:
+        """"Staged: …" for the rows the model staged this turn. `name_said` (Assist mode at the turn's end, 2026-12-11): a rename
+        says its new name, quoted; Review mode's read-back is recorded and says "renamed" alone."""
+        words = [review_mcp.speakable(x, 120, t.today) for k, e, m in rows for x in review_mcp._claude_words(k, e, m, t.today, name_said)]
         words = [w for w in words if w]
         if not words:
             return None
@@ -2372,7 +2374,7 @@ class Assistant:
         named = self._named_act(t, conn)                         # calendar edit and Talk: this turn's call of assistant_edit
         if named is not None:                                    # (its rows are read back in their own words, task by task)
             rows = [(k, e, m) for k, e, m in rows if not (k in set(named["keys"]) and m.get("rev") == named.get("rev"))]
-        rb = self._read_back(t, rows)
+        rb = self._read_back(t, rows, name_said=end_mode == "assist")
         if rb:
             out.append(rb)
         many: list[str] = []

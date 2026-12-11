@@ -1644,10 +1644,21 @@ def _field_words(k: str, v, today: date) -> str | None:
     return EDIT_WORDS.get(k) or SAID["s_other"]
 
 
-def _claude_words(k: str, e: dict, m: dict, today: date) -> list[str]:
+def _rename_words(v, today: date) -> str:
+    """A rename read back with its new name (the owner's answer of 2026-12-11): "renamed to “<name>”", the name a model's or a
+    stranger's words, so said as data: one line, its first sentence (`spoken.flat`), `speakable` and cut on a word at RENAME_CAP
+    characters, its own quote marks taken out (`spoken._quoted`). "renamed" alone when nothing of it can be said (no text, a
+    forbidden word), so the fact of the rename is never dropped."""
+    q = spoken._quoted(speakable(spoken.flat(v, words=spoken.QUOTE_WORDS, today=today), RENAME_CAP, today)) if isinstance(v, str) else ""
+    return EDIT_WORDS["name_to"].format(name=q) if q else EDIT_WORDS["name"]
+
+
+def _claude_words(k: str, e: dict, m: dict, today: date, name_said: bool = False) -> list[str]:
     """What one tray row of origin `assistant` changes, in the server's words: a decision's word on its deciding row,
     nothing for a verdict (it goes with a decision or a card), the edit's words for the rest (EDIT_WORDS), a decision's
-    note and a proposal's change beside it included (fix round 1: a note staged with a Keep was never named)."""
+    note and a proposal's change beside it included (fix round 1: a note staged with a Keep was never named). `name_said`
+    (2026-12-11): a rename says its new name (`_rename_words`); False, today's "renamed" (Review mode's recorded read-back and
+    every take-back)."""
     op, f = e.get("op"), e.get("fields") or {}
     d = m.get("decides")
     if isinstance(d, str) and d.startswith("f:") and k != d:
@@ -1664,7 +1675,8 @@ def _claude_words(k: str, e: dict, m: dict, today: date) -> list[str]:
     if op == "judge_evidence":
         return []
     if op == "set":                                                     # a Who row's `counterpart` goes with its `waiting_on`
-        return [x for x in (_field_words(fk, fv, today) for fk, fv in f.items() if not (fk == "counterpart" and "waiting_on" in f)) if x]
+        return [x for x in ((_rename_words(fv, today) if name_said and fk == "name" else _field_words(fk, fv, today))
+                            for fk, fv in f.items() if not (fk == "counterpart" and "waiting_on" in f)) if x]
     if op == "add_note":
         return [EDIT_WORDS["note"]]
     if op == "add_reminder":
@@ -1694,13 +1706,14 @@ _ISO_DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 
 def _claude_staged(w, today: date) -> tuple[str | None, int]:
     """The read-back's sentence for the tray rows Claude staged (origin `assistant`, Review aloud stage 4; the lead's
-    amendment): "Two changes were staged by Claude: renamed, a note added." A row is one change, said in the server's
-    words, never its new text; at most CLAUDE_PARTS phrases, then "and more". (None, 0) when Claude staged nothing;
+    amendment): "Two changes were staged by Claude: renamed to “Call the plumber”, a note added." A row is one change, said in
+    the server's words, never its new text but a rename's new name, quoted (2026-12-11, `_rename_words`); at most CLAUDE_PARTS
+    phrases, then "and more". (None, 0) when Claude staged nothing;
     else the sentence and how many of the rows it names decide nothing (the read-back's "other staged changes" leaves
     those out)."""
     mine = [(k, e, m) for k, e, m in tray.read(w)["entries"] if m.get("origin") == "assistant"]
     answers = sum(1 for k, e, m in mine if str(m.get("decides") or "").startswith("f:") and k == m.get("decides"))
-    rows = [(_claude_words(k, e, m, today), not m.get("decides")) for k, e, m in mine
+    rows = [(_claude_words(k, e, m, today, name_said=True), not m.get("decides")) for k, e, m in mine
             if not (str(m.get("decides") or "").startswith("f:") and k == m.get("decides"))]       # a follow-up's answers: counted below (1f)
     rows = [(r, beside) for r, beside in rows if r] + ([([f"{_n(answers)} {SAID['w_answer_one' if answers == 1 else 'w_answer_n']}"], False)] if answers else [])
     if not rows:
@@ -1845,6 +1858,9 @@ EDIT_WORDS = {"name": "renamed", "context": "its text rewritten", "why_now": "wh
               "no_due": "its date removed", "note": "a note added", "remind": "a reminder {when}", "back": "its {field} left as it was",
               "waiting_on": "waiting on someone named", "no_waiting": "no longer waiting",
               "plan": "planned for {day}", "no_plan": "its plan cleared"}      # a plan's read-back; {day} is day_said's, never a model's
+EDIT_WORDS["name_to"] = "renamed to “{name}”"   # a rename read back with its new name (2026-12-11); {name} is `_rename_words`'
+RENAME_CAP = 60                          # characters of a new name said in "renamed to “…”" (as MANY_NAME_CAP for a task's name)
+RENAMED_TO = "renamed to “"              # how `_fit_parts` knows a rename said with its name
 FIELD_SAID = {"name": "name", "context": "text", "why_now": "why now", "project": "project", "effort": "effort", "hard": "firm date",
               "due": "date", "note": "note", "waiting_on": "waiting on", "plan": "plan",
               "who": "waiting on"}      # a field in plain words, for a refusal or a withdrawal; `who` is the Who row's key (`<id>:edit-who`),
@@ -2392,17 +2408,20 @@ def _fit_parts(words: list[str], cap: int | None = None) -> str:
     out = []
     for i, x in enumerate(words):
         last = i == len(words) - 1
+        if cap is not None and x.startswith(RENAMED_TO) and len(", ".join(out + [x] + ([] if last else [SAID["and_more"]]))) > cap:
+            x = EDIT_WORDS["name"]                                      # a new name too long for the line: "renamed", never dropped
         if i >= CLAUDE_PARTS or (cap is not None and len(", ".join(out + [x] + ([] if last else [SAID["and_more"]]))) > cap):
             return ", ".join(out + [SAID["and_more"]]) if out else SAID["and_more"]
         out.append(x)
     return ", ".join(out)
 
 
-def many_lines(conn, act: dict, today: date) -> tuple[list[tuple[str, list[str]]], bool]:
+def many_lines(conn, act: dict, today: date, name_said: bool = False) -> tuple[list[tuple[str, list[str]]], bool]:
     """Each task of one `edit_many` act with what it changes, in Factotum's own words: [(name, phrases)] in the act's order,
     built from the tray's rows that act wrote (its keys, still at its revision, origin `assistant`) and the fields it took back
     (`backs`), each task named as a list line names it (`spoken._task_name`, the stored name: a staged rename is never said as
-    the name), its changes `_claude_words`' phrases in focus_edit's order of fields (`_fit_parts` joins them). A task with
+    the name), its changes `_claude_words`' phrases in focus_edit's order of fields (`_fit_parts` joins them; with `name_said`,
+    as `many_said` passes it, a rename says its new name quoted; without, "renamed", as a take-back says it). A task with
     nothing left to say is left out. The flag: a named task came from someone else (its `source` is not the owner's own), so
     the words hold others' text. Reads only."""
     from .mcp_server import OWN_SOURCES
@@ -2414,7 +2433,7 @@ def many_lines(conn, act: dict, today: date) -> tuple[list[tuple[str, list[str]]
         if type(tid) is not int:
             continue
         mine = sorted((x for x in rows if x[1].get("task_id") == tid and x[0].split(":", 1)[0] == str(tid)), key=lambda x: _row_order(x[0]))
-        words = [speakable(x, 120, today) for k, e, m in mine for x in _claude_words(k, e, m, today)]
+        words = [speakable(x, 120, today) for k, e, m in mine for x in _claude_words(k, e, m, today, name_said)]
         words += [EDIT_WORDS["back"].format(field=FIELD_SAID[f]) for f in (act.get("backs") or {}).get(str(tid)) or [] if f in FIELD_SAID]
         words = [x for x in words if x]
         t = get_task(conn, tid)
@@ -2434,7 +2453,7 @@ def many_said(conn, act: dict, today: date) -> tuple[list[str], bool]:
     fast path's read-back, `aloud.assist.SAID["staged"]`); several `many_staged`, `many_one` for the first MANY_NAMED,
     `many_more` beyond, `many_end`. ([], False) for nothing left to say; the flag is `many_lines`'."""
     from .aloud import assist                                          # lazy: aloud.assist imports this module
-    lines, others = many_lines(conn, act, today)
+    lines, others = many_lines(conn, act, today, name_said=True)
     if not lines:
         return [], False
     replaced = [SAID["many_replaced"]] if act.get("replaced") is True else []
