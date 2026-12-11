@@ -371,7 +371,8 @@ def test_the_new_columns_and_the_turns_table_on_a_fresh_database(conn):
                      "audio_ms", "hear_ms", "act_ms",
                      "claude_ms", "first_ms", "run_id", "cost_usd", "said", "said_others", "presses", "screen_json",
                      "claude_mode", "named_json",     # moved on purpose (calendar edit and Talk, 2026-11-28): V3's fix round
-                     "fed_strangers"]                 # moved on purpose (calendar edit and Talk, 2026-11-28): V3's security round
+                     "fed_strangers",                 # moved on purpose (calendar edit and Talk, 2026-11-28): V3's security round
+                     "target_json", "clear_of_app"]   # moved on purpose (2026-12-11): the target fixed before reading, the app's own voice
     s, _ = _start(conn, "Desk")
     assert s["turn_seq"] == 0 and s["presses"] == 0 and s["question_json"] is None
 

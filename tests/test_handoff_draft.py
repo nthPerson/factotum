@@ -280,7 +280,7 @@ def test_handoff_tools_only_in_an_assist_able_session_with_handoff_on(db, cfg, t
     assert M.aloud_names(on.cfg, on.row(), connect(db)) == M.ASSISTANT_TOOLS + M.STATS_TOOLS + M.EDIT_TOOLS + M.HANDOFF_TOOLS
     both = hcfg(cfg, assistant__web__enabled=True)
     names = M.aloud_names(both, on.row(), connect(db))
-    assert names == M.ASSISTANT_TOOLS + M.STATS_TOOLS + M.EDIT_TOOLS + M.OUTSIDE_TOOLS + M.HANDOFF_TOOLS and len(names) == 39   # moved on purpose (calendar edit and Talk, 2026-11-28): 38 became 39
+    assert names == M.ASSISTANT_TOOLS + M.STATS_TOOLS + M.EDIT_TOOLS + M.OUTSIDE_TOOLS + M.HANDOFF_TOOLS and len(names) == 40   # moved on purpose (calendar edit and Talk, 2026-11-28): 38 became 39; (2026-12-11) + assistant_target: 40
     for bad in (True, "true", 1, None):                                            # only the boolean true is on
         c = copy.deepcopy(cfg)
         C.set_(c, "handoff.enabled", bad)

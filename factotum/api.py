@@ -2278,7 +2278,8 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
         seen: dict = {}                              # the session's mode and assist_ok, from open_turn's own read
         try:
             with _aloud_write():
-                t = aloud_session.open_turn(conn, sid, seq, s["front"], s["by"], s.get("audio_ms"), seen=seen)
+                t = aloud_session.open_turn(conn, sid, seq, s["front"], s["by"], s.get("audio_ms"), seen=seen,
+                                            after_ms=s.get("after_ms"))     # the app's own voice: kept on the row as clear or not
         except aloud_session.NotLive as nl:
             return _not_live(nl)
         staged = bool(seen.get("assist_ok"))         # a session started with a mode: its answers carry the extras
