@@ -63,7 +63,8 @@ class Stale(Exception):
 
 # A task card's batch: the one its accept stored, else (the accept's batch committed and the process ended before the card's
 # second write stored its id: stage 3's carried crash window) the newest batch made since that accept whose cause names the
-# card. Derived on every read, so the window is closed without writing anything.
+# card. Derived on every read, so the window is closed without writing anything. Since 2026-12-11 the accept stores the id in
+# the batch's own transaction, so only a row an older build left needs this.
 _BATCH = ("COALESCE(c.batch_id, CASE WHEN c.kind = 'task' AND c.state = 'accepted' THEN (SELECT MAX(b2.id) FROM batches b2 "
           "WHERE b2.created_at >= c.decided_at AND json_valid(b2.cause_json) AND json_extract(b2.cause_json, '$.card') = c.id) END)")
 _UNDONE = f"{_BATCH} IN (SELECT id FROM batches WHERE undone_at IS NOT NULL)"
@@ -286,9 +287,12 @@ def accept(conn, cfg: dict, card_id, *, how: str, rev: int, today, draft: dict |
     `card:<id>` with Source "Assistant", its fields the stored body checked against the allowlist again (`allowed`, at `now`,
     the owner's clock: a row other code wrote, or a reminder whose time has passed since, is cut back) with the owner's
     `draft` laid over it through `chat.clean_draft` (its links too); or, when a create of this card was undone, the `reopen` of
-    that dropped task with the draft as one `set`. The card's own write rides in the batch's transaction, compare-and-set on
-    `rev`. Commits. {"status": "made" | "reopened" | "already", "task_id", "batch_id", "card", "reminder_not_set"}:
-    `reminder_not_set` True when the card asked for a reminder this accept did not make (its time passed, or a reopen), said
+    that dropped task with the draft as one `set` and the card's reminder (still ahead) added again. The card's own write AND
+    its `batch_id` ride in the batch's transaction (`batches.apply`'s `before_commit`), compare-and-set on `rev`: a crash or an
+    error anywhere leaves the card waiting with no task, or accepted with its batch named; when every change is skipped
+    nothing is kept (ValueError, the card as it was). Commits. {"status": "made" | "reopened" | "already", "task_id",
+    "batch_id", "card", "reminder_not_set"}:
+    `reminder_not_set` True when the card asked for a reminder this accept did not make (its time passed, or "already"), said
     with WORDS["reminder_not_set"]; "already" (no batch) only when the card's task is open again by other means. Raises NoCard,
     Stale ("stale", "not_waiting"), ValueError; never writes an evidence row. `lock`: the API's commit_lock."""
     if how not in ("tap", "said"):
@@ -323,8 +327,10 @@ def accept(conn, cfg: dict, card_id, *, how: str, rev: int, today, draft: dict |
                     ch["reminders"] = rems
                 changes, status = [ch], "made"
             elif t[1] == "dropped" and t[2] == "undo":
+                armed = {r[0] for r in conn.execute("SELECT fire_at FROM reminders WHERE task_id = ? AND status IN ('pending', 'snoozed')", (t[0],))}
                 changes = [{"op": "reopen", "task_id": t[0]}] + ([{"op": "set", "task_id": t[0], "fields": over}] if over else []) + \
-                          [{"op": "link", "task_id": t[0], "fields": l} for l in (links or [])]
+                          [{"op": "link", "task_id": t[0], "fields": l} for l in (links or [])] + \
+                          [{"op": "add_reminder", "task_id": t[0], "fields": r} for r in rems if r.get("fire_at") not in armed]
                 status = "reopened"
             else:
                 changes, status = [], "already"
@@ -332,24 +338,37 @@ def accept(conn, cfg: dict, card_id, *, how: str, rev: int, today, draft: dict |
                              "WHERE id = ? AND rev = ?", (now_iso(), device, how, card_id, rev)).rowcount
             if n != 1:
                 raise Stale("stale")
-            not_set = dropped or (bool(rems) and status != "made")      # a reopen does not bring a reminder back
+            not_set = dropped or (bool(rems) and status == "already")   # a made or reopened task gets the card's reminder
             if not changes:
                 conn.commit()
                 return {"status": status, "task_id": t[0], "batch_id": None, "card": get(conn, card_id), "reminder_not_set": not_set}
         except Exception:
             conn.rollback()
             raise
-        res = batches.apply(conn, changes, "ui", today, cause={"card": card_id, "applied_by": how, "session": session_id})  # commits the card's write with it
-        tid = res["created"][0] if status == "made" and res.get("created") else (t[0] if t is not None else None)
-        if res["batch_id"] is None or tid is None:      # every change skipped: the card waits again, as it was
-            begin_write(conn)
-            conn.execute("UPDATE cards SET state = 'waiting', decided_at = NULL, decided_by = NULL, decided_how = NULL, rev = rev + 1 WHERE id = ?", (card_id,))
-            conn.commit()
-            raise ValueError(res["skipped"][0]["why"] if res.get("skipped") else "the task was not made")
-        begin_write(conn)
-        conn.execute("UPDATE cards SET batch_id = ? WHERE id = ?", (res["batch_id"], card_id))
-        conn.commit()
-        return {"status": status, "task_id": tid, "batch_id": res["batch_id"], "card": get(conn, card_id), "reminder_not_set": not_set}
+        made: dict = {}
+
+        def link(cur, batch_id, created, skipped):
+            made["tid"] = created[0] if status == "made" and created else (t[0] if t is not None else None)
+            made["why"] = skipped[0]["why"] if skipped else None
+            _link_batch(cur, card_id, batch_id, made["tid"])
+        try:
+            res = batches.apply(conn, changes, "ui", today, cause={"card": card_id, "applied_by": how, "session": session_id},
+                                before_commit=link)     # the card's write and its batch_id commit with the batch, or neither does
+        except _NotMade:
+            raise ValueError(made.get("why") or "the task was not made") from None
+        return {"status": status, "task_id": made["tid"], "batch_id": res["batch_id"], "card": get(conn, card_id), "reminder_not_set": not_set}
+
+
+class _NotMade(Exception):
+    """Every change of an accept was skipped: raised inside the batch's transaction so the card's write rolls back with it."""
+
+
+def _link_batch(cur, card_id: int, batch_id, tid) -> None:
+    """Inside the accept's batch, before its commit: the card names its batch. With no batch or no task (every change
+    skipped) nothing may be kept: _NotMade rolls the card's write back with the batch."""
+    if batch_id is None or tid is None:
+        raise _NotMade()
+    cur.execute("UPDATE cards SET batch_id = ? WHERE id = ?", (batch_id, card_id))
 
 
 def discard(w, card_id, *, how: str, rev: int, device=None) -> dict:
