@@ -68,26 +68,10 @@ curl -sk -X POST https://127.0.0.1:52000/mcp \
 A JSON-RPC result with `serverInfo` is a pass. Claude Code already reaches it through
 `mcp-remote`; Factotum's Python client (phase 4) uses the same URL and token.
 
-## 4. ntfy
+## 4. ntfy (removed)
 
-1. Install the ntfy app: iOS App Store "ntfy", Android Play Store or F-Droid "ntfy".
-2. Pick a topic name that cannot be guessed (on the public server a topic name is the only
-   secret): `echo "factotum-$(openssl rand -hex 5)"` → e.g. `factotum-7f3a9c2e1b`.
-3. In the app: Subscribe to topic → enter the name, server `https://ntfy.sh`. On iOS allow
-   notifications when asked.
-4. Optional: create an account at https://ntfy.sh/signup, Account → Access tokens → create one,
-   put it in `.env` as `NTFY_TOKEN`. Not required to publish to an unreserved topic; it raises
-   the rate limits and lets you reserve the topic on a paid tier.
-5. Put the topic in `config/factotum.yaml` under `notify.ntfy.topic` (or the Settings tab).
-6. ntfy is one of the choices in Settings → Notifications → "Send reminders to" (ntfy, The app,
-   Both); absent means ntfy. The app's own notifications are §19.
-
-Check:
-```bash
-curl -d "Factotum says hi" -H "Title: Test" -H "Click: https://factotum.nthperson.dev" ntfy.sh/<topic>
-```
-The phone should buzz within seconds. Facts that shaped the design: max delay 3 days, 250
-messages/day, up to 3 action buttons, 4 KB body, cancel by sequence id.
+ntfy was removed on 2026-12-11. The app's own notifications, set up in §19 (after the app is installed, §17), are the
+only way a reminder, the evening review nudge, "free now" and the public page's reminder go out; nothing is to be set up here.
 
 ## 5. Notion internal integration
 
@@ -237,13 +221,14 @@ providers: One-time PIN is enough → Add policy: name Owner, action Allow, Incl
 your three addresses → Save. Then App settings → enable "Instant Auth" is optional.
 
 Check: open https://factotum.nthperson.dev on the phone; you get the Access login, then the UI.
-The ntfy reminder actions are `view` links into this hostname, so the phone's browser session
-with Access is what authorises them. The reminder's Open opens the task itself (`/t/<id>`).
+A reminder notification's Done and Snooze are links into this hostname (`/r/<token>?a=…`), so the
+device's browser session with Access is what authorises them; a tap on the notification opens the task
+itself (`/t/<id>`). Never add `/r/*` or `/sw.js` to an Access bypass.
 
 ## 8. Secrets and the service
 
 ```bash
-cp .env.example .env && nano .env         # only what you switch on: NOTION_TOKEN, MAILBIRD_TOKEN, NTFY_TOKEN, CANVAS_TOKEN, IMAP_*, SMTP_* (or leave empty to reuse IMAP)
+cp .env.example .env && nano .env         # only what you switch on: NOTION_TOKEN, MAILBIRD_TOKEN, CANVAS_TOKEN, IMAP_*, SMTP_* (or leave empty to reuse IMAP)
 cp config/factotum.example.yaml config/factotum.yaml   # then replace the placeholders and switch on what you set up
 .venv/bin/python -m factotum effective     # what is in force and where each value comes from (§18)
 sudo cp deploy/factotum.service /etc/systemd/system/
@@ -585,9 +570,10 @@ from: `settings` (the Settings tab froze it into the database; it wins over the 
 `machine` (the time zone, taken from this computer), `default` (the code's) or `unset`. It only reads:
 the config file, and the database opened so it cannot write (`query_only`; never created, never
 migrated), and it leaves no `-wal` / `-shm` file beside it. `.env` is read only to find those
-two, and no `.env` value is printed. Three values (the ntfy topic, the brief's address, the calendar id)
-show as `set #<two hex characters>` or `empty`: enough to see that a value changed between two runs, too
-few to find it from (a topic of `factotum-` and eight random hex characters cannot be found by trying them).
+two, and no `.env` value is printed. Two values (the brief's address, the calendar id) show as
+`set #<two hex characters>` or `empty`: enough to see that a value changed between two runs, too few to
+find it from. An ntfy topic an old file still holds (ntfy was removed on 2026-12-11) is never listed, and
+named outright (`effective notify.ntfy.topic`) it is masked the same way.
 `--as-before` reads absent keys the way the code did before 2026-11-10, when four switches (the
 morning brief, the planner, the automatic summary, the Notion notes) were on whenever the key was missing,
 and ripples and filing did not exist (so they read off there).
@@ -3660,10 +3646,63 @@ owner: the check by his own voice below.
 must print nothing), `git -C "$CHECKOUT" reset --hard <the deployed commit>` (the commit the service ran before this release), then end the service's main PID on the guarded line. **Nothing is restored**: this release made no
 table, no column and no setting, and a change it staged is an ordinary tray row of origin `assistant` that every earlier build reads and applies. A live session ends at the restart.
 
+**This release: the December backlog round (built 2026-12-11, integration branch `backlog-dec`; the owner's order of 2026-12-10; deployed: TO BE FILLED IN BY THE LEAD).**
+Six pieces of work in one release. (1) **ntfy is removed**: the app's own notifications are the one way a reminder, "Task-N is free now", the
+evening review nudge and the public page's reminder go out, and a failed recording's alert goes to the app, else to the brief's address (§19;
+SPEC §10). (2) **A Claude run the service's end cut short** leaves one failed `runs` row at the next start, counted by the day's bounds
+(`claude/marks.py`, SPEC §13). (3) **The target fixed before reading, and the app's own voice**: in Talk a task named by its name in the sentence
+that asks for a reading can be changed after the reading (`assistant_target`), and a spoken task number counts after others' words only when the
+sentence was typed or began clear of the app's last clip (SPEC §5; design `docs/superpowers/specs/2026-12-02-named-task-after-reading-design.md` §7).
+(4) **The rename read-back**: a rename Claude staged is read back "renamed to “…”" (SPEC §15). (5) **Cards**: an accept and its batch commit
+together, and a reopen after History's undo sets the card's reminder again. (6) **The Plaud trigger** never takes a recording that is spoken for
+by its keyword fallback (SPEC §6); and **the hand-off wrapper** keeps a launch whose `systemd-run` passed its bound and exits 1, never "Nothing
+ran" (W1). **What ships:** code, the page (`app.js`: Settings → Notifications), `prompts/assistant.md` (one line), `tools/factotum-handoff` and the
+ops skill (`skills/factotum-ops/SKILL.md`). **The migration is additive**: the table `runs_open` and the columns `aloud_turns.target_json` and
+`aloud_turns.clear_of_app` are made at the start, no data changes, `PRAGMA user_version` stays 3, no backup is needed by the code (the habit's
+backup only), and `__main__._not_migrated` names up to thirty-five. **There is no new Settings key**; three are gone (`notify.provider`,
+`notify.ntfy.enabled`, `notify.ntfy.topic`), and what an older install left of them is ignored. **No new paid run kind.** `assistant_target` is
+`assistant_only` and `skill_only`, so no connector's tool list changed; the ops skill changed, so its zip is uploaded again (below). The page
+reloads and a live voice session ends at the restart.
+
+**Before the deploy.** The usual two checks: no Claude run in flight (`ps -eo pid,args | grep '[c]laude -p'`, ONE look; a run of the build
+before is not marked, so one cut by this restart leaves no row) and no local hand-off live (`curl -s http://127.0.0.1:8750/api/handoff/live`
+lists none) unless linger has been seen; and a backup through the backup API (the source opened read-only) into `data/backups/`, checked to open
+at version 3. And one look at Settings → Notifications: at least one device is listed under "Devices with notifications on" (from the release
+on, a reminder with no device waits and is not sent anywhere else). The backup as made: TO BE FILLED IN BY THE LEAD. The whole suite on the
+reviewed commit: TO BE FILLED IN BY THE LEAD.
+
+**The deploy.** The migration is additive, so no stop-first rule. The one guarded line of "The deploy, step by step" (the merge of branch
+`backlog-dec` pinned to the reviewed commit `<the reviewed commit>`, its full SHA, never the branch name, and the restart on ONE guarded line,
+written out above for "This release: hand-off approval" and used as it stands for the release sections since) is a step to be run as it stands,
+at the owner's word. `CHECKOUT` is the main checkout the service runs from and `DB=$CHECKOUT/data/factotum.db`; check that the main checkout is
+clean and at the deployed commit and that the reviewed commit follows it, then run the line. The reviewed commit, the time and the checks as
+seen: TO BE FILLED IN BY THE LEAD.
+
+**After the deploy** (all GETs; nothing writes):
+
+- `systemctl show -p MainPID -p NRestarts -p ActiveState factotum`: a new PID, `NRestarts` one higher, `active`, the same PID 20 s later; `journalctl -u factotum -n 30 --no-pager`: "Application startup complete" and no `Traceback` (a line "factotum: N Claude run(s) ended by the last restart recorded as failed" is expected only when a marked run was cut, so not at this first start).
+- `/home/robert/factotum/.venv/bin/python -c "import sqlite3;c=sqlite3.connect('file:$DB?mode=ro',uri=True);print(c.execute('pragma user_version').fetchone()[0], c.execute(\"select count(*) from sqlite_master where name='runs_open'\").fetchone()[0])"` prints `3 1` (the version unchanged, the new table there); and `curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8750<route>` prints `200` for `/api/review`, `/api/review/pass/now`, `/api/tray`, `/api/aloud`, `/api/voice/guide`, `/api/push`, `/api/settings` and `/`.
+- `curl -s http://127.0.0.1:8750/api/push` has no `provider` key, and Settings → Notifications shows this device, "Devices with notifications on" and the count on the app icon, with no "Send reminders to" and no ntfy switch.
+- `git -C "$CHECKOUT" show HEAD:prompts/assistant.md | grep -c 'call `assistant_target` first'` prints `1` (the prompt the next Claude process reads).
+- A reminder still arrives on the phone: set one a few minutes ahead on a task you can spare; it arrives as the app's notification, and Done / Snooze work as before.
+
+**Back out** if something is wrong after the start. ONE step FIRST: no Claude run in flight (`ps -eo pid,args | grep '[c]laude -p'`, one look). THEN the previous commit and a restart: `git -C "$CHECKOUT" status --porcelain` (it
+must print nothing), `git -C "$CHECKOUT" reset --hard <the deployed commit>` (the commit the service ran before this release), then end the service's main PID on the guarded line. **Nothing is restored**: the old code
+runs on the new table and columns and reads none of them (nothing in it reads `target_json` or `clear_of_app`; a mark left in `runs_open` waits there until this release starts again and settles it). Back on the old build,
+reminders go where its "Send reminders to" says, which is ntfy when that key is absent: set it to The app in Settings → Notifications if ntfy was given up meanwhile. A live session ends at the restart.
+
+**FOR THE OWNER, after the deploy.**
+1. **Upload the rebuilt ops skill.** Its zip in `dist/skills/` is rebuilt by the lead; upload it again under Settings → Capabilities → Skills in claude.ai / Claude Desktop (§14: "After a deploy that changes `skills/`").
+2. **Optional, on each of his three machines: install the hand-off wrapper again** (§26, step 1: copy the repository's `tools/factotum-handoff` to `~/.local/bin/factotum-handoff`). Its version stays "2"; until a machine has the new copy it keeps the old behaviour (a `systemd-run` that passes its bound is still said as "It did not start. Nothing ran.").
+3. **Optional: delete what ntfy left.** In `config/factotum.yaml`: the `notify.ntfy:` block (`enabled`, `server`, `topic`, `tap_opens_app`) and a `notify.provider:` line; in `.env`: `NTFY_TOKEN`; the ntfy app on the phone. Settings rows of `notify.provider`, `notify.ntfy.enabled` and `notify.ntfy.topic` stay in the database unread. Nothing needs deleting: Factotum ignores them all.
+
 ## 19. Notifications from the app
 
-Factotum can send reminders and the evening review nudge as its own notifications, to every device
-where they were turned on; a tap opens the task they are about (SPEC §10). ntfy stays available.
+Factotum sends reminders, "Task-N is free now", the evening review nudge and the public page's reminder
+as its own notifications, to every device where they were turned on; a tap opens the task they are about
+(SPEC §10). Since ntfy was removed (2026-12-11) this is the only way they go out: with no device turned on,
+a reminder waits (it is not marked sent) and the review nudge's Log line says "nothing delivered: the app has
+no device that took it". A failed recording's alert goes to the app too, else to the brief's address.
 
 **Turning them on.**
 - **Desktop (Chrome, Edge, Firefox):** Settings → Notifications → "Turn on notifications on this
@@ -3676,10 +3715,11 @@ where they were turned on; a tap opens the task they are about (SPEC §10). ntfy
 Each device is turned on separately and is listed under "Devices with notifications on", where any
 other device can be removed.
 
-**Choosing where reminders go.** Settings → Notifications → "Send reminders to": ntfy, The app or
-Both. ntfy stays available and unchanged, and an existing setup keeps ntfy until this is changed
-(the key `notify.provider` is absent, which means ntfy). To move fully to the app: choose The app,
-check that a test arrives on each device, then the ntfy app may be removed.
+**Where reminders go.** To the app only (until 2026-12-11 Settings → Notifications had "Send reminders
+to": ntfy, The app or Both). A `notify.ntfy:` block or a `notify.provider:` line left in
+`config/factotum.yaml`, the Settings rows of `notify.provider`, `notify.ntfy.enabled` and
+`notify.ntfy.topic`, and `NTFY_TOKEN` in `.env` are ignored and may be deleted; the ntfy app on the
+phone may be removed.
 
 **Where the key lives.** The server's key pair is `push-keys.json` beside the database (with the
 default database, in `data/`), mode 0600, made the first time the page asks for it (`GET /api/push`,
@@ -3723,7 +3763,7 @@ the declarative display on an iPhone, the notification icon behind the sign-in, 
 5. After the sign-in has expired (or in a private window signed out), Done opens the task page and
    "Sign in again" shows.
 6. Two devices both get a reminder; Remove on one stops it there only.
-7. "Both": ntfy behaves exactly as before and the app also gets it.
+7. (Removed 2026-12-11 with ntfy: "Both".)
 8. The review nudge opens Review.
 9. The icon on the notification (it sits behind the sign-in and may show a generic one).
 10. Delete the app from the iPhone: after the next reminder its row is gone from the devices list.
