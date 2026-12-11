@@ -259,10 +259,16 @@ def test_the_sessions_process_lists_only_factotums_tools(db, cfg):
     # the base moved on purpose (task stats 1b): d053d29 added the tagging run kind's budget, timeout and model lines to runner.py's three
     # tables and nothing else (git diff b95b2db d053d29 -- factotum/claude/runner.py shows those three lines only); and again (task stats
     # 2): ffa918a added the highlight run kind's three lines and nothing else (git diff d053d29 ffa918a -- the same two files)
-    out = subprocess.run(["git", "diff", "--stat", "ffa918a", "--", "tests/test_runner_kept.py", "factotum/claude/runner.py"], cwd=ROOT,
+    # and moved on purpose again (the December backlog, a run marked before it starts, claude/marks.py): runner.py's `run` and
+    # `Usage` changed, so the file is compared from its kept-open section on (kept_init_ok and KeptOpen), the tests whole
+    out = subprocess.run(["git", "diff", "--stat", "ffa918a", "--", "tests/test_runner_kept.py"], cwd=ROOT,
                          capture_output=True, text=True, timeout=30)
     if out.returncode == 0:
-        assert out.stdout.strip() == ""                                            # kept_init_ok and its tests unedited
+        assert out.stdout.strip() == ""                                            # kept_init_ok's tests unedited
+        old = subprocess.run(["git", "show", "ffa918a:factotum/claude/runner.py"], cwd=ROOT, capture_output=True, text=True, timeout=30)
+        cut = "# --- one process kept open for a session"
+        now = (ROOT / "factotum" / "claude" / "runner.py").read_text()
+        assert old.returncode == 0 and cut in old.stdout and old.stdout[old.stdout.index(cut):] == now[now.index(cut):]   # kept_init_ok unedited
 
 
 # --- the local route against the real wrapper ---------------------------------------------------------------------------

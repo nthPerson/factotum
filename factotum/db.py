@@ -385,6 +385,11 @@ CREATE TABLE IF NOT EXISTS calendar_events (       -- Google Calendar events kep
   self_status TEXT, link TEXT, seen_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_calendar_events_start ON calendar_events(start_at);
+CREATE TABLE IF NOT EXISTS runs_open (             -- a Claude run in flight, written before its process starts (claude/marks.py); deleted with
+  id INTEGER PRIMARY KEY AUTOINCREMENT,            -- its `runs` row, or made one failed row at the service's next start once its process is gone
+  kind TEXT NOT NULL, started_at TEXT NOT NULL, budget_usd REAL, model TEXT, session TEXT,
+  pid INTEGER NOT NULL, boot_id TEXT, proc_start TEXT
+);
 """
 
 TASK_FIELDS = [
@@ -681,6 +686,7 @@ def log_run(conn: sqlite3.Connection, kind: str, duration_ms: int, *, ok: bool, 
     by attribute so db imports nothing from the runner), and the automations (cost 0) so the Log tab shows
     what ran. `claude` says a Claude process really ran; left None it is true when usage came or cost > 0.
     A usage with `known` False (the run ended without reporting any) stores its model and NULL counts, never 0.
+    A usage that carries the run's mark (`claude/marks.py`) has it deleted here, in the same transaction as the row.
     The caller commits."""
     if claude is None:
         claude = usage is not None or cost_usd > 0
@@ -690,6 +696,9 @@ def log_run(conn: sqlite3.Connection, kind: str, duration_ms: int, *, ok: bool, 
     cur = conn.execute("INSERT INTO runs (kind, started_at, duration_ms, cost_usd, ok, summary, error, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, turns, api_ms, session, claude)"
                        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                        (kind, started_at or now_iso(), duration_ms, cost_usd, 1 if ok else 0, summary, error, *u, session, 1 if claude else 0))
+    if getattr(usage, "mark", None) is not None:
+        from .claude import marks
+        marks.close(conn, usage.mark)
     return int(cur.lastrowid)
 
 

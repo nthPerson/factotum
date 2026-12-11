@@ -500,9 +500,11 @@ def _capped(conn, cfg: dict, now_utc: datetime) -> bool:
 
 def _row_cost(r, budget: float) -> float:
     """What a `runs` row of a tagging run counts toward the day: its cost; a failed row with no cost whose error says
-    timeout or budget counts the whole budget (the runner cannot know what a killed run cost)."""
+    timeout, budget or restart (a run the service's end cut short, `claude/marks.py`) counts the whole budget (the runner
+    cannot know what a killed run cost)."""
+    from .claude import marks
     cost = float(r["cost_usd"] or 0)
-    if not r["ok"] and cost <= 0 and str(r["error"] or "").startswith(("timeout", "budget")):
+    if not r["ok"] and cost <= 0 and str(r["error"] or "").startswith(("timeout", "budget", marks.PREFIX)):
         return budget
     return cost
 

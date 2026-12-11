@@ -24,10 +24,11 @@ import signal
 import subprocess
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from .. import config as C
+from . import marks
 
 DEFAULT_TIMEOUT_S = 600
 DEFAULT_BUDGET_USD = 1.0
@@ -63,6 +64,7 @@ class Usage:
     turns: int = 0
     api_ms: int = 0
     known: bool = True     # False: the run ended without an envelope that reports usage (a timeout, a crash), so its tokens and cost are unknown, not 0
+    mark: int | None = field(default=None, compare=False)   # the run's `runs_open` row (marks.py): `db.log_run` deletes it with the run's row
 
 
 def _num(v) -> float:
@@ -233,8 +235,17 @@ def run(cfg: dict, kind: str, prompt: str, *, allowed_tools: list[str] | tuple[s
     asked = _asked(cfg, kind, model)
     cmd = command(cfg, kind, allowed_tools, mcp_servers=mcp_servers, resume=resume, tools=tools, stream=on_event is not None,
                   model=model, budget_usd=budget_usd)
-    if on_event is not None:
-        return _run_stream(cmd, prompt, cwd, timeout_s, on_event, popen_, _env(workdir), asked)
+    mark = marks.opened(kind, _flag(cmd, "--max-budget-usd"), asked)     # before the child starts (a restart leaves it behind)
+    try:
+        res = _run_stream(cmd, prompt, cwd, timeout_s, on_event, popen_, _env(workdir), asked) if on_event is not None else \
+            _run_json(cmd, prompt, cwd, timeout_s, exec_, workdir, asked)
+    except BaseException:
+        marks.drop(mark)
+        raise
+    return marks.attach(res, mark)
+
+
+def _run_json(cmd: list[str], prompt: str, cwd: str | None, timeout_s: int, exec_, workdir, asked: str) -> RunResult:
     try:
         res = exec_(cmd, input=prompt, capture_output=True, text=True, timeout=timeout_s, cwd=cwd, env=_env(workdir))
     except subprocess.TimeoutExpired:

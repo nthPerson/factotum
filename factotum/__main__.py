@@ -1630,6 +1630,11 @@ def main(argv: list[str] | None = None) -> int:
     elif a.cmd == "serve":
         import uvicorn
         from .api import create_app
+        from .claude import marks
+        settled = marks.settle(conn)                 # a run the last end of the service cut short becomes its failed row
+        if settled:
+            print(f"factotum: {settled} Claude run{'s' if settled != 1 else ''} ended by the last restart recorded as failed", file=sys.stderr)
+        marks.mark_into(C.db_path())                 # from here on, every Claude run of this process is marked before it starts
         if a.no_claude:
             no_claude(cfg)
         app = create_app(cfg)
