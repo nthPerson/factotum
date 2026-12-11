@@ -397,3 +397,12 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
   the stamp, with the settle guard's exceptions (`rvSettles`: the moves, the list, "Show how it would be read"). Link… (`data-lways`) and Remove (`data-lunstage`) are not `[data-opt]` and are never held. While the answer
   is on its way the staged line is "Staged · staging…" with no label and no Remove (the page's provisional row is not the server's). Tests: `tests/test_link_question_page.py::test_a_double_click_after_a_link_answer_never_lands_on_a_decision`,
   `::test_the_staged_line_says_nothing_of_a_row_still_on_its_way`.
+- **Settings → Notifications is this device's switch, the devices list and the icon's count; nothing names ntfy** (2026-12-11, ntfy removed;
+  `renderSettings`, `pushDeviceHtml`, `pushDevicesHtml`, `reviewPushOn`): the section draws this device's subscription ("Notifications are on for this
+  device." with Send a test and Turn off), "Devices with notifications on" and `notify.app.badge`; the "Send reminders to" select
+  (`notify.provider`), the "ntfy push" switch with its topic and the hint "Reminders go to ntfy only at the moment …" are gone. The review time
+  stays in its own row above. `reviewPushOn` (the header's "Review at" pill, `#remind`) depends only on a device existing (`pushInfo.devices`), and
+  `pushInfo` no longer carries `provider`. The two removed lines of `renderSettings` are declared in `tests/test_aloud_page_parity.py` `GLUE_EDITS`'
+  `renderSettings` entry, with their reason (they read only Settings keys and name no part of the controller). Tests:
+  `tests/test_settings_nav.py::test_settings_comes_in_its_sections_with_every_control_kept` (its section check now names `notify.app.badge`),
+  `tests/test_aloud_page_parity.py`.

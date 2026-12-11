@@ -160,7 +160,8 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
 - **`taking_on` reads the whole batch, so a Later is not taking a task on** (2026-11-26, the Task 1 review's one critical finding;
   `definitions.taking_on(field, new, *, beside, source)`): a real Later writes `snoozed_until` and `last_reviewed_at` in one batch, so the engine
   passes every other field of that batch as `beside` and its source as `source`; a Keep alone counts, long-term only to 1, a reminder not from
-  `ntfy`. A caller that passes neither reads a Later as taking the task on
+  `ntfy` (the batch source a notification's Snooze writes, `reminders.SOURCE`, kept under that name when ntfy was removed on 2026-12-11, so old
+  rows and new read the same; `definitions.NOT_TAKING_ON_REMINDER`). A caller that passes neither reads a Later as taking the task on
   (`tests/test_stats_rules.py::test_commitment_table`, `::test_owner_dated_table`).
 - **Acts count before the close that is JUDGED, not the first** (2026-11-26, ruling R5; `stats.facts`, `definitions.owner_dated`): the final non-void
   close by change id; a reopen and a Keep after it are his acts; the close's own rows are never acts. A date he only heard and then moved after it

@@ -47,7 +47,12 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
 - **Whether a whole-suite run is on is ONE look, never a wait loop** (2026-11-24): `ps -eo pid,args | grep -E "[p]ython3? .*/pytest .* -n 8"`,
   read by eye. A `while … grep pytest …; do sleep …; done` whose own command line names pytest (it runs the suite after the wait)
   finds itself every time and never ends.
-- **`__main__._not_migrated` names the first TWENTY-FOUR missing items** (task stats 1b, 2026-11-27, `missing[:24]`: a bb3ab54 file's first twenty-four are
+- **`__main__._not_migrated` names the first THIRTY-FIVE missing items** (2026-12-11, `missing[:35]`: the table `runs_open` and the two columns
+  `aloud_turns.target_json` and `aloud_turns.clear_of_app` are new, and with thirty-two the message for an old file lost the last of them; the
+  numbers between were twenty-six, twenty-seven, twenty-eight and thirty-two, each in its bullet in core.md). The exact message is pinned by
+  `tests/test_holding_cards.py::test_the_read_only_commands_name_cards_on_a_file_from_before_stage_3` and the table sets of `test_handoff_schema.py`,
+  `test_assist_schema.py` and `test_holding_cards.py` gained `runs_open` on purpose; `tests/test_run_marks.py::test_an_older_database_gains_the_table_and_read_only_commands_name_it`.
+  Before that, TWENTY-FOUR (task stats 1b, 2026-11-27, `missing[:24]`: a bb3ab54 file's first twenty-four are
   its nine tables, the eight stats tables, `assistant_stats`, the four tags tables, then `chat_messages.about` and `aloud_sessions.mode`; before that
   TWENTY, task stats 1v, `missing[:20]`,
   `tests/test_stats_voice.py::test_not_migrated_names_the_new_table`: a bb3ab54 file's first twenty are its nine tables, the eight stats tables,
@@ -73,6 +78,16 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
 - **The service runs from the main working copy and serves `factotum/web/` from disk** (2026-11-19): a commit to `main`
   changes the page the owner has open at its next reload, under the old Python still running. Feature work that touches the
   page is built in a `.worktrees/` branch and merged at a deploy, never committed to `main` while the old Python is running.
+- **A test that needs an API route's "today" fixes the owner's day with `reminders.local_now`; a fixed literal date fed to a route that reads the
+  real clock is a date bomb** (2026-12-11): the three Review group-route tests failed from about 2026-12-09 because their tasks carry fixed
+  2026-11-18 dates while the route read the real today. `tests/test_review_groups.py::owners_day(monkeypatch)` sets `reminders.local_now` to that
+  day at 09:00, as `tests/screen_helpers.py` does; the helper `new()` was not changed, because the protected `tests/review_parity.py` and
+  `tests/review_said.py` share it. Pinned by `tests/test_review_groups.py::test_the_group_route`,
+  `::test_keep_all_through_the_decide_route_and_each_member_taken_back_alone` and
+  `tests/test_aloud_session.py::test_the_group_route_presses`. Possible later date bombs of the same kind are listed in OPEN_POINTS.
+- **No test marks Claude runs unless it asks to** (2026-12-11; `tests/conftest.py::_no_marks`, autouse): `claude/marks.py` keeps the database it
+  marks in as one value for the whole process (`marks.mark_into`, set only by `serve`), so the fixture starts it unset in every test and puts it
+  back after; a test of the marks sets it itself (`tests/test_run_marks.py`).
 
 
 ## Gotchas carried over from plaud-sync (dates are when they were learned)
@@ -128,8 +143,6 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
   `sqlite3.Connection.backup` (or `VACUUM INTO`), never `cp`; a copy made the wrong way shows
   "No open tasks" and sends you chasing a UI bug.
 - **`nvidia-smi` lists no compute processes under WSL2** (2026-11-21, measured in stage 5): a "GPU empty" check proves nothing here; check a speech worker, a `claude` child or a leftover by PID (`ps`, `/proc/<pid>`).
-- **ntfy.sh caps delay at 3 days and 250 messages/day.** The service owns the reminder
-  schedule and publishes at fire time; never hand ntfy a far-future delay.
 - **An iPhone whose Safari is set to deny the microphone refuses it without asking, in the Home Screen app
   too** (2026-11-26): Settings → Apps → Safari → Microphone on Deny made Talk say "The microphone was refused"
   with no prompt in a Safari tab and in the Home Screen app (installed from Safari or from Edge: both run on

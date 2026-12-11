@@ -8,7 +8,7 @@ commitments, reading email context, drafting replies); Python does every write.
 - **SPEC.md** — the full design: why, principles, architecture, data model, lifecycle rules,
   inputs, outputs, Claude runs, UI, reminders, deployment, migration, build order.
 - **docs/SETUP.md** — getting a machine ready: WSL2 + systemd, Plaud CLI, Mailbird MCP,
-  Cloudflare tunnel + Access, ntfy, Notion integration, Google Calendar credentials.
+  Cloudflare tunnel + Access, the app's notifications, Notion integration, Google Calendar credentials.
 - **REPO_RETIREMENT_AND_NEW_REPO_INITIALIZATION.md** — how this repo takes over from
   `nthPerson/plaud-sync`, phase by phase.
 
@@ -16,7 +16,7 @@ commitments, reading email context, drafting replies); Python does every write.
 
 All six phases are built (SPEC.md §14): store, scoring, lifecycle, the one-time Notion import with
 its dry-run report, undoable batches, the command grammar, the API and the tabs; the automations
-(ntfy reminders with action buttons, the daily review push, the expire pass, the morning brief
+(reminders with action buttons, the daily review push, the expire pass, the morning brief
 over SMTP, the Google Calendar, Canvas, mail and Notion-mirror sweeps); the Plaud port (IMAP
 trigger, `plaud` CLI fetch, one headless Claude run per recording whose JSON Python applies); the
 mail sweep over Mailbird's MCP (read-only: replies flip Waiting tasks, sent mail closes reply
@@ -37,8 +37,8 @@ Since 2026-11-11 tasks can be linked: a step is part of a goal, a task waits on 
 the same task and merge. Links show as badges, order Today and come from you (by hand, in a recording, in
 Chat) or as suggestions you confirm. When a linked task is closed or changes, a ripple (one light Claude run,
 about 3 cents) brings the tasks linked to it up to date, every rewrite undoable from History. The page
-installs as an app on a phone or a desktop, updates itself, and can send reminders and the review nudge
-as its own notifications (beside or instead of ntfy), with the Review count on its icon.
+installs as an app on a phone or a desktop, updates itself, and sends reminders and the review nudge
+as its own notifications (the only sender since ntfy was removed on 2026-12-11), with the Review count on its icon.
 
 ## Quick start
 
@@ -79,7 +79,7 @@ factotum/            the service
   batches.py         the one write path, with undo
   api.py             FastAPI routes + static UI + /r/<token> reminder actions
   scheduler.py       the 30 s tick: reminders, review push, expire, brief, calendar sweep
-  reminders.py       firing, repeats, action tokens        notify.py  ntfy publisher
+  reminders.py       firing, repeats, action tokens        app_push.py  the app's own notifications
   brief.py           the morning brief (SMTP)              gcal.py    Google Calendar auth, events, sweep
   importers/         notion_tasks.py (one-time migration)
   sinks/             notion_mirror.py (one-way task mirror)

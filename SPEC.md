@@ -7,7 +7,7 @@ Status: **approved by Robert 2026-11-01**; phase 1 scaffolded in this repo.
 Factotum replaces the three Claude-driven loops in plaud-sync (`plaud_watcher.py`,
 `planner.py`, the email command channel) with one service that owns the task list, runs on
 **mf-pc (Windows 11, WSL2 with systemd, always on)**, is used through a **web UI behind
-Cloudflare Access**, and reminds through **ntfy**. Notion stops being the task store and becomes
+Cloudflare Access**, and reminds through **the installed app's own notifications** (ntfy until it was removed on 2026-12-11). Notion stops being the task store and becomes
 an optional records sink. Claude stays in the loop for judgment only; every write is Python.
 
 It is also meant to be **handed to someone else**: everything person-specific lives in
@@ -86,12 +86,12 @@ Four causes, none of them the user's discipline:
  │  │   canvas/     Canvas API                                            │  │
  │  │   calendar/   Google Calendar (OAuth desktop client or service acct)│  │
  │  │   claude/     runner for `claude -p` (stream-json, allowlists)      │  │
- │  │   notify/     ntfy publisher + reminder scheduler + morning brief   │  │
+ │  │   notify/     app push (Web Push) + reminder scheduler + brief      │  │
  │  │   sinks/      Notion REST (notes; optional task mirror)             │  │
  │  │   mcp/        `factotum mcp` — stdio server exposing tasks_query    │  │
  │  └────────────────────────────────────────────────────────────────────┘  │
  └──────────────────────────────────────────────────────────────────────────┘
-          │ ntfy.sh (private topic)            │ Notion API         │ Google Calendar API
+          │ Web Push (the app's devices)       │ Notion API         │ Google Calendar API
           ▼                                    ▼                    ▼
        phone / laptop                      notes DB, project dashboards
 ```
@@ -138,6 +138,7 @@ tasks(id, name, project, area, status,            -- open|done|dropped|faded|lap
       neighbours_seen_at)          -- stamped when the task is opened or a Review decision is made; "a linked task changed" is measured from it
 reminders(id, task_id, fire_at, label, repeat, status, ntfy_seq, token, created_by)
           -- repeat: NULL|daily|weekdays|weekly|monthly; status: pending|sent|snoozed|done|cancelled
+          -- ntfy_seq: ntfy's message id, no longer written since ntfy was removed (2026-12-11); the column stays
 links(id, task_id, kind, ref, label, account, created_at, last_seen_at)
           -- kind: plaud_note|notion_page|canvas|mail_thread|mail_message|calendar|slack_message|...
           -- (outside things only: `task` is no longer a kind; migration 1 converted those rows)
@@ -334,7 +335,11 @@ no label, no repeat; nothing else: no counterpart, waiting_on, context, effort, 
 keyed `card:<id>`, Source "Assistant", its fields the stored body checked against the allowlist AGAIN at the accept's now (a
 reminder whose time has passed is dropped and the answer carries `reminder_not_set`, said "The reminder was not set."), with
 the owner's own `draft` (the page's Edit) through `chat.clean_draft`; after History's undo of that batch the card reads
-waiting again and a second accept reopens the dropped task. Discarding writes the card only. Either can be taken back once
+waiting again and a second accept reopens the dropped task and (since 2026-12-11) sets the card's reminder again when it is
+still ahead and the task holds no such reminder pending or snoozed. The card's accepted write and its `batch_id` commit in the
+batch's own transaction (since 2026-12-11, `batches.apply(before_commit=)`, `cards._link_batch`): a crash or an error leaves the
+card waiting with no task, or accepted with its batch named; when every change is skipped nothing is kept and the card's `rev` is
+unchanged. Discarding writes the card only. Either can be taken back once
 (`cards.undo_decision`, rev + 1 on both paths; an accepted card's task changed since the accept is not dropped: the routes
 and the voice answer `changed`, "Undo it in its History."). A waiting card expires after 30 days (`decided_by` "expiry") and a
 decided one is deleted after `assistant.cards.keep_days` (file only, 90 in the three YAML files; not a Settings key), by the
@@ -475,8 +480,8 @@ git checkout of his can be named, and the folders, a machine's on / off switch a
   the server keeps the point only when it is on the P-256 curve. The stored passkey DECIDES NOTHING: it lets the page name the
   credentials to ask for (those both Factotum and the machine's `describe` know, else every stored one) and show the `approve` block to
   paste, and gives `approved_by` a label. Removing one in Settings changes nothing a machine checks.
-- *The notification* (`handoff.approval_notice`): when the machine answered a challenge, one push to every subscribed device whatever
-  `notify.provider` says, on a connection of its own outside every lock: the title "Approve a hand-off?", the body "{machine} ·
+- *The notification* (`handoff.approval_notice`): when the machine answered a challenge, one push to every subscribed device (the
+  app's notifications are the one sender since 2026-12-11), on a connection of its own outside every lock: the title "Approve a hand-off?", the body "{machine} ·
   {repository} · {may}", the card's address `/c/<id>`, NO button (the approval needs the page), urgency high, the tag `ho-<request
   number>` (short, as Apple's push service accepts: section 10 of the design), kept as long as the request waits (its seconds to the
   expiry, at least 60, at most 3600). A failure is one `runs` row `handoff-push` and never the send's.
@@ -795,6 +800,16 @@ column on any table, no migration, `user_version` stays 3, no backup; the build 
   response). The title is someone else's text: drawn through `esc()`, never written to a log. It is written only by `gcal.store` and `gcal.prune`
   (`tests/test_calendar_events.py::test_only_gcal_writes_calendar_events`) and no Review module names it (`::test_no_review_module_names_calendar_events`). `state.calendar.kept` (`gcal.KEPT_KEY`, a `settings`
   row, `{"from", "to"}`) says which days the wide fetch has kept.
+
+**The December backlog round** (built 2026-12-11). One additive table and two additive columns, no change to data, `user_version` stays 3, no
+backup; `__main__._not_migrated` names up to thirty-five missing things, so an older file names all three; the build before runs on them and reads none.
+- `runs_open` (`id`, `kind`, `started_at`, `budget_usd`, `model`, `session`, `pid`, `boot_id`, `proc_start`): a Claude run in flight, written before
+  its process starts and deleted with its `runs` row, or made one failed row at the service's next start once its process is gone (§13, "A run the
+  service's end cut short"; `claude/marks.py`).
+- `aloud_turns.target_json`: the tasks `assistant_target` fixed for THIS Claude turn while nothing others wrote was in the talk
+  (`{"session", "seq", "tasks"}`), written by that tool alone, read only by `assistant_edit` for the same session and seq; NULL for every other turn.
+- `aloud_turns.clear_of_app`: 1 when the turn's sentence is beyond doubt the owner's (typed, or heard clear of the app's last clip), 0 when not;
+  NULL for a Review-only session's turn and every older row, read as not clear (§5, "The target fixed before reading").
 
 **Migrations.** The schema version is `PRAGMA user_version`; `db.VERSIONED` lists the migrations in
 order and `db.migrate` runs those above it. A migration that changes data declares `needs_backup(conn)`
@@ -2269,6 +2284,26 @@ recordings and its one-item rule answer word for word as before (`aloud/turns.py
   once ("Taken back for <name>: <changes>." or "Taken back the changes to {n} tasks."). Undo does not restore a row of his own the call replaced (OPEN_POINTS), and the model's own take-back (`focus_undo`) needs a heard focus as it always did and takes the named act back only when the focus has nothing of its own in the tray (no row that decides the focus's key and no row of the focus's task the model staged after the act); otherwise it takes back the focus's own decision, and the named act stands for the fixed "undo", which always can. `aloud_turns.fed_strangers` is written only for a session that can be in Assist mode: a Review-only session's turn writes nothing more.
 - **The switch.** `assistant.edit_named` is a file-only key, in the three YAML files as true; absent is on; only the boolean true is on when written (`false`, a string or a number is off). It is not a Settings key and has no entry in
   `DEFAULTS` or `ON_WHEN_NEW`; a process started with it off is not offered the tool. `python -m factotum effective` lists only the time zone and the Settings keys, so this file-only key is not shown there.
+- **The target fixed before reading, and the app's own voice** (2026-12-11, at the owner's order of 2026-12-10; design
+  `docs/superpowers/specs/2026-12-02-named-task-after-reading-design.md` §7). A task he names by its NAME in the sentence that asks for a reading
+  ("read my mail and update the budget task from it") can now be changed after the reading. **`assistant_target`** (Assist-only, the 40th tool of an
+  Assist session, under `assistant.edit_named`; `mcp_server.EDIT_TOOLS = ("assistant_target", "assistant_edit")`) is called by the model FIRST, before any
+  other tool, with one to three entries, each `{name}` (his words) or `{task}` (a number). Inside one guarded write it is taken only while nothing others
+  wrote is in the talk (the gate above), and only when this turn's sentence is clear of the app's own voice (below), for an entry by name and by number
+  alike; an entry by number counts only when this turn's sentence says that number. The SERVER finds each name among the open tasks as `assistant_edit`
+  does; all or nothing; one call a turn. It changes nothing and stages nothing: it records the task ids on THIS turn's own row
+  (`aloud_turns.target_json`, `{"session", "seq", "tasks"}`, an additive column) and answers the numbers only. Its refusals are sentences told to the
+  model, never spoken. **After others' words** `assistant_edit` takes a task that this turn's record fixed (only in that same turn) or whose number this
+  turn's sentence says when that sentence is clear of the app's voice; still no `planned_on`, at most three, never by `name`. When only the voice rule kept
+  the call out, Factotum says "I could not be sure that sentence was yours and not my own voice, so nothing was staged. Say it again in a moment, or type
+  it." (`many_unclear`). **The app's own voice** (`aloud_turns.clear_of_app`, additive, written when a turn opens in a session that may leave Review;
+  `session.clear_of_app`): a typed sentence is clear; a spoken one is clear when it began at least `NAMED_CLEAR_MS` (3 s) after the app's last clip ended
+  (`after_ms`, which the page already sends) or is the first spoken sentence of a fresh talk that has played nothing; anything else, and every Review-only
+  session's NULL, is not. **The accepted exposure:** with nothing read yet the model may fix up to three tasks by name that the owner did not literally
+  name; a later read can then only choose among those and shape what is staged on them, which is staged only, read back with each task's name and
+  undoable; before this tool the same model could already change those tasks by name while nothing had been read. No name is matched against his sentence,
+  on purpose (removed on 2026-12-02 after three findings). Still refused: a task named by its name after something was read in an EARLIER turn, and after
+  a focus or a list of his own tasks any task not fixed or numbered.
 - **What the build changed from the design.** The screen is on the turn's row, not the session's (L7, §5.1). Screen words are fixed phrases only when the turn carries a screen (§5.2). The multi-task tool is refused for the rest of a talk once others' words reached Claude (a fetching tool, a task read that held a
   stranger's text, or any message carrying `data`), which `focus_edit` is not (§5.5), after a turn that opened in Review mode, and after an add in the same turn (one turn either adds or changes named tasks). Year selects no day. Sentences the design
   did not name were added ("One event.", "{n} events.", the refusal for a call of another shape, "Taken back the changes to {n} tasks.", "A task was added in this turn, so nothing was staged. Say the change again.", "This replaces a change you
@@ -2293,8 +2328,17 @@ Claude run (§8.1) reads them, and Python writes the note page, tasks, mentions,
 calendar events. The queue is a UID watermark per account, not the unread flag: another reader
 (plaud-sync, a phone) marks a mail read within seconds, so every Plaud mail above the watermark is
 examined once, read or not, handled uids go to `trigger_seen`, and a first start begins at the top
-of the mailbox so nothing old is replayed. One automatic retry two minutes later; a failure alerts over ntfy (else the brief's
-mailbox) and writes nothing. `python -m factotum sync-file <id> [--dry-run]` runs the same thing
+of the mailbox so nothing old is replayed. One automatic retry two minutes later; a failure alerts through the app's own notifications
+(`sync_file._alert`: the tag `sync`, opening `/log`) when a device took it, else, or when the push raised, the brief's
+mailbox (ntfy until 2026-12-11), and writes nothing. When no title matches exactly within the window (which starts
+from the day the title's MM-DD names when the mail came late, `plaud.title_day`), `plaud.locate` takes the newest hit of the title's
+longest words: that finds a recording Plaud renamed after mailing. On the trigger's path (2026-12-11; `sync_file.run(refuse_spoken_for=True)`,
+passed only by `__main__._start_plaud_trigger`) such a fallback hit is refused when the recording is spoken for
+(`sync_file.spoken_for`: its id is a `recordings.ref` or a `plaud_note` link's ref, or its name is exactly the title of another mail in
+`trigger_seen`, the newest 2000), and a keyword whose hits are all refused counts as no hit; an exact title is never refused, and
+`sync-file --subject` by hand is as before. Two limits are left (OPEN_POINTS): a mail later in the same pass is not yet in
+`trigger_seen`, and a renamed recording whose first sync failed is already in `recordings`, so a later fallback on the trigger's path
+refuses it. `python -m factotum sync-file <id> [--dry-run]` runs the same thing
 by hand. No large payload ever passes through a tool result, so the 40 KB MCP spill is gone.
 
 *A recording's links (stage 7, design §10.2).* The run's JSON may carry `links`. A `part_of` or `waits_on`
@@ -2623,7 +2667,7 @@ row (still a paid run). This is the paid check T3 of the stage (`tests/test_high
   `brief.later_line(n, listed)`: the number in words, from 100 on in digits). Top and "Hard deadlines this week" keep
   their Later rows (the design names only the three urgent groups; planner's call 9). The subject counts only the rows
   listed. With no Later row in those groups the brief is what it was.
-- **ntfy** (§10).
+- **The app's own notifications** (§10; the one sender since ntfy was removed on 2026-12-11).
 - **A prompt for Claude Code on one of his machines** (the assistant, stage 5, 2026-11-24; `handoff_brief.brief`,
   `prompts/handoff-brief.md`, `handoff_machines.call`, `tools/factotum-handoff`; OFF unless `handoff.enabled` is ticked). The brief
   is built in Python, never by the model: the template's sections (Goal, Why, Where with "First run `git remote get-url origin`. If
@@ -3337,8 +3381,8 @@ the Claude runs with their cost. Assets are served with `no-cache` and version-s
 deploy reaches the phone without a hard refresh. Tray with one Apply and
 one Undo. Review as a card stack. Settings, in seven sections with a note naming the config file: Review and
 lifecycle (the review reminder's time, fade, fade warning, last call, the Top and Review caps, suggested links a
-day), Notifications (where reminders go: ntfy, the app or both; this device and the devices list; the count on
-the app icon; the ntfy topic), Inputs (Plaud, Canvas, mail and tasks from mail, the calendar, Slack, Discord,
+day), Notifications (this device and the devices list; the count on the app icon; until 2026-12-11 also where
+reminders went, ntfy, the app or both, and the ntfy topic), Inputs (Plaud, Canvas, mail and tasks from mail, the calendar, Slack, Discord,
 with their intervals), Email accounts, Outputs (the Notion notes and tasks mirror, the morning brief's time and
 recipient), Claude (the morning planner, the Today summary, filing a task you add, ripples, the chat turn
 budget) and Connections (the claude.ai / Claude Desktop connector, what Claude may do with tasks).
@@ -3514,11 +3558,10 @@ view, is described in §13. A card layout
 for the timeline was tried and dropped: one batch's field changes filled the screen. Settings →
 Inputs has "Tasks from mail" with its minimum interval.
 
-**Settings → Notifications** (stage 2 of the linked-tasks design, 2026-11-10, design §14). "Send
-reminders to" (`notify.provider`: ntfy, The app, Both; §10) is the first control, then "This device"
-and "Devices with notifications on", then the ntfy switch and topic (moved here from Outputs). The
-"Review at" pill in the header shows when the nudge can reach somewhere (ntfy on with a topic, or the
-app with a device, as the provider allows). "This device" is in one of these states:
+**Settings → Notifications** (stage 2 of the linked-tasks design, 2026-11-10, design §14; since ntfy was
+removed on 2026-12-11 without "Send reminders to", the ntfy switch and its topic). "This device" comes first,
+then "Devices with notifications on", then the count on the app icon. The "Review at" pill in the header
+shows when the nudge can reach somewhere: the app has a device (`reviewPushOn`). "This device" is in one of these states:
 - *Checking this device…* while `GET /api/push` and the browser's subscription are read.
 - *Cannot*: "This browser cannot show notifications from Factotum." (no service worker, Push API or
   Notification), with the browsers that can.
@@ -3531,8 +3574,7 @@ app with a device, as the provider allows). "This device" is in one of these sta
   worker if needed, subscribes with the server's public key (a subscription made with an older key
   is dropped first) and posts it with the device's label and `location.origin`.
 - *Turning on…* while that runs.
-- *On*: "Notifications are on for this device." with Send a test and Turn off; when the provider is
-  ntfy alone, a hint that reminders go to ntfy only at the moment.
+- *On*: "Notifications are on for this device." with Send a test and Turn off.
 - *Refused*: "The push service refused:" and why (the browser's subscribe failed, Factotum did not
   take the subscription, or this device's last push failed), with Try again (and Turn off when
   there is a subscription).
@@ -4646,14 +4688,17 @@ deadlines, of when work arrived, and a tool for deciding which day work happens.
 
 ## 10. Reminders and push
 
-- The public ntfy.sh server caps delay at 3 days and 250 messages/day, so **the service owns the
-  schedule** and publishes at fire time.
-- Task reminder: title = task name, body = label + due, up to three `view` actions (*Snooze 1 h*,
-  *Done*, *Open*) pointing at `/r/<token>?…`, since `http` actions cannot carry an Access session.
-  No `Click` header (2026-11-02): with one, a tap on the phone bounced to the browser before the
-  buttons could be used; `notify.ntfy.tap_opens_app: true` restores it. Tokens are single use, 24 h.
-- **"Task-N is free now"** (2026-11-11): `reminders.free_now`, from the scheduler tick, through the chosen
-  providers, for an open hard-dated task whose last open waits-on was done today; once per (task, blocker,
+- **The app's own notifications are the one sender** (since 2026-12-11, when ntfy was removed with
+  `factotum/notify.py`, `notify.provider`, `notify.ntfy.*` and `NTFY_TOKEN`): **the service owns the
+  schedule** and sends at fire time, to every device in `push_subscriptions` (`app_push.send_all`).
+  A row is marked sent only when a device took it (`app_push.delivered`); with no device it waits.
+- Task reminder: title = task name, body = label + due, a tap opens the task, and Done and Snooze 1 h
+  point at `/r/<token>?…` (`reminders.notice`, "Buttons" below). Tokens are single use, 24 h. (Until
+  2026-12-11 an ntfy reminder carried three `view` actions, Snooze 1 h, Done and Open, and no `Click`
+  header unless `notify.ntfy.tap_opens_app`; `/r/<token>?a=open`, and the bare `/r/<token>`, still
+  open the task for such a notification left on a phone.)
+- **"Task-N is free now"** (2026-11-11): `reminders.free_now`, from the scheduler tick, to the app's
+  devices (only while `app_push.device_count` is above 0), for an open hard-dated task whose last open waits-on was done today; once per (task, blocker,
   day), remembered in `state.free_now.sent`. No Claude run, independent of `claude.ripple.enabled`.
 - Review push: daily at `notify.review_time`; skipped when reviewed today or the queue is empty.
 - **Suggested links and filing** (stage 7, 2026-11-11): the scheduler's `link_suggestions` job runs the three link detectors (§9) every `suggestions.SWEEP_MINUTES` (30; free, a constant), after the sweeps, and writes the day's cap through `suggestions.session`. The `filing` job runs the filing queue (§8.7), at most 3 tasks a tick, only while `claude.filing.enabled` is on and a task is waiting. Neither needs a Refresh.
@@ -4670,9 +4715,10 @@ deadlines, of when work arrived, and a tool for deciding which day work happens.
   Until then it stays open, stays in Review, and the push keeps asking. A Review decision (Keep,
   Later) restarts the quiet clock, so a kept backlog item returns as Fading in `fade_days`.
 - Action tokens live on the reminder row; Done and Snooze are single use (a second tap says what
-  already happened), Open only navigates (to `/t/<id>`, as does the optional tap; the page after Done or Snooze links the
-  task too); all three stop working 24 h after the push. Snooze is
-  one hour from the tap. Done and Snooze are each one undoable batch (source `ntfy`, polish 2026-11-11): Done closes
+  already happened), Open only navigates (to `/t/<id>`, as the tap does; the page after Done or Snooze links the
+  task too; since 2026-12-11 only an old ntfy notification carries Open); all three stop working 24 h after the push. Snooze is
+  one hour from the tap. Done and Snooze are each one undoable batch (source `ntfy`, `reminders.SOURCE`, kept under that name
+  when ntfy was removed on 2026-12-11; polish 2026-11-11): Done closes
   the task and marks the reminder done in it, Snooze adds the new reminder (the Log: "reminder snoozed to …") and
   marks the one that fired snoozed; an Undo of either arms the reminder that fired again, so its buttons work again
   (still within the 24 h), and a Snooze's Undo cancels the new one. The key that marks it (`reminder_status`) is
@@ -4695,10 +4741,18 @@ deadlines, of when work arrived, and a tool for deciding which day work happens.
 JWT, one HTTP send) on the installed `cryptography` and `httpx`; `factotum/app_push.py` owns the key
 pair, the devices, the payload and sending; `factotum/web/sw.js` is the worker.
 
-- **Providers.** `notify.provider` is `ntfy`, `app` or `both` (a Settings key, "Send reminders to").
-  Absent or unknown means ntfy (`config.DEFAULTS`), so an existing configuration keeps ntfy; the
-  starter has no provider key and ntfy off, so it sends nothing. Reminders and the evening review
-  nudge go to each chosen provider; sync-file's failure alert stays on ntfy.
+- **One sender** (since 2026-12-11). Until then `notify.provider` chose ntfy, the app or both; now
+  reminders, "free now", the evening review nudge and the public page's reminder go to the app's
+  devices only, and sync-file's failure alert goes to the app (tag `sync`, opening `/log`) and falls
+  back to the brief's mailbox when no device took it or the push raised. What an older install left
+  (a `notify.ntfy` block or a `notify.provider` line in the config file, the stored Settings rows of
+  `notify.provider`, `notify.ntfy.enabled` and `notify.ntfy.topic`, `NTFY_TOKEN` in `.env`) is
+  ignored quietly, and a stored provider of `ntfy` or `both` never switches notifications off.
+  `notify.ntfy.topic` stays in `config.MASKED`, so `effective` never prints a topic left in an old
+  file. The batch source a notification's Done, Snooze and outcome write stays `ntfy`
+  (`reminders.SOURCE`), so history, `definitions.OWNER_BATCHES` and `NOT_TAKING_ON_REMINDER` read old
+  rows and new alike; the column `reminders.ntfy_seq` stays, unwritten. `GET /api/push` no longer
+  answers `provider`.
 - **The key pair** is `push-keys.json` beside the database (`app_push.KEY_FILE`): `{"private",
   "public", "created_at"}`, base64url, written atomically with mode 0600. Only `GET /api/push` and
   `POST /api/push/subscribe` make one, when it is missing; making one deletes every row of
@@ -4722,8 +4776,8 @@ pair, the devices, the payload and sending; `factotum/web/sw.js` is the worker.
   `high`; the nudge 14400 s at `normal`; a test 600 s at `high`. The VAPID `sub` is
   `server.public_url` when it is `https://…`, else the device's origin when that is, else none.
 - **Buttons.** A reminder for an open task carries Done, then Snooze 1 h (browsers show at most two;
-  the tap is Open). Both are the same `/r/<token>?a=…` links ntfy carries (`reminders.notice`, one
-  token for both providers), which stay behind the sign-in. The worker fetches the link with the
+  the tap is Open). Both are the reminder's `/r/<token>?a=…` links (`reminders.notice`), which stay
+  behind the sign-in. The worker fetches the link with the
   cookie and, on an answer that is not ok (an expired sign-in is a redirect, an expired token an
   error page) or no answer, opens the task instead; on success the notification becomes "Marked
   done" or "Snoozed for 1 hour". Where Safari shows declarative buttons they navigate to the link.
@@ -4740,13 +4794,12 @@ pair, the devices, the payload and sending; `factotum/web/sw.js` is the worker.
   the device rows and commits them itself (a removal must survive the caller's rollback). A 404 or
   410 removes the device; any other failure or no answer is kept on its row (`last_failure_at`,
   `last_error`: `HTTP <status> from <host>`, `could not reach <host>: <error name>`; a push service's
-  own answer is never repeated, in a route, on a row or in the Log). It raises `NothingSent` when there was a device and none took the push. One
-  provider failing never holds the other (`notify.send_each`): a reminder is marked sent when at
-  least one chosen provider delivered (ntfy returned a message id; the app reached a device); when
-  none did and one raised, the reminder stays pending and the error is logged once an hour, as an
-  ntfy failure always was. The scheduler fires reminders only when `notify.ready` names a chosen
-  provider that can deliver (ntfy on with a topic; the app with a device), so nothing is marked sent
-  into the void. A test from Settings (`POST /api/push/test`) is sent in the request, to that one
+  own answer is never repeated, in a route, on a row or in the Log). It raises `NothingSent` when there was a device and none took the push. A reminder is
+  marked sent only when a device took it (`app_push.delivered`); when the send raised, the reminder
+  stays pending and the error is logged once an hour. The scheduler fires reminders and "free now"
+  only while `app_push.device_count` is above 0, so nothing is marked sent into the void; the review
+  nudge's Log line is "N items", or "nothing delivered: the app has no device that took it (N items
+  waiting)" (`app_push.NO_DEVICE`). A test from Settings (`POST /api/push/test`) is sent in the request, to that one
   device.
 - **Only known push services.** A subscription's endpoint must be `https` on a known push service:
   `fcm.googleapis.com`, `updates.push.services.mozilla.com`, `web.push.apple.com` or any
@@ -4833,15 +4886,15 @@ Claude run, nothing sent. A job logs a `runs` row only when it returns a line, s
 highlight in the published tree is no longer approved for the public page or a project it names is no longer detail ("withdrawn", "unnamed"), and "changed" when the
 Publish is at least `stats.publish.stale_days` (30, at least 7) owner days old and the bundle built now differs from the published one (a refused build is not
 stale); the preview and the daily job build to find it, while the overview (Settings) builds nothing and says "changed" only from the job's told row. **The push**: nothing without `stats.publish.folder`, with `stats.publish.remind` off (on when absent), without a Publish, while "Remind me later" holds,
-or when not stale; else ONE notification per episode through the app's own notifications and ntfy (`notify.providers`), title "Your public work record", body "It
-is {days} days old and its numbers have changed. Tap to preview it.", tag `stats`, opening `/stats/publish` (ntfy opens the page only with
-`notify.ntfy.tap_opens_app`); `state.stats.stale_told` is written even when nothing delivered, so one episode is one Log line. **The brief** carries "Your public
+or when not stale; else ONE notification per episode through the app's own notifications (`stale_job(…, device_push)`; ntfy too until 2026-12-11), title "Your public work record", body "It
+is {days} days old and its numbers have changed. Tap to preview it.", tag `stats`, opening `/stats/publish`; its Log line ends "told by app", or says "nothing delivered:
+the app has no device that took it …"; `state.stats.stale_told` is written even when nothing delivered, so one episode is one Log line. **The brief** carries "Your public
 work record is {days} days old and its numbers have changed. Preview it: {link}." after "Waiting on", only while the page is still stale. **Remind me later**
 (`POST /api/stats/public/later`) sets `until` to today plus `stale_days`. A Download starts no episode. Off with `stats: { publish: { remind: false } }`.
 
 ## 11. Deployment
 
-See `docs/SETUP.md` (WSL2 systemd, Plaud CLI, Mailbird check, ntfy, Notion integration, Google
+See `docs/SETUP.md` (WSL2 systemd, Plaud CLI, Mailbird check, the app's notifications, Notion integration, Google
 credentials, Cloudflare tunnel and Access, the unit). Secrets only in `.env`. A new repo
 (`nthPerson/factotum`) because the tool is meant to be adopted by others; `plaud-sync` is
 archived after cutover (see `REPO_RETIREMENT_AND_NEW_REPO_INITIALIZATION.md`).
@@ -4976,6 +5029,16 @@ measured run), so cost and tokens do not describe exactly the same work. A recor
 attempt's cost (the first has its own row), and a chat turn whose saved session was lost logs the failed first
 attempt as a row of its own. `claude-check` and `chat-check` log a `check` row.
 
+**A run the service's end cut short** (2026-12-11, `factotum/claude/marks.py`, the additive table `runs_open`). Before its
+process starts, every Claude run of the service (`runner.run`, the lookup's `reader.run`, each kept-open voice turn) writes a mark
+(kind, start, budget, model, session, its pid, the boot id and the process's start time), committed at once; `db.log_run`
+deletes it in the same transaction as the run's row. At `serve`'s start, before the app and the scheduler, each mark whose
+process is gone becomes ONE failed `runs` row (not ok, `claude` 1, cost 0, tokens NULL, summary "ended by a restart", error
+"restart: the service was ended while this {kind} run was in flight (it started {at}); what it cost is not known (it was allowed
+{budget})") and is deleted; the service says on stderr how many. The day's bounds count such a row at the run's budget
+(tagging, highlights, the lookups, a voice session's budget), Usage shows it as an unknown cost and an hourly cap counts it as
+one run. Only the service marks: the hand-run commands do not. A mark that cannot be written never stops the run.
+
 The Log's **Usage** view (`GET /api/usage?days=7|30`, `usage.summary`, read only) shows one line with today's
 and the window's cost and runs, a bar per day of the last 7 or 30 days (the owner's time zone), and a table
 per feature (`usage.FEATURES` names each run kind): runs, failures, tokens in (input plus cache read plus cache
@@ -5008,8 +5071,8 @@ Notifications from the app (§10) cost nothing: the browsers' push services are 
 run is involved. The private key never leaves the server (no `/api` answer carries more than the
 public half, and `/api/settings` carries neither); a new key pair empties the devices, which then
 turn notifications on again. The payload is encrypted end to end for each device, so the push
-service carries a task's name and its token links without being able to read them; ntfy's topic
-readers can read both, which is why ntfy's topic must not be guessable (SETUP §4).
+service carries a task's name and its token links without being able to read them (ntfy's topic
+readers could read both, one reason ntfy, removed on 2026-12-11, needed a topic nobody could guess).
 
 The count on the app's icon (§9, §10) costs nothing: no run, no mail, no extra push; it travels encrypted inside
 pushes that are sent anyway.
@@ -5034,7 +5097,9 @@ writes (`server.mcp_apply_hourly_cap`) counts a `review` batch unless its cause'
 (`mcp_server.HAND_APPLIED`); a missing or unknown `applied_by` counts (it fails closed), and Create on a card writes
 `applied_by: "page"`. A new path that writes a `review` batch names who applied it. A `review` batch with no cause
 predates 2026-11-21: it counts toward the cap for the hour it is in the window and its addresses stay the owner's
-(`direct_used` and `_spoken_applies` read it differently on purpose).
+(`direct_used` and `_spoken_applies` read it differently on purpose). The owner settled this on 2026-12-10: his own spoken
+Apply stays trusted like a tap also when a Claude conversation staged a row of the tray, and Claude's edit of a field he staged
+replaces his and says so rather than being refused.
 
 ## 14. Build order
 
@@ -5296,7 +5361,12 @@ server says the line, nothing changes on it in that turn, a change needs the lin
 always asked. A refusal of a shared review tool that names an old tool reaches the aloud model in the new name
 (`ALOUD_ERRORS`), and "no review is running" is told without naming `review_start`, a tool the aloud mode does not have.
 
-**The owner's Apply of what Claude staged.** The Apply read-back names what Claude staged (a note beside a decision too). The owner's own Apply, a tap or his
+**The owner's Apply of what Claude staged.** The Apply read-back names what Claude staged (a note beside a decision too). Since 2026-12-11
+(the owner's answer of 2026-12-10) a rename Claude staged is said with its new name, quoted as Claude's words: "renamed to “…”"
+(`review_mcp.EDIT_WORDS["name_to"]`, `_rename_words`, at most `RENAME_CAP` 60 characters, cut on a word; "renamed" alone when nothing of
+it can be said), in the Apply question, in Assist mode's read-back after `focus_edit` and in `assistant_edit`'s read-back; every answer
+that says it is marked as holding others' words (the review tools' confirm answer carries `data`, Review aloud's and Assist mode's reply
+`others`). Review mode's read-back right after the edit ("Staged: renamed.") and every take-back keep their recorded words. The owner's own Apply, a tap or his
 own "apply" by voice, is by hand for both bounds on direct writes whoever staged the rows: it is outside the hourly cap and puts no address on the distrusted
 list. A connector's or a skill's `review_apply` of rows an assistant staged is a direct write, as for any rows a skill staged.
 

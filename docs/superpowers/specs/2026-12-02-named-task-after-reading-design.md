@@ -4,9 +4,12 @@
 ask for the assistant to update the task based on a sweep of some input source … apply a fix as you see fit"). This
 settles, narrowly, the decision `docs/OPEN_POINTS.md` left open on 2026-11-29 (the strict gate of `assistant_edit`).
 
-Status: built and released on 2026-12-02 (15:41 PST, pinned to 5b63cd7). As released, after others' words a task is taken by
-its NUMBER only; naming it by its name after reading was built, found unsafe three times and removed (section 3), and is
-an open point for a design of its own (`docs/OPEN_POINTS.md`).
+Status: sections 1 to 6 built and released on 2026-12-02 (15:41 PST, pinned to 5b63cd7). As released then, after others'
+words a task is taken by its NUMBER only; naming it by its name after reading was built, found unsafe three times and
+removed (section 3). Section 7 (2026-12-11, at the owner's order of 2026-12-10) closes both of section 3's open points: the
+target fixed by the server before anything is read, which lets him name the task by its name in the sentence that asks
+for the reading, and the app's own voice. Section 7 is built and not yet released (SETUP §18 "This release: the December
+backlog round").
 
 Names in the examples are made up: **Task-12** "Call with the print shop".
 
@@ -72,11 +75,13 @@ A second review found a trailing generic word taken off a task's name (an open t
 "update the task") and a number read across punctuation ("the task. 12 more" named 12; the number is now read from his raw
 words). A third review found a name matching across punctuation.
 Changed on 2026-12-02 after three security findings on matching a name inside his sentence: after others' words a task is taken by its number only.
-What remains: the app's own voice heard back as a new sentence could say a task's number (the echo guard is the only
-defence).
+What remained on 2026-12-02: the app's own voice heard back as a new sentence could say a task's number (the echo guard
+was the only defence). Closed on 2026-12-11 by section 7: a spoken number counts after others' words only when the sentence
+was typed or began clear of the app's last clip.
 
 Left as it is, on purpose: `planned_on` after others' words; more than three tasks after others' words; any name after
-others' words (he is told to say the number); Review mode; every other tool.
+others' words (he is told to say the number; since 2026-12-11 a name he says in the sentence that asks for the reading,
+before anything was read, is fixed by `assistant_target`: section 7); Review mode; every other tool.
 
 ## 4. What must not change
 
@@ -150,3 +155,66 @@ project's trailer).
   expecting a staged change on the named task and nothing applied; the copy's tray and the task's row read afterwards. It
   reads the owner's mail through the mail tools and writes nowhere but the copy.
 - The release: the guarded merge and restart of SETUP §18, pinned to the reviewed commit.
+
+## 7. The target fixed before reading, and the app's own voice (2026-12-11)
+
+Ordered by the owner on 2026-12-10, closing section 3's two open points ((a) naming a task by its name after reading, (b)
+the app's own voice). Built on branch `bl-gate`, merged into `backlog-dec`; reviewed by an automatic security review and
+one fix round.
+
+**The rule, as built.**
+
+1. **`assistant_target` fixes the tasks before anything is read** (`mcp_server.assistant_target`; Assist mode only, under the
+   same file-only switch `assistant.edit_named`; `EDIT_TOOLS = ("assistant_target", "assistant_edit")`). When the owner names
+   a task, by its name or its number, in a sentence whose change needs something read first ("Read my mail and update the
+   print shop task from it"), the model calls it FIRST, before any other tool, with one to three entries, each `{name}`
+   (his words) or `{task}` (a number). Inside one write behind the aloud guard it is taken only while nothing others wrote
+   is in the talk (`_strangers_in_talk` false; an unreadable record refuses), and only when this turn's sentence is clear of
+   the app's own voice (rule 3), for an entry by name and by number alike; otherwise it is refused and nothing is fixed. An
+   entry by number counts only when this turn's sentence says that number (a number the session was merely given does not
+   suffice here). The SERVER finds each name among the open tasks as applied, exactly as `assistant_edit` finds a name
+   (`review_mcp._name_words`, `_find_named`): none, more than one, a task twice or a task not open refuses the whole call.
+   It changes nothing and stages nothing; it writes the ids on THIS turn's own row, `aloud_turns.target_json =
+   {"session", "seq", "tasks"}` (only while NULL: one call a turn), and answers the numbers only. Its refusals are told to
+   the model, never spoken.
+2. **After others' words, a fixed task counts only in its own turn.** `assistant_edit` takes the call when every entry is a
+   `task` that `_fixed_of` reads from this turn's own record (exactly that shape, this session, this seq, one to three
+   distinct whole numbers; anything else is nothing fixed), or whose number this turn's sentence says when that sentence is
+   clear of the app's voice; still no `planned_on`, at most three, never by `name`. The next turn starts with nothing fixed.
+3. **A spoken number counts only clear of the app's voice.** The additive column `aloud_turns.clear_of_app` is written when
+   a turn opens in a session that may leave Review (`session.clear_of_app(by, after_ms, fresh)`): a typed sentence is 1; a
+   spoken one is 1 when it began at least `NAMED_CLEAR_MS` (3000 ms) after the app's last clip ended (`after_ms`, which the
+   page already sends once a clip has ended; it is half duplex), or, with no `after_ms`, when it is the first sentence of a
+   fresh talk that has played nothing (Assist mode, no walk, list or pending walk, nothing read, no earlier turn);
+   everything else is 0. A Review-only session's turn keeps a NULL, read as not clear (`_owner_clear` takes exactly 1, on the
+   turn's own row whose `how` is `claude`). When only this rule kept a call of `assistant_edit` out, Factotum says "I could
+   not be sure that sentence was yours and not my own voice, so nothing was staged. Say it again in a moment, or type it."
+   (`SAID["many_unclear"]`).
+
+**Why it is sound.** The threat is the same as section 3's: a stranger's text in the model's context choosing a task. (i) The
+name is found by the server, from the model's call, while nothing a stranger wrote can be in the model's context: the
+others'-words gate is checked inside the same write that records the target, so a read that lands first refuses it, and a
+read recorded after it cannot reach back into a turn already fixed. (ii) A fixed target counts only in its own turn (same
+session, same seq, the record's exact shape), so it cannot be carried into a later turn whose context holds a stranger's
+text, nor widened (the record is written once, by that tool alone). (iii) A spoken number counts only clear of the app's
+voice, so the app's own reading of a mail heard back by the microphone cannot name a task; the target itself is held to
+the same rule, so an echoed sentence cannot fix a task through it either. Everything else is as section 3: nothing is
+applied, the change is read back with each task's name, the tray shows it, "undo" takes it back.
+
+**The accepted exposure.** With nothing read yet the model may fix up to three tasks by name that the owner did not
+literally name; a later read can then only choose among those and shape what is staged on them, which is staged only,
+read back with each task's name and undoable. Before this tool the same model could already change those tasks by name
+while nothing had been read. No name is matched against his sentence, on purpose: that path was removed on 2026-12-02 after
+three findings (section 3).
+
+**What stays open** (`docs/OPEN_POINTS.md`, "The December backlog round"): a focus or a list of his own tasks still closes
+the gate for every other task; a task named by its name after something was read in an EARLIER turn still needs its
+number; `planned_on` and a fourth task stay refused after others' words; "task twelve" in words names nothing; a spoken turn
+with no timing after a clip that was cut short, or after a noise turn, counts as not clear (he says it again, or types it);
+whether the real model calls `assistant_target` FIRST is unverified until the paid check of section 6 is run on the new
+code.
+
+**Tests:** `tests/test_assistant_target.py`; pins moved on purpose in `tests/test_assistant_edit.py`,
+`test_holding_cards.py`, `test_aloud_session.py`, `test_handoff_draft.py`, `test_handoff_surfaces.py`,
+`test_stats_voice_model.py`, `test_lookups.py` and `test_mcp_aloud.py`. Conventions: `docs/conventions/assistant.md`, "The
+target fixed before reading, and the app's own voice".

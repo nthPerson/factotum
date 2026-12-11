@@ -40,6 +40,7 @@ One line per feature; the story of each stage is `docs/HISTORY.md`, what each le
 - **The planned day, the Calendar tab and the plan by voice** (2026-11-28): `…/2026-11-28-calendar-and-planned-day-design.md`; **the calendar's Edit menu and
   Talk on the Calendar tab** (2026-11-29): `…/2026-11-28-calendar-edit-and-talk-design.md`.
 - **The suggested link's question on Review**, on the card and by voice (2026-11-29): `…/2026-11-29-suggested-link-question-design.md`.
+- **The December backlog round** (2026-12-11): ntfy removed, runs cut by a restart recorded, the target fixed before reading and the app's own voice (`…/2026-12-02-named-task-after-reading-design.md` §7), the rename read-back.
 
 ## Before you touch an area, read its conventions
 
@@ -53,7 +54,7 @@ One line per feature; the story of each stage is `docs/HISTORY.md`, what each le
 | task stats: the record, follow-up questions, the Stats tab, stats by voice, tags, the public page, highlights, the resume export | `stats_snapshot.py`, `followups.py`, `task_records.py`, `stats.py`, `stats_words.py`, `stats_voice.py`, `tags.py`, `tagging.py`, `canvas.py` (states), `visibility.py`, `stats_public.py`, `highlights.py`, `stats_publish.py`, `stats_resume.py` | `docs/conventions/stats.md` |
 | the page | `factotum/web/app.js`, `app.css`, `index.html` | `docs/conventions/page.md` |
 | mail, Canvas, Plaud, Slack, the planner, the summary, ripples, filing, links and suggestions, Notion | `mail_sweep.py`, `canvas.py`, `plaud_trigger.py`, `sync_file.py`, `planner.py`, `summary.py`, `ripple.py`, `filing.py`, `relations.py`, `suggestions.py`, `gcal.py` | `docs/conventions/inputs.md` |
-| notifications: the app's push, ntfy, the badge | `app_push.py`, `webpush.py`, `notify.py`, `reminders.py`, `web/sw.js` | `docs/conventions/notifications.md` |
+| notifications: the app's push, the badge | `app_push.py`, `webpush.py`, `reminders.py`, `web/sw.js` | `docs/conventions/notifications.md` |
 | tests, deploys, dev servers, hand-run tools | `tests/`, `tools/`, `deploy/` | `docs/conventions/ops.md` |
 
 Each bullet in those files names its code and, where one exists, the test that pins it. They were filed by topic,

@@ -438,3 +438,33 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
   the last two read by `assistant_edit`'s others'-words gate (`assistant.md`); `_not_migrated` now names up to THIRTY-TWO missing things (twenty-eight before) for an old file, and the exact column-list pins of `tests/test_assist_schema.py`, `tests/test_aloud_session.py` and
   `tests/test_holding_cards.py` gained all three on purpose. The turn's are on the turn's row and not on `aloud_sessions` for the reason in `voice.md`. Tests: `tests/test_assistant_edit.py::test_the_switch_is_file_only_and_on_when_absent`,
   `tests/test_screen_voice.py::test_the_screen_is_on_the_turns_row_only_for_a_sentence_to_claude_and_cleared_without_one`, `tests/test_holding_cards.py` (the additive-column pin).
+- **`batches.apply(before_commit=)` writes beside a batch in the batch's own transaction** (2026-12-11; `batches.apply`, its only caller `cards.accept`):
+  optional; it is called as `before_commit(cursor, batch_id or None, created, skipped)` after the batch row is finished and before apply's commit, so what
+  it writes commits with the batch, and an exception it raises rolls the whole batch back and is raised. Every other caller passes nothing and commits as
+  before (`tests/test_card_accept_crash.py::test_other_callers_of_apply_commit_as_before`). A second write that must stand or fall with a batch goes
+  here, never in a commit of its own after it (that was the accept's crash window: `assistant.md`).
+- **A Claude run is marked before its process starts, so a run the service's end cut short still leaves one `runs` row** (2026-12-11; `factotum/claude/marks.py`,
+  the additive table `runs_open`: id, kind, started_at, budget_usd, model, session, pid, boot_id, proc_start): `marks.opened(kind, budget, model, session)`
+  writes the mark on its own connection (`BUSY_S` 5 s, committed at once) before the child starts; a mark that cannot be written never stops the run (one
+  line on stderr). `runner.run`, `reader.run` and each kept-open voice turn are marked; `marks.attach` puts the mark on `Usage.mark` (`compare=False`)
+  and `db.log_run` deletes it in the same transaction as the run's row; a run where no process ran drops it (`marks.drop`). Only `serve` marks
+  (`marks.mark_into(C.db_path())`); every other command, the hand-run ones included, marks nothing. At `serve`'s start, before the app and the
+  scheduler, `marks.settle` turns each mark whose process is gone (its pid, the boot id and the process's start time in `/proc/<pid>/stat`, so a
+  pid used again is not taken for it) into ONE failed `runs` row and deletes it, under one `BEGIN IMMEDIATE`; a living process's mark is left. The
+  restart row: not ok, `claude` 1, cost 0, tokens NULL, summary "ended by a restart", error "restart: the service was ended while this {kind} run
+  was in flight (it started {at}); what it cost is not known (it was allowed {budget})" (`marks.WORDS`, `PREFIX` "restart"); the service's stderr
+  at start says "factotum: N Claude run(s) ended by the last restart recorded as failed". The money bounds count such a row at the run's budget
+  (tagging's `_row_cost` by the `restart` prefix; highlights' day, `outside.counted_usd` and `assistant.counted_usd` already count a costless failed
+  row so); Usage shows it as an unknown cost; an hourly cap counts it as one run. A new caller that runs Claude logs its usage through
+  `db.log_run` with the runner's `usage`, or its mark becomes a false restart row at the next start. Tests: `tests/test_run_marks.py`
+  (`::test_a_dead_processs_mark_becomes_one_failed_row_counted_by_the_day_bounds`, `::test_a_run_whose_row_never_committed_is_counted_once`,
+  `::test_a_pid_used_again_or_another_boot_is_not_the_marks_process`, `::test_serve_settles_the_dead_marks_then_marks_its_own_runs`); the
+  read-only commands refuse a file without `runs_open` until a start has migrated it (`ops.md`, `_not_migrated`).
+- **The ntfy keys are gone, and what an older install left is ignored quietly** (2026-12-11, ntfy removed; `config.SETTINGS_KEYS`, `DEFAULTS`, `CHOICES`):
+  `notify.provider`, `notify.ntfy.enabled` and `notify.ntfy.topic` are no Settings keys; the file-only `notify.ntfy.server` and
+  `notify.ntfy.tap_opens_app` are gone from the three YAML files and `NTFY_TOKEN` from `.env.example`. A `notify.ntfy:` block or a `notify.provider:`
+  line in a person's YAML, stored Settings rows for the three keys and `NTFY_TOKEN` in `.env` are never read: `GET /api/settings` and
+  `effective` do not list them, and a stored provider of `ntfy` or `both` never switches notifications off. `notify.ntfy.topic` stays in
+  `config.MASKED`, so `effective notify.ntfy.topic` never prints a topic an old file still holds. Tests: `tests/test_no_ntfy.py`
+  (`::test_the_keys_are_gone_from_every_table_and_file`, `::test_the_settings_routes_ignore_the_leftovers`,
+  `::test_effective_ignores_the_leftovers_and_never_prints_a_left_topic`).
