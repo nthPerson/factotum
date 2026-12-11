@@ -1935,7 +1935,12 @@ ASSISTANT_SAID = {"asking": "The owner is being asked this on the screen and alo
                                   "of its name.",
                   "target_closed": "One of those tasks is not open, so nothing was fixed. Tell the owner so in one sentence.",
                   "target_twice": "A task was named twice, so nothing was fixed.",
-                  "target_off": "Changing tasks by name is switched off, so nothing was fixed."}
+                  "target_off": "Changing tasks by name is switched off, so nothing was fixed.",
+                  # the fix round after the security review: the app's own voice (F1) and a number he did not say (F2)
+                  "target_unclear": "That sentence may have been the app's own voice heard back, so nothing was fixed. Read nothing and "
+                                    "change no task this turn: ask him in one sentence to say it again in a moment, or to type it.",
+                  "target_unsaid": "He did not say that task's number in this sentence, so nothing was fixed. Pass his words for the task "
+                                   "as its name instead."}
 DECIDE_KEYS = ("ref", "decision", "day", "except")  # all the aloud focus_decide takes (Ruling 14): no extras, no note, no confirm
 NOT_BESIDE = ("pin", "longterm", "due", "remind_at", "note")      # sent beside an aloud decision: refused (`no_extras`), never dropped
 EXCEPT_KEYS = ("ref", "decision", "day")            # an exception of Keep all as the aloud mode takes it (no note: a note is focus_edit's)
@@ -2661,11 +2666,12 @@ def _targeted_this_turn(conn, session_id: int, seq: int) -> bool:
 _TARGET_DESC = ("Fix the tasks the owner names, before anything is read, outside Review only: call it FIRST in a turn, before any "
                 "other tool, when he names a task by its name or its number and the change needs something read first (his mail, "
                 "messages, a recording, the web, the task itself). `tasks` lists one to three, each by `name`, his words for it "
-                "(Factotum finds it among the open tasks), or by `task`, a number Factotum gave you or he said in this sentence, "
-                "never both. It changes nothing and stages nothing. The answer's `status` is fixed with the tasks' numbers in "
+                "(Factotum finds it among the open tasks), or by `task`, a number he said in this sentence, never both. It changes "
+                "nothing and stages nothing. The answer's `status` is fixed with the tasks' numbers in "
                 "`tasks`: read what the change needs, then call assistant_edit with those numbers in `task`, in this same turn. "
-                "It is refused once a task, a list or someone else's words came up in the talk, and when a name fits no open task "
-                "or more than one: then do what its words say. One call per turn.")
+                "It is refused once a task, a list or someone else's words came up in the talk, when his sentence may have been "
+                "the app's own voice, when a number is not one he said, and when a name fits no open task or more than one: then "
+                "do what its words say. One call per turn.")
 
 
 def _target_props() -> dict:
@@ -2674,7 +2680,7 @@ def _target_props() -> dict:
                                 "properties": {"name": {"type": "string", "maxLength": _rv.MANY_NAME_MAX, "description": "the words "
                                                         "the owner used for the task; Factotum finds it among the open tasks"},
                                                "task": {"type": "integer", "minimum": 1, "description": "or the task's number, as "
-                                                        "Factotum gave it or he said it in this sentence"}}}}}
+                                                        "he said it in this sentence"}}}}}
 
 
 @tool("assistant_target", _TARGET_DESC, _target_props(), ["tasks"], skill_only=True, assistant_only=True, annotations=WRITES)
@@ -2683,12 +2689,18 @@ def assistant_target(ctx: Context, args: dict) -> dict:
     Review only, or a turn that opened in Review mode refused (`edit_review`); the switch off `target_off`; one call a turn
     (`one_target`); a shape other than one to OWNER_NAMED_MAX entries each with exactly one of `name` / `task` `target_bad`.
     Inside ONE write behind the aloud guard (`named_guard`, as assistant_edit): others' words anywhere in the talk
-    (`_strangers_in_talk`, or the record unreadable) `target_read`; a `task` Factotum never gave this session and whose number
-    this sentence does not say `not_seen`; each `name` found by the server among the open tasks as `edit_many` finds it
-    (none `target_noname`, more than one `target_which`); a task named twice `target_twice`; a task not open as it will be
-    after Apply `target_closed`. All or nothing. Then the ids go on this turn's own row (`target_json`) and the answer is
-    {"status": "fixed", "tasks": ids}: numbers only, never a name or any text of a task."""
-    from .aloud import focus as F, session as aloud_session
+    (`_strangers_in_talk`, or the record unreadable) `target_read`; this turn's sentence not beyond doubt his
+    (`_owner_clear`: typed, or spoken clear of the app's own voice; the fix round after the security review, F1) for the call
+    as a whole `target_unclear`; a `task` (or a number-only `name`) whose number this sentence does not say `target_unsaid`,
+    a number Factotum merely gave the model never counts here (F2); each `name` found by the server among the open tasks as
+    `edit_many` finds it (none `target_noname`, more than one `target_which`); a task named twice `target_twice`; a task not
+    open as it will be after Apply `target_closed`. All or nothing. Then the ids go on this turn's own row (`target_json`)
+    and the answer is {"status": "fixed", "tasks": ids}: numbers only, never a name or any text of a task.
+    Accepted exposure (F2): with the gate open an unsteered model may fix up to three tasks by name that he did not literally
+    name; a later read can then only choose among those and shape what is staged on them, which is staged only, read back
+    with each task's name and undoable; before this tool the same model could already change those tasks by name with the
+    gate open. A name is never matched against his sentence (removed on 2026-12-02, and it stays removed)."""
+    from .aloud import session as aloud_session
     from . import tray
     s = _assist_row(ctx)
     if s is None or not s["assist_ok"] or s["mode"] != "assist":
@@ -2724,14 +2736,20 @@ def assistant_target(ctx: Context, args: dict) -> dict:
             steered = True
         if steered:
             raise ToolError(ASSISTANT_SAID["target_read"])
+        try:                                                     # F1: his sentence beyond doubt his, for the call as a whole
+            clear = _owner_clear(w, ctx.session_id, seq)
+        except Exception:                                        # noqa: BLE001: unreadable: not clear (fail closed)
+            clear = False
+        if not clear:
+            raise ToolError(ASSISTANT_SAID["target_unclear"])
         given = [x["task"] for x in entries if "task" in x]
-        if given:
+        if given:                                                # F2: a number counts only when this sentence says it
             try:
                 said = _said_numbers(_owner_words(w, ctx.session_id, seq))
             except Exception:                                    # noqa: BLE001: his words unreadable name nothing (fail closed)
                 said = set()
-            if set(given) - F.seen_of(w, ctx.session_id, given) - said:
-                raise ToolError(ASSISTANT_SAID["not_seen"])
+            if set(given) - said:
+                raise ToolError(ASSISTANT_SAID["target_unsaid"])
         T = {k: e for k, e, _ in tray.read(w)["entries"]}
         ids = []
         for x in entries:                                        # a name is found by the server, over the open tasks as applied

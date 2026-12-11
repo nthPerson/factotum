@@ -168,7 +168,7 @@ def test_the_assistant_said_sentences():
                                      "edit_review", "one_edit", "add_after_edit",       # and add_task's refusal after it (V3's fix round)
                                      # moved on purpose (2026-12-11): assistant_target's refusals told to the model
                                      "target_read", "one_target", "target_bad", "target_noname", "target_which", "target_closed",
-                                     "target_twice", "target_off"}
+                                     "target_twice", "target_off", "target_unclear", "target_unsaid"}
     assert M.ASSISTANT_SAID["after_asking"] == ("The owner is being asked something, so nothing more can be staged or moved this turn. "
                                                 "Say nothing more.")
     assert M.ASSISTANT_SAID["no_extras"] == ("A decision here carries nothing else. Use focus_edit for a due date or a reminder, before deciding; "

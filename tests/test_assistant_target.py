@@ -134,28 +134,45 @@ def test_the_target_answers_numbers_only_and_they_count_as_given(adb, cfg, tmp_p
     assert not err and res == {"status": "staged", "said": STAGED_12, "tasks": [12]}, res
 
 
-def test_a_number_entry_passes_only_as_not_seen_allows(adb, cfg, tmp_path):
+def test_a_number_entry_counts_only_when_his_sentence_says_it(adb, cfg, tmp_path):
+    """F2 of the fix round: at the target a number counts only when this turn's sentence says it; a number Factotum merely
+    gave the model (seen) does not, and neither does a number-only `name`."""
     s, ctx, seq = said_turn(adb, cfg, tmp_path, "Read my mail and update the shop one.")
-    target_refused(s, ctx, [{"task": 13}], "not_seen")                                # neither given nor said
+    target_refused(s, ctx, [{"task": 13}], "target_unsaid")                           # neither given nor said
     see(s, [13])
-    err, res, _ = target(ctx, {"task": 13})
-    assert not err and res == {"status": "fixed", "tasks": [13]}, res
+    target_refused(s, ctx, [{"task": 13}], "target_unsaid")                           # given (seen) but not said
+    target_refused(s, ctx, [{"name": "Task 13"}], "target_unsaid")                    # the same as a name
+    target_refused(s, ctx, [{"name": "print shop call"}, {"task": 13}], "target_unsaid")   # all or nothing
+    assert target_json(s, seq) is None
     end_claude(s)
-    s2, ctx2, _ = said_turn(adb, cfg, tmp_path, "Task 12 has changed. Read my mail and update it.")
-    err, res, _ = target(ctx2, {"name": "Task 12"})                                   # a number said, passed as a name: task 12
+    s2, ctx2, seq2 = said_turn(adb, cfg, tmp_path, "Task 12 has changed. Read my mail and update it.")
+    target_refused(s2, ctx2, [{"task": 12}, {"task": 13}], "target_unsaid")           # one said, one not: nothing fixed
+    err, res, _ = target(ctx2, {"task": 12})                                          # said: fixed
     assert not err and res == {"status": "fixed", "tasks": [12]}, res
+    end_claude(s2)
+    s3, ctx3, _ = said_turn(adb, cfg, tmp_path, "Task 12 has changed. Read my mail and update it.")
+    err, res, _ = target(ctx3, {"name": "Task 12"})                                   # a number said, passed as a name: task 12
+    assert not err and res == {"status": "fixed", "tasks": [12]}, res
+
+
+def test_with_the_gate_open_assistant_edit_takes_a_seen_number_as_before(adb, cfg, tmp_path):
+    """F2 changes the target only: with nothing others wrote in the talk, assistant_edit still takes a number Factotum gave
+    this session, said or not."""
+    s, ctx, seq = said_turn(adb, cfg, tmp_path, "Move the shop one to Friday.")
+    see(s, [12])
+    err, res, _ = edit(ctx, edits=[{"task": 12, "changes": {"plan": "friday"}}])
+    assert not err and res == {"status": "staged", "said": STAGED_12, "tasks": [12]}, res
 
 
 def test_names_that_fix_nothing_write_nothing(adb, cfg, tmp_path):
     c = connect(adb)
     mk(c, 30, name="Water the old ferns", status="done")
     c.close()
-    s, ctx, seq = said_turn(adb, cfg, tmp_path, NAMED)
+    s, ctx, seq = said_turn(adb, cfg, tmp_path, "The print shop call, task 12 and task 30 have changed. Read my mail.")
     target_refused(s, ctx, [{"name": "harbour lantern"}], "target_noname")
     target_refused(s, ctx, [{"name": "print shop"}], "target_which")                  # 12 and 13
     target_refused(s, ctx, [{"name": "old ferns"}], "target_noname")                  # a closed task is no candidate
-    see(s, [12, 30])
-    target_refused(s, ctx, [{"task": 30}], "target_closed")
+    target_refused(s, ctx, [{"task": 30}], "target_closed")                           # said, but not open
     target_refused(s, ctx, [{"name": "print shop call"}, {"task": 12}], "target_twice")
     for bad in ([], [{"name": "print shop call", "task": 12}], [{}], [{"task": "12"}], [{"task": 0}], [{"name": "a"}],
                 [{"name": "print shop call", "changes": {"plan": "friday"}}], [{"task": i} for i in (1, 2, 4, 5)]):
@@ -529,15 +546,68 @@ def test_an_unreadable_or_missing_mark_is_not_clear(adb, cfg, tmp_path, monkeypa
     refused(s, ctx, {"edits": [{"task": 12, "changes": {"plan": "friday"}}]}, said=UNCLEAR)
 
 
-def test_a_target_is_not_subject_to_the_voice_rule(adb, cfg, tmp_path):
-    """Part T's targets are fixed while the gate is open: a spoken sentence inside the window still fixes its task, and the
-    fixed task is changed after reading."""
-    s, ctx, seq = _steered_voice(adb, cfg, tmp_path, 100, words=NAMED)
+@pytest.mark.parametrize("after_ms", [None, 0, 100, 2999])
+@pytest.mark.parametrize("entry,words", [({"name": "print shop call"}, NAMED),
+                                         ({"task": 12}, "Task 12 has changed. Read my mail and update it.")])
+def test_a_target_from_a_sentence_not_clear_of_the_app_fixes_nothing(adb, cfg, tmp_path, after_ms, entry, words):
+    """F1 of the fix round (the security review's two cases): the app's own voice heard back could say a task's name or
+    number, so the target, too, takes only a sentence beyond doubt his. Refused for the call as a whole, nothing written;
+    then a mail is read and assistant_edit on that task stages nothing."""
+    s, _, _ = said_turn(adb, cfg, tmp_path, "Hello.")
+    end_claude(s)
+    _, ctx, seq = voice_turn(adb, cfg, tmp_path, "Hello again.", after_ms=5000, s=s)  # a first spoken turn, clear
+    end_claude(s)
+    _, ctx, seq = voice_turn(adb, cfg, tmp_path, words, after_ms=after_ms, s=s)
     assert clear_of(s, seq) == 0
+    target_refused(s, ctx, [entry], "target_unclear")
+    assert target_json(s, seq) is None
+    steer(adb, s, seq)
+    said = UNCLEAR if "task" in entry else NEW_READ                                    # the number was said, the name never counts
+    refused(s, ctx, {"edits": [{"task": 12, "changes": {"plan": "friday"}}]}, said=said)
+    assert staged_keys(s) == set()
+
+
+@pytest.mark.parametrize("after_ms", [3000, 60_000])
+def test_a_target_from_a_spoken_sentence_clear_of_the_app_is_fixed_and_changed(adb, cfg, tmp_path, after_ms):
+    s, ctx, seq = _steered_voice(adb, cfg, tmp_path, after_ms, words=NAMED)
+    assert clear_of(s, seq) == 1
+    err, res, _ = target(ctx, {"name": "print shop call"})
+    assert not err and res == {"status": "fixed", "tasks": [12]}, res
+    steer(adb, s, seq)
+    err, res, _ = edit(ctx, edits=[{"task": 12, "changes": {"plan": "friday"}}])
+    assert not err and res == {"status": "staged", "said": STAGED_12, "tasks": [12]}, res
+
+
+def test_a_target_from_a_fresh_talks_first_spoken_sentence_is_fixed_and_changed(adb, cfg, tmp_path):
+    s, ctx, seq = voice_turn(adb, cfg, tmp_path, NAMED)
+    assert clear_of(s, seq) == 1
     assert not target(ctx, {"name": "print shop call"})[0]
     steer(adb, s, seq)
     err, res, _ = edit(ctx, edits=[{"task": 12, "changes": {"plan": "friday"}}])
-    assert not err and res["status"] == "staged", res
+    assert not err and res == {"status": "staged", "said": STAGED_12, "tasks": [12]}, res
+
+
+def test_a_target_from_a_typed_sentence_after_the_app_spoke_is_fixed(adb, cfg, tmp_path):
+    s, _, _ = _steered_voice(adb, cfg, tmp_path, 0, words="Hello.")
+    end_claude(s)
+    _, ctx, seq = said_turn(adb, cfg, tmp_path, NAMED, s=s)
+    assert not target(ctx, {"name": "print shop call"})[0]
+    steer(adb, s, seq)
+    err, res, _ = edit(ctx, edits=[{"task": 12, "changes": {"plan": "friday"}}])
+    assert not err and res == {"status": "staged", "said": STAGED_12, "tasks": [12]}, res
+
+
+def test_an_unreadable_mark_refuses_the_target(adb, cfg, tmp_path, monkeypatch):
+    s, ctx, seq = said_turn(adb, cfg, tmp_path, NAMED)
+    for v in (None, 0, 2):
+        _set(adb, "UPDATE aloud_turns SET clear_of_app = ? WHERE session_id = ? AND seq = ?", (v, s.sid, seq))
+        target_refused(s, ctx, [{"name": "print shop call"}], "target_unclear")
+    _set(adb, "UPDATE aloud_turns SET clear_of_app = 1 WHERE session_id = ? AND seq = ?", (s.sid, seq))
+
+    def boom(*a, **k):
+        raise RuntimeError("unreadable")
+    monkeypatch.setattr(M, "_owner_clear", boom)
+    target_refused(s, ctx, [{"name": "print shop call"}], "target_unclear")
 
 
 @pytest.mark.parametrize("after_ms", [None, 0, 2999])
@@ -552,7 +622,7 @@ def test_the_new_words_pass_the_checks(cfg):
     assert RM.SAID["many_unclear"] == UNCLEAR
     assert RM.speakable(UNCLEAR) == UNCLEAR and UNCLEAR in RM.many_refusals(cfg) and UNCLEAR in RM.many_refusals({})
     told = [M.ASSISTANT_SAID[k] for k in ("target_read", "one_target", "target_bad", "target_noname", "target_which",
-                                          "target_closed", "target_twice", "target_off")]
+                                          "target_closed", "target_twice", "target_off", "target_unclear", "target_unsaid")]
     for x in [UNCLEAR, M._TARGET_DESC, M._EDIT_DESC] + told:
         assert not spoken.FORBIDDEN.search(x), x
         assert not any(w in x.lower() for w in ("overdue", "slipped", "late ", "missed", "blocked", "dependency")), x
