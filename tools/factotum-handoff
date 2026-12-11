@@ -30,6 +30,8 @@ Every token is matched whole against its own pattern, and stdin is one JSON obje
 and checked key by key; a malformed command, a bad file or stdin that is not the expected object is one line on stderr
 and exit 2, with nothing written and nothing started. Every refusal decided after that is an answer, exit 0, {ok: false,
 why} (approve's also says `touched`: false when it was decided before the first change to the checkout, true after it).
+A launch whose `systemd-run` passed its bound is no refusal: its unit may have started, so its folder stays and `approve`
+ends with exit 1 (`Unsure`), which Factotum follows as a run it lost track of, never as "nothing ran".
 Every limit is this machine's `limits` (and `max_hours`), and a request above one is `limits`. Every answer is one JSON
 object on stdout. `supervise <hid>` is not a verb: it is how `approve` launches the detached supervisor that owns the run
 (its time limit, Stop, the kill of its process group), never accepted under SSH_ORIGINAL_COMMAND, and it runs only a job
@@ -185,6 +187,11 @@ class Refused(Exception):
     def __init__(self, key: str):
         super().__init__(key)
         self.key = key
+
+
+class Unsure(Exception):
+    """A launch whose answer was lost (`systemd-run` past its bound): its unit may have started, so the run's folder is kept and
+    `approve` ends with exit 1, never a refusal that would say nothing ran."""
 
 
 def refuse(key: str):
@@ -1411,6 +1418,8 @@ def do_approve(cfg, env, a, assertion) -> dict:
     st = {"touched": False}
     try:
         return _approve(cfg, env, a["hid"], assertion, st)
+    except Unsure:
+        raise
     except Refused as r:
         if r.key in UNTOUCHED or r.key in TOUCHED:
             return {"ok": False, "why": r.key, "touched": st["touched"]}
@@ -1513,6 +1522,8 @@ def _approve(cfg, env, hid: str, assertion: dict, st: dict) -> dict:
             write_json(os.path.join(d, "job.json"), job)
             go()
             launch(cfg, env, hid, d, hours)
+        except Unsure:
+            raise                                          # its unit may run: the folder stays for its supervisor
         except Exception:
             _drop_run_dir(d)                               # as a refused start: no folder left to hold a slot
             raise
@@ -1546,6 +1557,8 @@ def launch(cfg, env, hid: str, d: str, hours: float) -> None:
         rc, _ = run_bounded([cfg["systemd_run"], "--user", "--collect", "--quiet", "--unit", "factotum-handoff-h" + hid,
                              "-p", "RuntimeMaxSec=%d" % unit_max_s(cfg, hours), "-p", "KillMode=control-group", "--", *sup],
                             env=e, timeout=TOOL_WAIT_S)
+        if rc is None:
+            raise Unsure()
         if rc != 0:
             refuse("detach")
         return

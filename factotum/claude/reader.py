@@ -34,6 +34,7 @@ from pathlib import Path
 
 from .. import config as C
 from ..urlcheck import _host_of
+from . import marks
 from .runner import _AUTH_RE, _MISSING, RunResult, _finish, _num, usage_of
 
 TOOLS = ("WebSearch", "WebFetch")
@@ -197,8 +198,14 @@ def run(cfg: dict, question_prompt: str, *, run_dir, model, budget_usd, fetch: b
         killpg_=os.killpg) -> tuple[ReaderResult, list[dict]]:
     """One reader run; see the module's text. Returns the result, with the record of fetched hosts, and every event seen
     (for `outside.clean_findings` and `outside.counts`); a refused or timed-out run's `data` is None whatever its events held."""
-    res, events = _run(cfg, question_prompt, run_dir=run_dir, model=model, budget_usd=budget_usd, fetch=fetch, timeout_s=timeout_s,
-                       check=check, popen_=popen_, killpg_=killpg_)
+    mark = marks.opened("lookup", budget_usd, model)          # before the child starts; the lookup's row removes it (marks.py)
+    try:
+        res, events = _run(cfg, question_prompt, run_dir=run_dir, model=model, budget_usd=budget_usd, fetch=fetch, timeout_s=timeout_s,
+                           check=check, popen_=popen_, killpg_=killpg_)
+    except BaseException:
+        marks.drop(mark)
+        raise
+    res = marks.attach(res, mark)
     lines = hook_lines(run_dir)
     hook = None if lines is None else frozenset(h.lower().rstrip(".") for v, h in lines if v == "allow")
     return ReaderResult(**{f.name: getattr(res, f.name) for f in fields(RunResult)}, stream_hosts=stream_hosts(events),

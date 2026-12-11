@@ -60,7 +60,7 @@ from pathlib import Path
 from .. import cards as cardsmod, config as C, chat, dates, definitions, mcp_server, outside, prompts, review_mcp, review_pass, spoken, tray, views, walk
 from .. import stats_voice
 from .. import kinds  # noqa: F401  (registers every walk kind: review, list, one)
-from ..claude import runner
+from ..claude import marks, runner
 from ..db import begin_write, connect, log_run, now_iso
 from ..mcp_server import REF_RE, VIEW_NAME_MAX, VIEW_REFS, VIEW_WORD_MAX
 from . import clips as clipmod, convo, focus as focusmod, match as matchmod, session, turns
@@ -774,6 +774,7 @@ class _Turn:
         self.sid, self.seq, self.front, self.presses, self.words, self.by, self.today = session_id, seq, front, presses, words, by, today
         # the assistant, stage 2 (Task 9): what a turn of either mode keeps besides
         self.token = token                  # the focus token the line was said under (Assist mode; else the row's claude_focus)
+        self.run_mark: int | None = None    # this turn's `runs_open` row (claude/marks.py), removed with its record
         self.mode = "review"                # the session's mode when the turn began
         self.cfg: dict | None = None
         self.assist_ok = False              # the session may leave Review (it may make a view; `claude_viewed` is read for it)
@@ -1371,6 +1372,7 @@ class Assistant:
                     with self._lock:
                         if not self._live(t):                    # the last moment before its line is written
                             raise _Gone()
+                    t.run_mark = marks.opened(KIND, runner._flag(getattr(k, "cmd", []), "--max-budget-usd"), getattr(k, "model", None), session=str(t.sid))
                     res = k.turn(text, deadline_s=deadline, on_event=t.on_event)
                 finally:
                     if timer is not None:
@@ -2329,6 +2331,7 @@ class Assistant:
             print(f"factotum: Review aloud's turn {t.seq} was not recorded: {type(e).__name__}: {e}", file=sys.stderr)
         finally:
             if not closed:
+                marks.drop(t.run_mark)                           # no record was written: as before marks, no row
                 self._close_only(t)
             t.reply._set(done=True, final=final)
 
@@ -2453,6 +2456,7 @@ class Assistant:
             thread = self._thread(w, t) if ran and t.mode != "assist" and not t.stats_called else None   # chat.new_thread commits
                                                                  # on this connection, before the write below
             begin_write(w)
+            marks.close(w, t.run_mark)                           # in the commit that writes the turn's record (claude/marks.py)
             if thread is not None:
                 w.execute("INSERT INTO chat_messages (thread_id, role, text, created_at, via) VALUES (?, 'user', ?, ?, 'aloud')",
                           (thread, str(t.words or "")[:session.HEARD_CAP], now_iso()))

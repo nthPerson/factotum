@@ -38,6 +38,7 @@ TAG_TABLES = ("task_tags", "tag_attempts", "tag_suggestions", "tag_checks")     
 PUBLIC_TABLES = ("highlights", "stats_publishes")     # task stats 2's two additive tables (moved on purpose)
 PLAN_TABLES = ("task_plans",)                         # the planned day, stage 1: one additive table (moved on purpose)
 CAL_TABLES = ("calendar_events",)                     # the Calendar tab, stage 2 (moved on purpose: a new additive table)
+MARK_TABLES = ("runs_open",)                          # a Claude run in flight, claude/marks.py (moved on purpose: a new additive table)
 
 def _make(c, cfg, title="Call the plumber about the leak", body=None, now=HERE, **kw):
     begin_write(c)
@@ -512,7 +513,7 @@ def test_the_cards_table_is_additive(old_tree, tmp_path):
             {("table", "assistant_stats"), ("index", "assistant_stats_session")} |    # and task stats 1a eight; 1v one (moved on purpose: a new additive table)
             {("table", t) for t in TAG_TABLES} | {("index", "idx_task_tags_key")} |     # and task stats 1b four (moved on purpose: new additive tables)
             {("table", t) for t in PUBLIC_TABLES} | {("index", "idx_highlights_task")} | {("table", t) for t in PLAN_TABLES} |    # and task stats 2 two; the planned day one (moved on purpose: new additive tables)
-            {("table", t) for t in CAL_TABLES} | {("index", "idx_calendar_events_start")})    # the Calendar tab, stage 2 (moved on purpose: a new additive table)
+            {("table", t) for t in CAL_TABLES} | {("index", "idx_calendar_events_start")} | {("table", t) for t in MARK_TABLES})    # the Calendar tab, stage 2 (moved on purpose: a new additive table)
         RA = ("table", "assistant_read")                                                         # stage 5 adds its column runs_json
         AT = ("table", "aloud_turns")      # moved on purpose (calendar edit and Talk, 2026-11-28): the screen in a turn adds its column screen_json
         assert {k: v for k, v in after_master.items() if k in before_master and k not in (RA, AT)} == {k: v for k, v in before_master.items() if k not in (RA, AT)}
@@ -520,7 +521,7 @@ def test_the_cards_table_is_additive(old_tree, tmp_path):
             assert col in after_master[AT] and col not in before_master[AT]
         assert after_master[AT].startswith(before_master[AT].rstrip().rstrip(")").rstrip()[:200])
         new = ("cards", "lookups", "egress", "handoffs", "handoff_tokens", "assistant_read", "passkeys", "handoff_requests", *STATS_TABLES,
-               "assistant_stats", *TAG_TABLES, *PUBLIC_TABLES, *PLAN_TABLES, *CAL_TABLES)    # task stats 1v's table, 1b's four, 2's two, the planned day's one, the Calendar tab's one (moved on purpose)
+               "assistant_stats", *TAG_TABLES, *PUBLIC_TABLES, *PLAN_TABLES, *CAL_TABLES, *MARK_TABLES)    # task stats 1v's table, 1b's four, 2's two, the planned day's one, the Calendar tab's one (moved on purpose)
         assert {t: v for t, v in _dump(c).items() if t not in new + ("aloud_turns",)} == {t: v for t, v in before.items() if t not in ("assistant_read", "aloud_turns")}   # and every row
         now_turns, old_turns = _dump(c)["aloud_turns"], before["aloud_turns"]      # moved on purpose (calendar edit and Talk, 2026-11-28): its columns as before, then screen_json; its rows untouched
         assert now_turns[0] == old_turns[0] + ["screen_json", "claude_mode", "named_json", "fed_strangers"] and len(now_turns[1]) == len(old_turns[1])      # and the two of changes staged on named tasks
@@ -558,7 +559,7 @@ def test_the_read_only_commands_name_cards_on_a_file_from_before_stage_3(old_tre
     try:
         assert _not_migrated(c) == ("it has no cards, lookups, egress, handoffs, handoff_tokens, passkeys, handoff_requests, " + ", ".join(STATS_TABLES)
                                     + ", assistant_stats, " + ", ".join(TAG_TABLES) + ", " + ", ".join(PUBLIC_TABLES) + ", " + ", ".join(PLAN_TABLES)
-                                    + ", " + ", ".join(CAL_TABLES) + ", assistant_read.runs_json, assistant_read.strangers, aloud_turns.screen_json, aloud_turns.claude_mode, aloud_turns.named_json, aloud_turns.fed_strangers")   # stage 4's and 5's and hand-off approval's after it; task stats 1v's assistant_stats, 1b's four, 2's two, the planned day's one, the Calendar tab's one (moved on purpose)
+                                    + ", " + ", ".join(CAL_TABLES) + ", " + ", ".join(MARK_TABLES) + ", assistant_read.runs_json, assistant_read.strangers, aloud_turns.screen_json, aloud_turns.claude_mode, aloud_turns.named_json, aloud_turns.fed_strangers")   # stage 4's and 5's and hand-off approval's after it; task stats 1v's assistant_stats, 1b's four, 2's two, the planned day's one, the Calendar tab's one (moved on purpose)
     finally:
         c.close()
 

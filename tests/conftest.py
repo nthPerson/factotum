@@ -87,6 +87,13 @@ def _no_real_runner(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_marks(monkeypatch):
+    """A test marks Claude runs (`claude/marks.py`) only in the database it names itself: the process-wide target starts unset."""
+    from factotum.claude import marks
+    monkeypatch.setattr(marks, "_PATH", None)
+
+
+@pytest.fixture(autouse=True)
 def _no_real_resolve(monkeypatch):
     """`urlcheck.public_url` looks a name up through `urlcheck.RESOLVE` unless it is given a resolver: no test resolves a real
     name (the network, and an answer that changes under the suite). A name is refused unless a test passes its own resolver."""
