@@ -181,7 +181,9 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
   and the asked question is said only while its item is in front.
 - **`focus_edit` (until 2026-11-23 `review_edit`) writes the page editor's keys and shapes only** (2026-11-21, `review_mcp.edit`, `EDIT_FIELDS`; in Assist mode also `waiting_on` by name, Ruling 19, below): never an address, a value over its limit
   (text 2,000, why now 300, name 80) is refused and never cut (cutting would lose the end of the owner's own words at Apply), and a refusal never repeats the
-  value. A note is `<id>:note-a<rev>`, so a second note never replaces the first. The Apply read-back names what Claude staged, a note beside a decision too.
+  value. A note is `<id>:note-a<rev>`, so a second note never replaces the first. The Apply read-back names what Claude staged, a note beside a decision too; since 2026-12-11 a rename Claude staged is said there with its new
+  name, "renamed to “…”", quoted as Claude's words and marked as others' words, while Review mode's own "Staged: renamed." right after the edit stays as
+  recorded (`assistant.md`, the rename read-back).
 - **The model's words reach the owner only through `assistant.clean_sentence`** (2026-11-21): at most `MAX_SPOKEN` (3) sentences, the rest only on the card;
   the server says what this turn staged after them. "Staged this turn" is the TRAY's answer, read on the turn's own connection when a sentence is judged
   (`Assistant._tray_now`: rows of origin `assistant` above the revision read when the turn began, the read-back's own source; fix pass 2026-11-21, Ruling 23):

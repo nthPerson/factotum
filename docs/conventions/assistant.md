@@ -164,6 +164,17 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
   and the old build (which never reads `cards`) can undo the batch on its own. Read a card's state through `cards.get` /
   `cards.waiting`, never the raw column (`tests/test_holding_cards.py::test_accept_is_one_batch_and_undo_puts_the_card_back`,
   `test_an_accepted_card_is_never_pruned_while_it_waits_again`).
+- **An accept's card write and its `batch_id` commit with the batch, or nothing is kept** (2026-12-11; `cards.accept`, `_link_batch`, `_NotMade`,
+  `batches.apply(before_commit=)`, core.md): the card's accepted write rides in the batch's transaction, and `_link_batch`, called before the
+  batch's commit, names the batch on the card; so a crash or an error anywhere leaves the card waiting with no task, or accepted with its batch
+  named (stage 3's window, an accepted card with `batch_id` NULL that no undo could find, is closed). When every change is skipped, `_NotMade`
+  rolls the card's write back with the batch: the card is as it was, its `rev` unchanged (it was put back with `rev` + 2 before), and accept
+  raises `ValueError` with the skip's reason. The read-side derivation `cards._BATCH` stays for rows an older build left; `cards.prune` and the
+  expiry still read the raw column (OPEN_POINTS). **A reopen after History's undo sets the card's reminder again:** the reopen batch adds, as
+  `add_reminder` ops, the card's reminders still ahead that the task does not already hold pending or snoozed; `reminder_not_set` is true only
+  when a reminder was dropped because its time passed, or the answer is "already". Tests: `tests/test_card_accept_crash.py`
+  (`::test_a_crash_at_any_commit_of_an_accept_leaves_nothing_or_the_whole_accept`, `::test_every_change_skipped_raises_and_changes_nothing`,
+  `::test_an_accept_its_history_undo_and_the_reopen_as_before`).
 - **The capture and card sentences carry no colon, and a card's title is said inside “…” as others' words** (2026-11-24;
   `assist.SAID`, `cards.WORDS`, `card_words`, `_card_name`): a listener hears only full stops and commas; the title is the model's or a
   stranger's, so it is quoted, its own quote marks taken out, and marked `others`; a new sentence joins the tables the forbidden-word
@@ -436,7 +447,7 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
   `assistant_edit` after an add (a made task or a card) is refused and the server says "A task was added in this turn, so nothing was staged. Say the change again."; `add_task` after a staged call is a tool error told to the model only.
   Within one turn nothing else replaces the call's record, so its read-back and its "undo" stay whole. **Refused outright:** Review mode, or a turn that OPENED in Review mode (`edit_review`: `assist.hand_off` writes the session's mode
   on the turn's row as `aloud_turns.claude_mode`, and the tool accepts only `claude_mode` `assist` or a focus token at the open, checked before the write and again inside it, so a Review-opened turn that calls `assistant_view`
-  and so becomes Assist mode is still refused); the file-only switch off (`many_off`); others' words anywhere earlier in the talk (`many_read`, below), unless every task the call names is one whose number the owner says in the same sentence (2026-12-02, below). **The others'-words gate** (`mcp_server._strangers_in_talk`, inside `assistant_edit`'s `check(w)`, inside its write; `READ_KINDS_OK`
+  and so becomes Assist mode is still refused); the file-only switch off (`many_off`); others' words anywhere earlier in the talk (`many_read`, below), unless every task the call names is one whose number the owner says in the same sentence (2026-12-02, below) or one `assistant_target` fixed in this turn (2026-12-11, the last bullet). **The others'-words gate** (`mcp_server._strangers_in_talk`, inside `assistant_edit`'s `check(w)`, inside its write; `READ_KINDS_OK`
   = `("task", "view")`): its scope is the WHOLE TALK, not the turn, because one Claude process serves one session and ends with it (`Assistant._process` reuses it only for the same session; `end`, `drop`, a failed turn and the watchdog end
   it; a new session starts a new process with a fresh nonce), so what a turn read is still in its context in the next turn. It FAILS CLOSED: an exception reading the record refuses, a mark that cannot be written fails the turn before the model
   is asked, and a seq that is not a whole number raises; an unreadable record refuses outright, whatever the owner named. The sentence is "Once a task, a list or someone else's words have come up in a talk, I change only a task whose number you say in the same sentence. Say its number with the change, or stop, tap Talk again, and say it." (`SAID["many_read"]`, 2026-12-02; before it "I can change tasks by name only at the start of a talk, before a task, a list or someone else's words come up. Close what is open, stop, tap Talk again, and say the change.", and the whole-stage review found
@@ -454,7 +465,7 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
   `Assistant._fed` before the line is written (only for a session that can be in Assist mode, `t.assist_ok`: a Review-only session's turn writes and risks nothing more, `::test_a_review_only_sessions_turn_writes_no_mark_and_cannot_fail_on_it`), from `_fed_strangers(msg)` = `bool(msg.get("data"))` in both modes): in Assist mode any message with a task in focus or a list, a pending question, others' words said earlier or a finding
   card. **A task whose number the owner says in the same sentence still works after others' words** (2026-12-02; design `docs/superpowers/specs/2026-12-02-named-task-after-reading-design.md`; changed the same day after three automatic security
   findings on matching a name inside his sentence; `mcp_server.OWNER_NAMED_MAX`, `_owner_words`, `_said_numbers`, `_SAID_NUMBER`, `_number_name`, `_numbers_as_tasks`, `_owner_numbered`, inside `check(w)`, inside the write; `review_mcp` as at
-  8add867 but for `SAID["many_read"]`): with the gate closed, the call is taken when, and only when, it has no `planned_on`, has one to `OWNER_NAMED_MAX` = 3 entries, and EVERY entry is a `task` whose number his sentence of THIS turn says; ANY
+  8add867 but for `SAID["many_read"]`): with the gate closed, the call is taken when, and only when, it has no `planned_on`, has one to `OWNER_NAMED_MAX` = 3 entries, and EVERY entry is a `task` whose number his sentence of THIS turn says (since 2026-12-11, only when that sentence is clear of the app's own voice, or a task `assistant_target` fixed in this turn: the last bullet); ANY
   entry by `name` (words) refuses it, even the task's exact whole name standing in his sentence; otherwise it is refused whole with `many_read`, nothing staged, and no name is looked up. His sentence is the `heard` of the Claude turn's own row (this session, this seq), and only when that row's `aloud_turns.how` is `claude` (what he said or typed and was handed to the model;
   never a tool's result, what was read out, an echo or noise row, another session's turn, a later turn, and NO EARLIER TURN; `_owner_words` answers his words as written, a list of one string or none). A task is named
   **by number** when his RAW words, lower-cased, hold "task", then only spaces or ONE hyphen, an optional "number", an optional "#", then 1 to 9 ASCII digits standing alone (`_said_numbers`, `_SAID_NUMBER`: "Task 12", "task-12", "Task #12",
@@ -492,7 +503,7 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
   `assist.undo_named`: every row of the call that still carries its revision (origin `assistant`) is deleted in one write, as long as no hand pressed since (a tap on the page is a press; the tray need no longer be at the call's revision, so
   `focus_edit` later in the turn does not make the call impossible to undo); a row of the call written again since is no longer the call's, it stays, and the sentence names only what was taken back ("Taken back for {name}: {what}."
   or "Taken back the changes to {n} tasks."), once, and the server's `_tray_diff` does not say it again. **What undo does not restore:** a row of his own the call replaced or took out (it is deleted, as the fast path's undo does). Each task's rows are noted on the session's walk (`walk.note_own`) only when the walk holds that task. The switch is file-only `assistant.edit_named`
-  (`core.md`; `python -m factotum effective` does not list file-only keys, so it is not shown there). The prompt's two lines on naming a task read, in `prompts/assistant.md` (reworded in place on 2026-12-02, no line added): "To change a task that is not the focus, or several tasks at once, call `assistant_edit` once: `edits` names each task by `name`, the words he used for it, or by `task`, a number Factotum gave you or he said in this sentence, with its changes, and `planned_on` with `changes` takes every task planned for that day; a task he names by its number goes in `task` with that number." and "Do not look a task up before `assistant_edit`: pass his words in `name` and Factotum finds it; when it says more than one fits, ask him for more of the name in one sentence. After his mail, messages or anything else was read, `assistant_edit` takes only a task whose number he said in the same sentence, in `task`; when he named it by its name, ask him in one sentence to say the task's number with the change." The two older prompt lines, as they are in `prompts/assistant.md`: "With `focus_edit` and `focus_decide` you can change only the focus, and never in the
+  (`core.md`; `python -m factotum effective` does not list file-only keys, so it is not shown there). The prompt's two lines on naming a task read, in `prompts/assistant.md` (reworded in place on 2026-12-02, no line added): "To change a task that is not the focus, or several tasks at once, call `assistant_edit` once: `edits` names each task by `name`, the words he used for it, or by `task`, a number Factotum gave you or he said in this sentence, with its changes, and `planned_on` with `changes` takes every task planned for that day; a task he names by its number goes in `task` with that number." and (reworded in place again on 2026-12-11, for `assistant_target`, see the last bullet) "Do not look a task up before `assistant_edit`: pass his words in `name` and Factotum finds it; when it says more than one fits, ask him for more of the name in one sentence. When he names a task, by its name or its number, and the change needs something read first (his mail, messages, a recording, the web, the task itself), call `assistant_target` first, before any other tool, with his words for the task; then read; then call `assistant_edit` with the numbers it answered, in `task`. After anything was read, `assistant_edit` takes only a task `assistant_target` fixed in this turn or whose number he said in the same sentence; when `assistant_target` is refused because something was read already, ask him in one sentence to say the task's number with the change." The two older prompt lines, as they are in `prompts/assistant.md`: "With `focus_edit` and `focus_decide` you can change only the focus, and never in the
   turn you brought it into focus." and "You cannot send or draft mail, link or merge tasks, change another task except with `assistant_edit` in assist mode, pin, or search the web: say so in one sentence. You can look in the owner's mail,
   calendar, messages, recordings and tasks." (`::test_the_two_older_lines_no_longer_contradict_the_four`; `tests/test_assist_assistant.py` `NEW_RULES`, `PIN_REFUSAL` and `REWORDED`, `tests/test_aloud_assistant.py` `REQUIRED` moved on purpose). Tests: `tests/test_assistant_edit.py::test_two_named_tasks_are_staged_in_one_write_and_read_back`, `::test_a_model_turn_reads_the_call_back_after_its_words`, `::test_planned_on_moves_every_open_task_planned_that_day`,
   `::test_six_tasks_name_four_and_two_more`, `::test_ten_long_names_keep_the_closing_sentence`, `::test_one_task_reads_as_focus_edit_does`, `::test_all_or_nothing`, `::test_a_task_factotum_did_not_give_is_refused`,
@@ -505,3 +516,60 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
   `::test_a_row_the_owner_staged_on_the_page_is_said_replaced_once`, `::test_a_replaced_row_is_said_once_in_a_model_turn`. The pins moved on purpose: the Assist-only extra tools (`STATS_TOOLS + EDIT_TOOLS`
   after the 31, 38 to 39 where counted) in `tests/test_mcp_aloud.py` (`ASSISTANT_SAID`'s keys also gained `edit_review`, `one_edit`, `add_after_edit`), `tests/test_aloud_session.py` (`aloud_turns` columns), `tests/test_assist_schema.py` (`assistant_read.strangers`), `tests/test_holding_cards.py` (the five columns in the old-file comparison and `__main__._not_migrated`, which names up to thirty-two missing things), `tests/test_stats_voice_model.py`, `tests/test_handoff_draft.py`, `tests/test_sources_session.py`, `tests/test_handoff_surfaces.py`,
   `tests/test_lookups.py`, and the prompt's line count; no pin of the 31, the focus tools' schema or the connector's and the skill's listings moved.
+- **A rename the MODEL staged is read back with its new name, quoted as its words, and the answer is marked** (2026-12-11, the owner's answer of 2026-12-10;
+  `review_mcp.EDIT_WORDS["name_to"]` "renamed to “{name}”", `_rename_words`, `RENAME_CAP` 60, `RENAMED_TO`, `_claude_words(name_said=)`, `_fit_parts`,
+  `many_lines(name_said=)`, `aloud/assistant.py` `_read_back(name_said=)`): it is said so in the Apply question (`review_mcp._claude_staged`; Review
+  aloud, Assist mode and the claude.ai review tools' `review_apply` read the same tray), in Assist mode's read-back after the model's `focus_edit`
+  (`name_said=end_mode == "assist"`) and in `assistant_edit`'s read-back (`many_said`, `many_lines(name_said=True)`). The name goes through
+  `spoken.flat`, `speakable` and `spoken._quoted`, is cut on a word at 60 characters and never ends on a small word once cut; a name that cannot
+  be said gives "renamed" alone, and in a several-task line a name that does not fit `MANY_LINE_CAP` falls back to "renamed", never to "and
+  more". **Marked as others' words wherever it is said:** apply's confirm answer goes through `_with_data(…, force=named)` (so `turns._answer`
+  sets `out.others`, and the review tools' answer gains `data`); the Assist read-back sets `t.others` and the reply's `others`; `many_said`'s
+  flag rises when a name is said. With no new name said no key is added and every answer is as before. **Unchanged, word for word, because
+  Review's recording pins them** (`tests/golden/review_said.json`): Review mode's read-back right after the edit ("Staged: renamed.") and every
+  take-back ("Taken back what Claude staged here: renamed."); `turns.py`, `focus_edit`'s own `said` and `review_edit` are unchanged. The
+  owner's own rename is staged only on the page (no fixed phrase renames), so his Apply question names nothing. Tests:
+  `tests/test_rename_read_back.py` (`::test_the_apply_read_back_says_the_new_name`, `::test_review_modes_read_back_right_after_the_edit_stays_renamed`,
+  `::test_a_hostile_or_long_name_is_said_as_data_and_bounded`, `::test_the_apply_answer_carries_data_only_when_it_says_a_new_name`,
+  `::test_many_said_marks_a_new_name_as_others_words`), `tests/test_rename_read_back_assist.py`. Moved on purpose:
+  `tests/test_review_edit.py::test_the_apply_read_back_names_claudes_changes`, `::test_the_read_back_of_a_tray_with_only_claudes_rows`,
+  `tests/test_assist_speech_overlay.py::test_no_staged_free_text_of_another_origin_is_said` and its model-rename test, renamed
+  `::test_a_name_the_model_staged_is_read_back_quoted_and_said_as_stored`.
+- **The target fixed before reading, and the app's own voice** (2026-12-11; design `docs/superpowers/specs/2026-12-02-named-task-after-reading-design.md`
+  §7; `mcp_server.assistant_target`, `_TARGET_DESC`, `_target_props`, `_fixed_of`, `_targeted_this_turn`, `_owner_clear`, `EDIT_TOOLS = ("assistant_target",
+  "assistant_edit")`, also in `ASSIST_ONLY` and `ALOUD_RECORDS`; `aloud/session.py` `clear_of_app`, `NAMED_CLEAR_MS` 3000, `open_turn(…, after_ms=)`):
+  **`assistant_target`** is an Assist-only tool under the same file-only switch as `assistant_edit` (`target_off`), refused in Review mode, in a
+  Review-only session and in a turn that opened in Review mode (`edit_review`). The model calls it FIRST in a turn, before any other tool, when
+  the owner names a task by its name or number and the change needs something read first. One to three entries (`OWNER_NAMED_MAX`), each
+  exactly one of `{name}` or `{task}` (`target_bad`); one call a turn (`one_target`). Inside one write behind the aloud guard it is taken only
+  while nothing others wrote is in the talk (`_strangers_in_talk` false; an unreadable record refuses: `target_read`), and only when this turn's
+  sentence is clear of the app's own voice (`_owner_clear`, below), for an entry by name and by number alike; otherwise it is refused and nothing
+  is fixed. An entry by number counts only when this turn's sentence says that number (a number the session was merely given does not suffice
+  here; it still does for `assistant_edit` while nothing has been read). The server finds each name among the open tasks as applied, as
+  `edit_many` does (`review_mcp._name_words`, `_find_named`: none `target_noname`, more than one `target_which`); a task named twice is
+  `target_twice`, one not open `target_closed`; all or nothing. It changes nothing and stages nothing: it writes `aloud_turns.target_json =
+  {"session", "seq", "tasks"}` on THIS turn's own row (only while NULL) and answers `{"status": "fixed", "tasks": [ids]}`, numbers only, which
+  `ALOUD_RECORDS` notes as seen and records as no read. Its refusals are tool errors told to the model (`ASSISTANT_SAID`: `target_read`,
+  `one_target`, `target_bad`, `target_noname`, `target_which`, `target_closed`, `target_twice`, `target_off`), never spoken. **After others'
+  words**, `assistant_edit` takes the call only when every entry is a `task` that is either in this turn's fixed record (`_fixed_of`: exactly
+  that shape, this session and this seq, one to three distinct whole numbers; anything else is nothing fixed) or whose number this turn's
+  sentence says when that sentence is clear of the app's voice; still no `planned_on`, at most three, never by `name`. A fixed task counts only
+  in its own turn. When only the voice rule kept the call out it says `SAID["many_unclear"]` "I could not be sure that sentence was yours and not
+  my own voice, so nothing was staged. Say it again in a moment, or type it."; otherwise `many_read` as before. A task the target fixed also
+  passes `not_seen`. **The app's own voice:** the additive column `aloud_turns.clear_of_app` is written when a turn opens, for a session that may
+  leave Review (`assist_ok`), from `session.clear_of_app(by, after_ms, fresh)`: typed 1; spoken with a whole-number `after_ms` (the page's time
+  from the end of its last clip to the start of the speech) of at least `NAMED_CLEAR_MS` 1; spoken with no `after_ms` in a fresh session (Assist
+  mode, no walk, list or pending walk, nothing read, no earlier turn) 1; everything else 0, a tap included. A Review-only session keeps the old
+  INSERT and a NULL, which reads as not clear (`_owner_clear` takes exactly 1, on the turn's own row whose `how` is `claude`). No page change: the
+  page already sends `after_ms` once a clip has ended, and it is half duplex. **The accepted exposure:** with nothing read yet the model may
+  fix up to three tasks by name that the owner did not literally name; a later read can then only choose among those and shape what is staged
+  on them, which is staged only, read back with each task's name and undoable. Before this tool the same model could already change those
+  tasks by name while nothing had been read. No name is matched against his sentence, on purpose (removed on 2026-12-02 after three findings).
+  The prompt's line on naming a task (`prompts/assistant.md`, line 24) and `_EDIT_DESC` say to call `assistant_target` first; the tool count of
+  an Assist session went from 39 to 40. Tests: `tests/test_assistant_target.py`
+  (`::test_the_owners_sentence_by_name_is_fixed_then_changed_after_reading`, `::test_a_target_after_any_read_of_the_talk_is_refused`,
+  `::test_a_target_in_one_turn_does_not_open_the_next`, `::test_a_malformed_or_hand_edited_record_fails_closed`,
+  `::test_the_rule_for_a_sentence_clear_of_the_app`, `::test_a_spoken_number_under_the_window_or_with_unknown_timing_does_not_count`,
+  `::test_a_fresh_sessions_first_spoken_sentence_counts`, `::test_typed_counts_whatever_came_before`); pins moved on purpose in
+  `tests/test_assistant_edit.py`, `test_holding_cards.py`, `test_aloud_session.py`, `test_handoff_draft.py`, `test_handoff_surfaces.py`,
+  `test_stats_voice_model.py`, `test_lookups.py` and `test_mcp_aloud.py`.

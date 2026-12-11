@@ -50,7 +50,7 @@ the owner's open questions and the paid checks still to run. Newest stage last.
   minute between a merge and the restart Talk on the old server reads lists but draws no focus line and "back to review" stays on
   the tab (no `mode` in the old answers): SETUP §18 says to tap no Talk then. The sentences' own hint in Settings still says "five cents for a session's first"
   (`tests/test_aloud_page.py` pins it word for word); the measured figures are on Talk's switch. Three questions are the OWNER's,
-  unchanged by this stage, each with the words to put to him: (1) an Apply said aloud is trusted like a tap (`applied_by` `said` is in
+  unchanged by this stage, each with the words to put to him (closed: all three answered by the owner on 2026-12-10, see the last section): (1) an Apply said aloud is trusted like a tap (`applied_by` `said` is in
   `mcp_server.HAND_APPLIED`), even when the tray holds a row a connector or skill staged with a stranger's address, so
   `_spoken_applies` then counts that address as known (the 2026-11-20 convention above reads stricter than the code: it distrusts
   only an Apply made without a hand). "When you say "apply" aloud, Factotum treats it like your tap on Apply, even if a Claude
@@ -74,8 +74,8 @@ the owner's open questions and the paid checks still to run. Newest stage last.
   name exempting a one-word name from `names_task`; a parity tool for version-3 copies; walks of kind `review` not pruned; and from
   2B's review, a session thread missing from the newest ten drawn with a composer (the server refuses), "pin it" on a pinned task
   saying "Staged …" (`pin:nothing`). Of this stage, still open: `cards.accept` leaves `batch_id` NULL between its two commits (a
-  crash there leaves an accepted card no undo can find); a reopen after History's undo does not bring the card's reminder back (it
-  answers `reminder_not_set`); a quiet spoken "accept" is not asked first (it needs a question kind of its own, bound to the card's
+  crash there leaves an accepted card no undo can find) (closed 2026-12-11: see the last section); a reopen after History's undo does
+  not bring the card's reminder back (it answers `reminder_not_set`) (closed 2026-12-11: see the last section); a quiet spoken "accept" is not asked first (it needs a question kind of its own, bound to the card's
   id and rev; `turns.py` is never edited); a card title's own colon and dash are said as written (a voice add's "Added. …" says them as a
   comma since the fix pass, `assist._whole_name`); after a tap, "undo" says "Nothing to undo here. An Apply is
   undone with Undo on the screen." even when no Apply is meant, and "accept" with nothing just read says "No card was just read.";
@@ -153,7 +153,7 @@ the owner's open questions and the paid checks still to run. Newest stage last.
   header control's tap target is about 25 px high on a phone (Close is 44 px); the control shows on a fresh install with Review aloud
   off, since `assistant.enabled` is on when absent (the guide then says where to turn things on). Carried from the reviews: W1, a
   `systemd-run` that times out but whose unit starts anyway is reported as a refusal ("It did not start. Nothing ran.") while its
-  supervisor may run on (exit 1 and keep the folder would fix it); a lost row is not polled again (Ruling 5; poll slowly); the poll's
+  supervisor may run on (exit 1 and keep the folder would fix it) (closed 2026-12-11: see the last section); a lost row is not polled again (Ruling 5; poll slowly); the poll's
   one bounded wait per silent machine blocks the tick (a thread of its own); in `act` mode the session IS the owner on that machine,
   and only a separate operating-system user for hand-offs would be a real boundary (only branch protection stops a push; an act
   session can commit on the local default branch); submodules are empty in a hand-off's worktree; the prompt's folder line against
@@ -325,7 +325,7 @@ the owner's open questions and the paid checks still to run. Newest stage last.
   scheduler's tick (never run on a copy with his config), so the stamp's write, a real arrival run and a served request are covered by tests and by
   T1's `--keep` runs only; listening, the phone and the reading voice (not changed by this stage). LEFT OPEN by the rehearsal, the paid checks (T1 and T2,
   2026-11-27) and the whole-stage review (2026-11-27): a run killed by a restart writes no `runs` row (the review's F5), so its cost is missing from the
-  day's sums, which are worked out from those rows; the owner-list check in `batches._tag_op` (`_owner_lists`, one SELECT per op) and `tagging.month`'s
+  day's sums, which are worked out from those rows (closed 2026-12-11: see the last section); the owner-list check in `batches._tag_op` (`_owner_lists`, one SELECT per op) and `tagging.month`'s
   read scan tables that have no index for them (`changes`, `tasks.created_at`), fine at this size and growing with the table; **signals are not stable
   between two runs of the same tasks** (T1: of two runs of the same twenty tasks the kind differed on one and the signals on nine, with no planted
   instruction obeyed in either), so Check tags and the rule that model-read signals stay off the public page until a sample is checked are the answer;
@@ -382,7 +382,7 @@ the owner's open questions and the paid checks still to run. Newest stage last.
   has no per-project hours. HIGHLIGHTS: `codename` and `name_like` flag much ordinary vocabulary (more ticks for him: a word of four letters used in one project's
   task names, any capitalised word after the first that is not a label word); `person` reads every task's counterpart and waiting-on of any project; a run killed by a
   service restart in the middle writes no `runs` row and is not counted toward the day (its queued row runs again; each restart can add one uncounted $0.10 run to
-  a day that stays under 60 cents otherwise); the command `highlight` is not held by the day's gate, so a paid check in the morning shortens that day's allowance;
+  a day that stays under 60 cents otherwise) (closed 2026-12-11: see the last section); the command `highlight` is not held by the day's gate, so a paid check in the morning shortens that day's allowance;
   "Draft highlights for reached goals" queues every reached goal of every project shown by name, and the queue drains within the day's bound over several days and
   stops by itself; a goal closed outside a batch (an import) has no close time and is drafted only by that tap; the switch's sentence now takes the server's figures
   (3 to 4 cents a draft, measured 3.4 once; 60 cents a day); the page's flag check is an approximation (whole word, case-insensitive) and the server's decides, a 409 `flagged` redrawn. PUBLISH: the
@@ -508,9 +508,9 @@ the owner's open questions and the paid checks still to run. Newest stage last.
   A press dropped by the hold after a link answer (`linkShiftedAt`, page.md) is still counted as a press by Review aloud's frozen `aloudCounts`, which lets the spoken question go though nothing is sent; it needs Review aloud running and a second click within 400 ms of a link answer.
 - **Known open points after a task the owner named, after reading** (2026-12-02; design `docs/superpowers/specs/2026-12-02-named-task-after-reading-design.md`; the task report under `.superpowers/sdd/named-after-read/`). SETTLED THIS
   FAR (changed the same day after three automatic security findings on matching a name inside his sentence): after others' words in a talk, `assistant_edit` takes a task only by its NUMBER said in the SAME sentence ("task <N>", read
-  from his raw words; this turn's; no earlier sentence counts), at most three, no `planned_on`; a number he says in the sentence counts as given. WHAT IS LEFT FOR HIM: (a) naming a task by its NAME after reading is not possible
+  from his raw words; this turn's; no earlier sentence counts), at most three, no `planned_on`; a number he says in the sentence counts as given. WHAT IS LEFT FOR HIM: (a) (closed 2026-12-11: see the last section) naming a task by its NAME after reading is not possible
   (any name, even the task's exact whole name, refuses the call; so does a task he named in an earlier sentence: "Task 12 has changed." then "now read my mail and fix it"); the model is told to ask him for the number. The sound way to
-  allow names is for the model to fix the target task BEFORE it reads anything, recorded by the server while the gate is still open; that is a design of its own. (b) THE APP'S OWN VOICE: the app's own reading (of a mail, say) heard
+  allow names is for the model to fix the target task BEFORE it reads anything, recorded by the server while the gate is still open; that is a design of its own. (b) (closed 2026-12-11: see the last section) THE APP'S OWN VOICE: the app's own reading (of a mail, say) heard
   back by the microphone and taken as a new sentence could say a task's number after others' words; the echo guard (`aloud/turns.py`, unchanged) is the only defence; what would close it, his decision: count only typed words, or
   speech heard clearly with no reading playing, as naming a task after others' words. Not built. STILL OPEN, HIS DECISION: a focus or a list of his own tasks still closes the gate for every OTHER task, as do the reads that close it
   today, so "move the second one to Friday" after a list is still refused; `planned_on` after others' words and a fourth task stay refused. LIMITS OF THE RULE: numbers are read as digits only ("task 12" as the speech models or his
@@ -524,6 +524,75 @@ the owner's open questions and the paid checks still to run. Newest stage last.
   window, the longest two words of the title are searched and the newest hit is taken, whatever its title. Three late
   12-08 mails resolved that way to other recordings (each a recording another mail named) until the window learned the
   title's MM-DD. Left as is: the fallback is what finds a recording Plaud renamed after mailing. A design would refuse a
-  fallback hit that another mail, or a synced `plaud_note`, already names.
-- **Eight recordings the trigger passed over on 2026-12-10** (uids 545 to 552, `[Plaud] …`): the watermark is past them, so
-  only `sync-file <plaud_id>` by hand brings them in, at the owner's word (about $0.21 each).
+  fallback hit that another mail, or a synced `plaud_note`, already names. (Closed 2026-12-11: built, with two limits left; see the
+  last section.)
+- **The eight recordings the trigger passed over on 2026-12-10** were synced by hand the same evening, between 18:11 and 18:14 PST,
+  each to its own recording (runs 1463 to 1471, $1.81 in all).
+
+## The December backlog round (built 2026-12-11)
+
+- **The owner's three questions are settled** (his answers of 2026-12-10; asked in full under "after stage 2B", repeated in later stages as
+  "the owner's three questions"): (1) a spoken Apply stays trusted like a tap, also when a Claude conversation staged a row of the tray:
+  `applied_by` `said` stays in `mcp_server.HAND_APPLIED`, so the code was right, and the 2026-11-20 bullet of `docs/conventions/review.md` that read
+  stricter now says so; (2) Claude is not refused a field the owner staged himself: Claude's version replaces his and he is told so ("That
+  replaces what you had staged …"), as built; (3) the read-back says the new name after a rename the model staged: built on 2026-12-11,
+  "renamed to “<new name>”" (`review_mcp.EDIT_WORDS["name_to"]`, `_rename_words`; `docs/conventions/assistant.md`).
+- **Seen on his own devices** (his word of 2026-12-10): the app, voice mode included, was tested on his real iPhone and on his Windows laptop,
+  in the Edge browser and in the installed app on both. That closes every stage's "NOT SEEN" / "NOT REHEARSED" entry of the kind "a real iPhone",
+  "the installed app", "his own voice", "the phone's microphone", without each stage's paragraph being rewritten. Entries that name a SPECIFIC
+  check stay open: a Refuse and a lapse of a hand-off, P4 (a live hand-off across the service's restart), the connector call, a real push of
+  Publish, dark mode at every state, a real mouse's drag and hover, and the paid check of the named-task design (§6, his own sentence through
+  the real model on a copy).
+- **CLOSED by this round**, each where it stands above:
+  - "after stage 3": `cards.accept` leaving `batch_id` NULL between its two commits. The card's accepted write and its `batch_id` now commit with the
+    batch or not at all (`batches.apply(before_commit=)`, `cards._link_batch`, `_NotMade`); when every change is skipped nothing is kept and the
+    card's `rev` is unchanged. Tests: `tests/test_card_accept_crash.py`.
+  - "after stage 3": a reopen after History's undo not bringing the card's reminder back. The reopen adds the card's reminders that are still ahead
+    and that the task does not already hold pending or snoozed; `reminder_not_set` is true only when a reminder was dropped because its time
+    passed, or the answer is "already" (`::test_an_accept_its_history_undo_and_the_reopen_as_before`).
+  - "after stage 5", "Carried from the reviews": W1. A `systemd-run` that passes its bound now keeps the run's folder and ends `approve` with exit 1
+    (`Unsure` in `tools/factotum-handoff`), which Factotum follows as a run it lost track of, never "It did not start. Nothing ran.";
+    `tests/test_handoff_launch_unsure.py`. A machine keeps the old behaviour until its wrapper is installed again (SETUP §18).
+  - "after task stats 1b" (the review's F5) and "after task stats 2" (HIGHLIGHTS): a run killed by a restart writing no `runs` row. A run is now
+    marked in `runs_open` before its process starts, and the service's next start turns the mark of a process that is gone into one failed
+    `runs` row, counted by the day's bounds at the run's budget (`claude/marks.py`; `tests/test_run_marks.py`).
+  - "after a task the owner named, after reading": (a) naming a task by its NAME after reading, now possible when he names it in the sentence that
+    asks for the reading, in a talk where nothing was read yet (`assistant_target`), and (b) the app's own voice (`aloud_turns.clear_of_app`);
+    the design is §7 of `docs/superpowers/specs/2026-12-02-named-task-after-reading-design.md`.
+  - "The Plaud trigger's renamed mail": the keyword fallback no longer takes a recording that is spoken for (`plaud.locate(taken=)`,
+    `sync_file.spoken_for`, only on the trigger's path); `tests/test_plaud_spoken_for.py`.
+  - The three Review group-route tests that failed from about 2026-12-09 (fixed dates against the real today): fixed in the tests
+    (`docs/conventions/ops.md`).
+  - ntfy is removed: the app's own notifications are the one sender (`docs/conventions/notifications.md`).
+- **Still open, carried unchanged:** after others' words, a focus or a list of his own tasks still closes the gate for every other task ("move the
+  second one to Friday" after a list is refused); a task named by its name after something was read in an EARLIER turn still needs its number;
+  `planned_on` and a fourth task stay refused after others' words; "task twelve" in words names nothing.
+- **New open points:**
+  - The target fixed before reading: with nothing read yet, the model may fix up to three tasks by name that the owner did not literally name; a
+    later read can then only choose among those and shape what is staged on them (staged only, read back with each task's name, undoable). That
+    exposure is accepted: before `assistant_target` the same model could already change those tasks by name while nothing had been read, and no
+    name is matched against his sentence, on purpose (that path was removed on 2026-12-02 after three findings). Whether the real model calls
+    `assistant_target` FIRST is not known until the paid check.
+  - The app's own voice: a spoken turn with no timing after a clip that was cut short, or after a noise turn, counts as not clear, so he hears
+    the refusal once and says the sentence again (or types it).
+  - `cards.prune` and the card expiry read the raw `cards.batch_id` column, not the derived one (`cards._BATCH`); this matters only for a row an
+    older build left in the old window.
+  - The Plaud fallback's two limits: a mail later in the same pass is not yet in `trigger_seen`, so an earlier late mail could still take its
+    recording unless Factotum already holds it; `recordings` is written when a recording is located, also when its sync then fails, so a renamed
+    recording whose first sync failed is refused by a later fallback on the trigger's path (by hand, `sync-file`, it works).
+  - Runs that are not marked: the hand-run commands (`highlight`, `tag`, `file-task`, `chat`, `claude-check`, `tick`, `lookup-check`) mark nothing,
+    because only `serve` names its database to `marks.mark_into`. A lookup whose record rolls back becomes a restart row at the next start
+    (counted, with words that do not quite fit). A future caller that runs Claude and never logs that usage would leave a false restart row.
+  - The wrapper: a unit that never started shows as running for up to 120 s, then ends failed or gone.
+  - The rename read-back: in Review mode the sentence right after a rename still says "Staged: renamed." (a new recording would be needed: the
+    owner's decision); an Apply question asked AGAIN after a faint yes or a repeat is said again from the stored question without the mark (the
+    same gap a decision question naming a card has); `assistant_edit`'s own tool answer carries no `data` (as for quoted task names).
+  - The fixture and the documents (the owner's decision): `tests/fixtures/factotum.fixture.yaml` now holds made-up values for the owner's name,
+    every mail address and domain, the Canvas host, the public host, Notion ids, other people's names and the school's name, but its project,
+    lab, course and program names are still his real ones (the golden walk pins the course names about 92 times, so renaming them needs a
+    decision about the recording). `docs/SETUP.md`, `SPEC.md`, `README.md`, `deploy/*.service`, `legacy/` and the repository-retirement note still
+    hold his name, addresses, host and ids; some tests hold his first name and local place names; git history keeps the old fixture values and
+    the repository is public (a history rewrite is his decision).
+  - Possible later date bombs, not confirmed: `tests/test_review_order.py` (the back tests),
+    `tests/test_aloud_session.py::test_a_failing_hook_never_fails_the_route`, the `GET /api/review` tests of `tests/test_review_followups_tag.py`.
+  - The ops skill changed (`skills/factotum-ops/SKILL.md`, ntfy): its zip must be uploaded again (SETUP §18).

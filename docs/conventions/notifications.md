@@ -1,10 +1,27 @@
-# Conventions: Notifications (the app's push, ntfy, the badge)
+# Conventions: Notifications (the app's push, the badge)
 
 Moved whole from `CLAUDE.md` on 2026-11-26 (nothing reworded). Read this file before touching this area; each bullet names the
 code and, where one exists, the test that pins it. The always-loaded rules are in `CLAUDE.md`; the other areas are beside this file.
 
-- **A reminder push has no `Click` header** (2026-11-02): with one, the ntfy app on the phone opened
-  the browser before Snooze / Done could be tapped. `notify.ntfy.tap_opens_app` restores it.
+- **The app's own notifications are the one sender** (2026-12-11, ntfy removed; `factotum/notify.py` is deleted): a reminder, the "free now"
+  notice, the evening review nudge and the public page's reminder go only to the devices in `push_subscriptions` (`app_push.send_all`).
+  `app_push.delivered(result)` says whether a device took a notice, and a row is marked sent only then: `reminders.fire(conn, cfg, now,
+  device_push=None)` and `free_now(conn, cfg, today, device_push=None)` leave a reminder pending when no device took it, and a send that
+  raises leaves it pending too (the scheduler says so in the Log once an hour). The scheduler runs reminders and "free now" only while
+  `app_push.device_count` is above 0; the review nudge's Log line is "N items", or "nothing delivered: the app has no device that took it
+  (N items waiting)" (`app_push.NO_DEVICE`). The Plaud sync's failure alert (`sync_file._alert(conn, cfg, device_push=None)`) goes to the app
+  (tag `sync`, opening `/log`) and falls back to the brief's mailbox when no device took it or the push raised. `GET /api/push` no longer
+  answers `provider`. **Kept on purpose:** `reminders.SOURCE = "ntfy"`, the batch source a notification's Done, Snooze and outcome write (the
+  app's buttons always wrote it), so `definitions.OWNER_BATCHES`, `NOT_TAKING_ON_REMINDER`, Stats and History read old rows and new alike;
+  the column `reminders.ntfy_seq`, no longer written; `/r/<token>?a=open` (and the bare `/r/<token>`), which only an old ntfy notification
+  carries and which still opens the task; `notify.ntfy.topic` in `config.MASKED`. **Leftovers** of an older install are ignored quietly
+  (`core.md`). Tests: `tests/test_no_ntfy.py` (`::test_a_left_provider_never_switches_reminders_off`,
+  `::test_with_ntfy_on_in_the_file_and_no_device_a_reminder_waits`, `::test_an_old_notifications_open_link_still_answers`,
+  `::test_a_notifications_done_still_writes_the_source_history_reads`, `::test_the_sync_failure_alert_goes_to_the_app_when_a_device_took_it`,
+  `::test_the_sync_failure_alert_falls_back_to_the_mail`).
+- **A reminder's notification opens its task on a tap and carries Done and Snooze 1 h** (2026-11-10; `reminders.notice`): the buttons
+  are the reminder's token links (`/r/<token>?a=done`, `?a=snooze`), and a task that is no longer open gets no buttons. (The rule of
+  2026-11-02, no `Click` header on an ntfy push so its buttons could be reached, ended with ntfy on 2026-12-11.)
 - **The manifest must be requested with `crossorigin="use-credentials"`** (2026-11-10): otherwise Access
   answers it with its login page. The iPhone fetches the touch icon without the cookie, so it is inlined
   in `index.html` (a file behind Access drew a letter).
@@ -51,7 +68,8 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
 - **The public page's reminder is one push per stale episode, tagged `stats`, opening `/stats/publish`** (2026-11-27, task stats 2; `stats_publish.stale_job`,
   `notice`, `brief_line`, `later`, the daily job `stats_stale` at `notify.review_time`): free (Python only), on when absent (`stats.publish.remind`), inert
   without `stats.publish.folder` and a folder Publish. The app's payload is `{"title": "Your public work record", "path": "/stats/publish", "tag": "stats",
-  "urgency": "normal", "ttl": 86400}`; ntfy opens the page only with `notify.ntfy.tap_opens_app`. The episode is told once (`state.stats.stale_told`, written
+  "urgency": "normal", "ttl": 86400}`, sent through `device_push` only (since 2026-12-11; its Log line ends "told by app", or says "nothing
+  delivered: the app has no device that took it …"). The episode is told once (`state.stats.stale_told`, written
   also when nothing delivered), the brief carries a line after "Waiting on" only while the page is still stale, and "Remind me later" sets `until` to
   today plus `stale_days`. The tag `stats` has not yet been seen on an iPhone (the tag `ho-12` rule of handoff.md stands: keep tags short). For a
   withdrawn highlight or a project no longer named the sentence still says "its numbers have changed" (OPEN_POINTS). Tests:

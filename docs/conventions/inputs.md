@@ -97,6 +97,18 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
   mailed three 12-08 recordings on 12-10, outside the ±1-day window around the mail, and the keyword fallback picked
   other recordings. The window now starts the day before the title's leading MM-DD when that lies at most a week before
   the mail. Test: `tests/test_phase3.py::test_plaud_locates_a_recording_whose_mail_came_days_late`.
+- **On the trigger's path the keyword fallback never takes a recording that is spoken for** (2026-12-11; `plaud.locate(cfg, subject, received_date,
+  run_=…, taken=None)`, `sync_file.spoken_for`, `SEEN_TITLES_CAP` 2000, `sync_file.run(refuse_spoken_for=False)`): when no title matches exactly, the
+  newest hit of the title's longest words is taken (that finds a recording Plaud renamed after mailing), and three late mails of 2026-12-10 took
+  recordings other mails named that way. Now a fallback hit is refused when `taken(rec)` is true, and a keyword whose hits are all refused counts as
+  no hit; an exact title match is never refused, and without `taken` `locate` is as before. `spoken_for(conn, cfg, subject)` builds the check: the
+  recording's id is a `recordings.ref` or a `plaud_note` link's ref, or its name is exactly the title of ANOTHER mail in `trigger_seen` (the newest
+  2000 subjects, stripped by `plaud.strip_subject`, case and runs of spaces ignored). Only the trigger's handler (`__main__._start_plaud_trigger`)
+  passes `refuse_spoken_for=True`; the hand-run `sync-file --subject` is as before. Two limits are left (OPEN_POINTS): a mail later in the same pass
+  is not yet in `trigger_seen`, and `recordings` is written when a recording is located, also when its sync then fails, so a renamed recording whose
+  first sync failed is refused by a later fallback on the trigger's path (by hand it works). Tests: `tests/test_plaud_spoken_for.py`
+  (`::test_the_late_mail_whose_neighbours_are_spoken_for_finds_nothing`, `::test_a_renamed_recording_nothing_else_names_is_still_found`,
+  `::test_an_exact_title_is_found_even_when_held_and_named`, `::test_sync_file_run_without_the_flag_is_as_before`).
 - **A push is not the trigger's queue either** (2026-11-18): the search right after Gmail's push often did not
   show the mail it announced, so most recordings were synced at the next unrelated mailbox event (4 to 22
   minutes late; one five hours late, by which time the recording was gone from Plaud). `PlaudTrigger.watch_once`
@@ -146,7 +158,8 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
   `tagging._rested`, `_gate`, `_row_cost`, `_stop_why`, `_finish`, `claude.tagging.day_failures` 3 and `day_usd` 0.50): the review found that with
   only an hourly cap a model returning a wrong shape cost two to seven dollars an ordinary day and up to about $21 at the cap, every day, with
   every arriving task set aside, and that a failing request could restart each day without end. Now three failed `tagging` runs in his day rest both
-  queues until tomorrow; $0.50 of the day's arrival runs (a timeout or budget stop with no cost counted at the run's budget; a request's rows,
+  queues until tomorrow; $0.50 of the day's arrival runs (a timeout or budget stop with no cost counted at the run's budget, and since 2026-12-11 a run
+  a restart cut short, whose row's error starts `restart`, `claude/marks.py`, core.md; a request's rows,
   which start "By request: ", not counted) rests arrival alone; one `tags` Log row a day says the rest; a tapped request ends by itself on the
   day the breaker trips, past twice the estimate stored at the tap, or when a re-tag's list version moves. The worst unattended day is $0.50 plus one
   run ($0.65). A reply that answers no task is a failed run (`omitted`), and a failure where the model never answered (no cost, no usage, not a
@@ -200,7 +213,8 @@ public page; nothing is shown until the owner approves it.
   `DAY_USD` 0.50, `_gate`, `_day`, `_row_cost`): a reached goal is drafted 15 minutes after its close, one run a call, at most six runs started an hour,
   three failed rows rest the day, and a run starts only while the day's rows count under $0.50. **Any failed run with no reported cost counts its
   whole budget ($0.10) toward the day** (except the once-a-day unavailable row), so with each run held to its $0.10 by the runner the worst day ends just
-  under $0.60. A run killed by a service restart writes no `runs` row and its queued row runs again, so each such restart can add one uncounted run (open).
+  under $0.60. A run killed by a service restart left no `runs` row until 2026-12-11; since then the next start writes its failed row with no cost
+  (`claude/marks.py`, core.md), which `_day` counts at the whole budget like any other, while its queued row still runs again.
   The command `highlight` is not held by that gate (each run its own $0.10 budget) but its rows count toward the day. The queue and the taps together stay under
   60 cents a day (`highlights.day_bound`); a draft is estimated at 3 to 4 cents (`EST_RUN`, `run_cents`) and measured $0.034 once (2026-11-27). A test that
   compares run times stamps its rows with its own clock, never a module-level `NOW` (`test_the_day_is_bounded` monkeypatches `highlights.log_run`). A failed anchor is discarded with its error and drafted again only by a tap, so it cannot

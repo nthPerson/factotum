@@ -200,7 +200,10 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
   `known_recipients` when the tray held a row a skill or connector staged (`mcp_server._spoken_applies`: a card from a stranger's
   mail carries the stranger's address, and "create it" then "apply" are two tool calls). A tray the owner applied on the screen, or
   staged wholly by hand and applied by speech, is the owner's. Both read `cause.applied_by` / `staged_by`: a new way to apply
-  without a tap must set them.
+  without a tap must set them. (This bullet is about an Apply by the review tools of a Claude conversation. The owner's OWN spoken
+  Apply, matched in Python in Review aloud or Talk, is a hand like a tap: `applied_by` `said` is in `mcp_server.HAND_APPLIED`, outside the
+  cap, and its addresses are his even when a Claude conversation staged a row of the tray. The owner kept it so on 2026-12-10; see the
+  bullet of 2026-11-21 below.)
 - **A spoken undo takes back the whole answer** (review 2026-11-20, `review_mcp._beside_with`): without a ref, every item the newest tray
   write decided (one write is one answer: Keep all); with it, the rows staged beside in the same write (a yes's link, the planner's
   change, its judge `applied`) go too, and so on a changed mind. What the owner staged in a write of its own stays. The page's Take back
@@ -339,3 +342,9 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
   database without the new columns answers every Review route and tool key for key as before (`screen_of` never raises on a file without it). Tests: `tests/test_screen_voice.py::test_review_mode_never_reads_a_screen_word`,
   `::test_a_review_only_say_is_the_same_with_and_without_a_screen`, `tests/test_assistant_edit.py::test_it_is_refused_in_review_mode_and_with_the_switch_off`, `::test_review_modes_focus_edit_answers_as_at_the_base`,
   `::test_a_review_only_session_lists_as_before_and_an_assist_session_gets_the_tool`; the golden walk and the said recording pass unedited.
+- **The Apply question says a new name Claude staged, and its answer is then marked as data** (2026-12-11, the owner's answer of 2026-12-10;
+  `review_mcp._read_back`, `_claude_staged`, `apply`, `_with_data(…, force=named)`): "Two changes were staged by Claude: renamed to “…”, a note
+  added." for a rename of origin `assistant`; the review tools' `review_apply` confirm answer then carries `data`, and Review aloud's
+  `turns._answer` marks the reply `others`. With no new name in the question no key is added. Review mode's read-back right after the edit and
+  every take-back keep "renamed" (`tests/golden/review_said.json` is not re-recorded). The rule, its caps and its tests are in `assistant.md`
+  (the rename read-back); `tests/test_rename_read_back.py::test_the_review_tools_apply_answer_is_marked_too`.

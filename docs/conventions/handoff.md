@@ -122,6 +122,17 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
   back to awaiting or a draft). An approval whose answer was lost stays `starting` (it may have run), the card NOT used up; the poll
   believes the machine's `pending` for it only once the claim is two minutes old (then back to `awaiting`, or a draft `lapsed` with a
   stop, `approved_by` cleared); still unknown after two minutes it is `lost` / `unreachable`, and Stop reaches it (`stoppable`).
+- **A `systemd-run` that passes its bound is no refusal: the wrapper keeps the run's folder and exits 1** (2026-12-11, W1; `tools/factotum-handoff`
+  `Unsure`, `launch`, `_approve`, `do_approve`): in `launch` a `systemd-run` whose bounded wait ended with no answer (`rc is None`, which also
+  covers a `systemd-run` that could not be executed) raises `Unsure`, because its unit may have started; `_approve` keeps the run's folder for
+  its supervisor, `do_approve` raises it again and the wrapper exits 1. Every Factotum already reads exit 1 as an ambiguous answer, so the
+  hand-off becomes `starting` / `unreachable` as above, the poll follows it and Stop reaches it; it never says "It did not start. Nothing ran.".
+  A `systemd-run` that answers non-zero is still `refuse("detach")` with the folder dropped. The wrapper's version stays "2" and the protocol is
+  unchanged, so an older wrapper keeps working and keeps W1 until it is installed again on that machine (SETUP §18). A unit that never started
+  shows as running for up to 120 s, then ends failed or gone (OPEN_POINTS). Tests: `tests/test_handoff_launch_unsure.py`
+  (`::test_a_timed_out_systemd_run_whose_unit_started_keeps_its_folder_and_stop_reaches_it`,
+  `::test_a_systemd_run_that_answers_a_failure_is_still_the_refusal_it_was`,
+  `::test_factotum_keeps_a_lost_launch_starting_and_follows_it_to_running_and_stop`).
 - **Five failed polls end a run `lost`, and a lost row is not polled again** (2026-11-24, Ruling 5; `handoff.LOST_AFTER_FAILURES`;
   `tests/test_handoff_tracking.py::test_a_bad_answer_or_another_machine_never_ends_a_run_as_finished`): Stop still reaches it; its report
   is not collected (slow re-polling is carried). Removing the `handoff` block or a machine from the file loses track of its live runs.
