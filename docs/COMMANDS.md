@@ -33,6 +33,10 @@ Moved whole from `CLAUDE.md` on 2026-11-26. `CLAUDE.md` keeps the daily ones.
                                                    # It does not stop a hand-off (its wrapper starts Claude on the machine) or the `factotum mcp` children
                                                    # Claude itself starts. A server for a check is started with it (and `PATH=/usr/bin:/bin`).
 .venv/bin/python -m factotum serve                 # http://127.0.0.1:8750
+                                                   # Since 2026-12-11 every `serve` (a second instance too) first turns each mark in `runs_open` whose
+                                                   # process is gone into one failed `runs` row, "ended by a restart" (claude/marks.py), says how many on
+                                                   # stderr, and then marks its own Claude runs in its database; no other command marks. On a copy, a mark
+                                                   # copied from a live run that has ended since becomes such a row in the copy only.
 .venv/bin/python -m factotum ripple <task_id> [--dry-run]   # one ripple now from a task (a real run, ~$0.03 measured 2026-11-11); --dry-run writes nothing
 .venv/bin/python -m factotum effective [KEY…] [--as-before]   # each switch's value and origin, read-only; diff the two before a deploy (SETUP §18)
 .venv/bin/python -m factotum links-check                 # what the link detectors would suggest now; read-only, never migrates (an unmigrated DB: it says how to preview on a copy)

@@ -550,6 +550,22 @@ first builds also took a task named by its name inside his sentence; three autom
 edge of a parser, so naming by name after others' words was removed before any release, and `review_mcp` went back to the base but for the sentence. The number is read from his raw words, so "the task. 12 more" names nothing. A number he says in the sentence counts as given in any talk, and a `name` that is only a number is that task. A talk without others' words answers as before otherwise. No migration, no setting, no new paid run kind. What it left open: OPEN_POINTS "Known open
 points after a task the owner named, after reading". The deploy is SETUP §18 "This release: a task the owner named, after reading".
 
+The December backlog round (built 2026-12-11 at the owner's order of 2026-12-10, six branches merged into `backlog-dec`; not yet released when this was written).
+The owner answered the three questions open since the assistant's stage 2A: a spoken Apply stays trusted like a tap (the code was right; the 2026-11-20 convention that
+read stricter now says so), Claude's edit of a field he staged replaces his and says so, and a rename Claude staged is read back with its new name. He also said the app,
+voice mode included, had been tested on his iPhone and his Windows laptop, in Edge and in the installed app. What was built: **ntfy is removed** (`factotum/notify.py`
+and its keys gone; the app's own notifications are the one sender, a reminder is marked sent only when a device took it, and a failed recording's alert goes to the app,
+else to the brief's address; what an older install left is ignored); **a Claude run the service's end cut short** now leaves one failed `runs` row at the next start,
+counted by the day's bounds at its budget (`claude/marks.py`, the table `runs_open`; open points F5 and HIGHLIGHTS); **the target fixed before reading**
+(`assistant_target`, `aloud_turns.target_json`) lets a task he names by its name in the sentence that asks for a reading be changed after the reading, and **the app's
+own voice** (`aloud_turns.clear_of_app`) keeps a number heard in the app's own reading from naming a task; **the rename read-back** says "renamed to “…”", marked as
+Claude's words, while Review mode's recorded sentences keep "renamed"; **cards**: an accept and its `batch_id` commit with the batch (`batches.apply(before_commit=)`)
+and a reopen after History's undo sets the card's reminder again; **the Plaud trigger's keyword fallback** no longer takes a recording another mail or Factotum
+already holds; **the hand-off wrapper** keeps a launch whose `systemd-run` passed its bound and exits 1 (W1). The tests: the three Review group-route tests that failed
+from about 2026-12-09 fix the owner's day (`reminders.local_now`), and the fixture file holds made-up values in place of the owner's name, addresses, hosts and ids.
+The eight recordings the trigger passed over on 2026-12-10 had been synced by hand that evening. Additive only (one table, two columns), no new setting, no new paid run
+kind. What it left open: OPEN_POINTS "The December backlog round". The deploy is SETUP §18 "This release: the December backlog round".
+
 **The task-stats design is built out with this stage** (1a, 1f, 1s, 1v, 1b, 1t, 2 and 3). What the design still leaves open is only what OPEN_POINTS lists under each stage, above
 all "Known open points after task stats 3": two figures the design names and does not define (elapsed days for dated deliverables, the catalogue's F5), the reading of the resume's
 floors for large tasks, no egress row for the export, and what was not rehearsed.
