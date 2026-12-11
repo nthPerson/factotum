@@ -144,21 +144,20 @@ class Rec:
     def __init__(self):
         self.sent = []
 
-    def push(self, cfg, title, body, **kw):
-        self.sent.append((title, body))
-        return "m1"
+    def push(self, conn, cfg, notice):
+        self.sent.append((notice["title"], notice["body"]))
+        return {"sent": 1}
 
 
 def test_the_nudge_is_sent_with_only_followups_waiting(conn, cfg):
     made(conn, cfg, [101, 102])
-    C.set_(cfg, "notify.provider", "ntfy")
     rec = Rec()
-    out = Scheduler(cfg, conn, push=rec.push)._review_push(cfg, TODAY, {})
+    out = Scheduler(cfg, conn, device_push=rec.push)._review_push(cfg, TODAY, {})
     assert out == "2 items" and rec.sent == [("Review: 2 items", "2 items waiting")]
     conn.execute("DELETE FROM followups WHERE task_id = 102")
     on_review(conn, 1)
     rec = Rec()
-    Scheduler(cfg, conn, push=rec.push)._review_push(cfg, TODAY, {})
+    Scheduler(cfg, conn, device_push=rec.push)._review_push(cfg, TODAY, {})
     assert rec.sent[0][0] == "Review: 2 items" and "Write the report 1" in rec.sent[0][1]
 
 

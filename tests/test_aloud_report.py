@@ -140,11 +140,10 @@ def test_keep_days_in_the_three_files():
 
 def test_expire_job_prunes(conn, cfg):
     from factotum.scheduler import Scheduler
-    cfg["notify"]["ntfy"]["topic"] = "factotum-test"
     sid = _session(conn, 400)
     _turn(conn, sid, 1, "matched", "keep", ago=400)
     conn.commit()
-    s = Scheduler(cfg, conn, push=lambda *a, **k: None, mailer=lambda *a, **k: None, calendar=None)
+    s = Scheduler(cfg, conn, mailer=lambda *a, **k: None, calendar=None)
     s.tick(datetime(2026, 11, 21, 3, 31))
     assert conn.execute("SELECT COUNT(*) FROM aloud_turns").fetchone()[0] == 0
     assert conn.execute("SELECT summary FROM runs WHERE kind = 'expire'").fetchone()[0] == "aloud turns pruned 1"
@@ -266,7 +265,6 @@ def test_the_prune_does_not_hold_the_write_lock_across_expire(conn, cfg, tmp_pat
     import sqlite3
     from factotum import scheduler as SCH
     from factotum.scheduler import Scheduler
-    cfg["notify"]["ntfy"]["topic"] = "factotum-test"
     sid = _session(conn, 400)
     _turn(conn, sid, 1, "matched", "keep", ago=400)
     conn.commit()
@@ -283,7 +281,7 @@ def test_the_prune_does_not_hold_the_write_lock_across_expire(conn, cfg, tmp_pat
             other.close()
         return real(c, today, ecfg)
     monkeypatch.setattr(SCH.lifecycle, "expire", expire)
-    s = Scheduler(cfg, conn, push=lambda *a, **k: None, mailer=lambda *a, **k: None, calendar=None)
+    s = Scheduler(cfg, conn, mailer=lambda *a, **k: None, calendar=None)
     s.tick(datetime(2026, 11, 21, 3, 31))
     assert seen == [(False, "free")]
     assert conn.execute("SELECT COUNT(*) FROM aloud_turns").fetchone()[0] == 0

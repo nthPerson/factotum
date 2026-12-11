@@ -6,7 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import factotum.claude.runner as runner_mod
-from conftest import FIXTURE, TODAY
+from conftest import FIXTURE, TODAY, a_device
 from stage4_helpers import link, mk
 from stage5_helpers import entry, fake_runner, no_claude, on, queue  # noqa: F401  (no_claude is autouse: no test reaches a real run)
 
@@ -126,7 +126,7 @@ def _age(conn, tid, seconds):
 
 def test_ripples_off_run_nothing_and_empty_the_queue(conn, cfg):
     mk(conn, 1); mk(conn, 2); link(conn, 2, 1, "waits_on"); batches.apply(conn, [{"op": "done", "task_id": 1}], "ui", TODAY)
-    Scheduler(cfg, conn, push=lambda *a, **k: None, ripple=ripple).tick(datetime(2026, 11, 1, 12, 0))      # the fixture has ripples off; no_claude would raise
+    Scheduler(cfg, conn, ripple=ripple).tick(datetime(2026, 11, 1, 12, 0))      # the fixture has ripples off; no_claude would raise
     assert queue(conn) == {}
 
 
@@ -161,7 +161,7 @@ def test_a_failed_run_backs_off_an_hour(conn, cfg, monkeypatch):
     calls = []
     monkeypatch.setattr(runner_mod, "run", fake_runner(None, calls=calls))
     mk(conn, 1); mk(conn, 2); link(conn, 2, 1, "waits_on"); batches.apply(conn, [{"op": "done", "task_id": 1}], "ui", TODAY); _age(conn, 1, 120)
-    s = Scheduler(on(cfg), conn, push=lambda *a, **k: None, ripple=ripple)
+    s = Scheduler(on(cfg), conn, ripple=ripple)
     s.tick(datetime(2026, 11, 1, 12, 0)); s.tick(datetime(2026, 11, 1, 12, 10))
     assert len(calls) == 1 and get_settings(conn)["state.last_fail.ripples"] == "2026-11-01T12:00"
 
@@ -173,7 +173,7 @@ def test_a_failure_before_the_run_rolls_back_and_frees_the_write_lock(conn, cfg,
         c.execute("DELETE FROM ripple_queue")
         raise RuntimeError("disk")
     monkeypatch.setattr(ripple, "drop_stale", broken)
-    s = Scheduler(on(cfg), conn, push=lambda *a, **k: None, ripple=ripple)
+    s = Scheduler(on(cfg), conn, ripple=ripple)
     with pytest.raises(RuntimeError):
         s._ripples(on(cfg), datetime(2026, 11, 1, 12, 0), {}, [])
     assert not conn.in_transaction and 1 in queue(conn)
@@ -186,13 +186,13 @@ def test_a_failure_before_the_run_rolls_back_and_frees_the_write_lock(conn, cfg,
 def test_a_tick_runs_the_due_group(conn, cfg, monkeypatch):
     monkeypatch.setattr(runner_mod, "run", fake_runner({"ripples": [entry(2, context="Now free to go.")]}))
     mk(conn, 1); mk(conn, 2); link(conn, 2, 1, "waits_on"); batches.apply(conn, [{"op": "done", "task_id": 1}], "ui", TODAY); _age(conn, 1, 120)
-    did = Scheduler(on(cfg), conn, push=lambda *a, **k: None, ripple=ripple).tick(datetime(2026, 11, 1, 12, 0))
+    did = Scheduler(on(cfg), conn, ripple=ripple).tick(datetime(2026, 11, 1, 12, 0))
     assert any(d.startswith("ripples: Ripple from Task-1") for d in did) and get_task(conn, 2)["context"] == "Now free to go." and queue(conn) == {}
 
 
 def test_start_sets_the_waker_and_stop_clears_it(conn, cfg, monkeypatch):
     monkeypatch.setattr(Scheduler, "tick", lambda self, now_local=None: [])        # the thread must not tick on the test's connection
-    s = Scheduler(cfg, conn, push=lambda *a, **k: None, ripple=ripple)
+    s = Scheduler(cfg, conn, ripple=ripple)
     s.start(interval_s=3600)
     try:
         assert ripple._WAKER == s.wake
@@ -286,7 +286,7 @@ def _reminded(cfg, tmp_path, linked=True):
         mk(c, 2); link(c, 2, 1, "waits_on")
     batches.apply(c, [{"task_id": 1, "op": "add_reminder", "fields": {"fire_at": "2026-11-03T09:00"}}], "ui", TODAY)
     from factotum import reminders
-    reminders.fire(c, cfg, datetime(2026, 11, 3, 9, 0, 30), lambda *a, **k: "m1")
+    reminders.fire(c, cfg, datetime(2026, 11, 3, 9, 0, 30), device_push=lambda *a, **k: {"sent": 1})
     tok = [r["token"] for r in _rem(c, 1) if r["status"] == "sent"][0]
     return TestClient(app), c, tok
 
@@ -378,57 +378,56 @@ def _free(conn, hard=1, due="2026-11-05"):
 def test_a_hard_dated_task_freed_today_is_announced_once(conn, cfg):
     import copy
     from factotum import reminders
-    c = copy.deepcopy(cfg); C.set_(c, "notify.ntfy.topic", "t"); C.set_(c, "notify.provider", "both")
-    pushed, devices = [], []
-    push = lambda cfg, title, body, **k: pushed.append((title, body, k.get("click"))) or "m1"      # noqa: E731
+    c = copy.deepcopy(cfg)
+    devices = []
     dev = lambda conn, cfg, notice: devices.append(notice) or {"sent": 1}                         # noqa: E731
     _free(conn)
-    assert reminders.free_now(conn, c, TODAY, push, dev) == [] and pushed == []
+    assert reminders.free_now(conn, c, TODAY, dev) == [] and devices == []
     batches.apply(conn, [{"op": "done", "task_id": 1}], "ui", TODAY)
-    sent = reminders.free_now(conn, c, TODAY, push, dev)
-    assert [s["task_id"] for s in sent] == [2] and pushed[0][0] == "Task-2 is free now" and pushed[0][2].endswith("/t/2")
-    assert "Task-1 is done" in pushed[0][1] and devices[0]["path"] == "/t/2" and devices[0]["actions"] == [] and devices[0]["tag"] == "free-2"
-    assert reminders.free_now(conn, c, TODAY, push, dev) == []
+    sent = reminders.free_now(conn, c, TODAY, dev)
+    assert [s["task_id"] for s in sent] == [2] and devices[0]["title"] == "Task-2 is free now"
+    assert "Task-1 is done" in devices[0]["body"] and devices[0]["path"] == "/t/2" and devices[0]["actions"] == [] and devices[0]["tag"] == "free-2"
+    assert reminders.free_now(conn, c, TODAY, dev) == []
 
 
 @pytest.mark.parametrize("hard, due", [(0, "2026-11-05"), (1, None)])
 def test_a_task_without_a_hard_date_is_never_announced(conn, cfg, hard, due):
     import copy
     from factotum import reminders
-    c = copy.deepcopy(cfg); C.set_(c, "notify.ntfy.topic", "t")
+    c = copy.deepcopy(cfg)
     pushed = []
-    _free(conn, hard, due); reminders.free_now(conn, c, TODAY, lambda *a, **k: pushed.append(a) or "m")
+    _free(conn, hard, due); reminders.free_now(conn, c, TODAY, lambda *a, **k: pushed.append(a) or {"sent": 1})
     batches.apply(conn, [{"op": "done", "task_id": 1}], "ui", TODAY)
-    assert reminders.free_now(conn, c, TODAY, lambda *a, **k: pushed.append(a) or "m") == [] and pushed == []
+    assert reminders.free_now(conn, c, TODAY, lambda *a, **k: pushed.append(a) or {"sent": 1}) == [] and pushed == []
 
 
 def test_still_waiting_or_freed_another_day_is_not_announced(conn, cfg):
     import copy
     from factotum import reminders
-    c = copy.deepcopy(cfg); C.set_(c, "notify.ntfy.topic", "t")
+    c = copy.deepcopy(cfg)
     _free(conn); mk(conn, 3); link(conn, 2, 3, "waits_on")
-    reminders.free_now(conn, c, TODAY, lambda *a, **k: "m")
+    reminders.free_now(conn, c, TODAY, lambda *a, **k: {"sent": 1})
     batches.apply(conn, [{"op": "done", "task_id": 1}], "ui", TODAY)
-    assert reminders.free_now(conn, c, TODAY, lambda *a, **k: "m") == []
+    assert reminders.free_now(conn, c, TODAY, lambda *a, **k: {"sent": 1}) == []
     batches.apply(conn, [{"op": "done", "task_id": 3}], "ui", TODAY)
-    assert reminders.free_now(conn, c, TODAY + timedelta(days=1), lambda *a, **k: "m") == []
+    assert reminders.free_now(conn, c, TODAY + timedelta(days=1), lambda *a, **k: {"sent": 1}) == []
 
 
 def test_a_notice_nobody_received_is_tried_again(conn, cfg):
     import copy
     from factotum import reminders
-    c = copy.deepcopy(cfg); C.set_(c, "notify.ntfy.topic", "t")
-    _free(conn); reminders.free_now(conn, c, TODAY, lambda *a, **k: "m")
+    c = copy.deepcopy(cfg)
+    _free(conn); reminders.free_now(conn, c, TODAY, lambda *a, **k: {"sent": 1})
     batches.apply(conn, [{"op": "done", "task_id": 1}], "ui", TODAY)
-    assert reminders.free_now(conn, c, TODAY, lambda *a, **k: None) == []
-    assert [s["task_id"] for s in reminders.free_now(conn, c, TODAY, lambda *a, **k: "m")] == [2]
+    assert reminders.free_now(conn, c, TODAY, lambda *a, **k: {"sent": 0}) == []
+    assert [s["task_id"] for s in reminders.free_now(conn, c, TODAY, lambda *a, **k: {"sent": 1})] == [2]
 
 
 def test_the_scheduler_logs_free_now_like_a_reminder(conn, cfg):
     import copy
-    c = copy.deepcopy(cfg); C.set_(c, "notify.ntfy.topic", "t")
-    _free(conn)
-    s = Scheduler(c, conn, push=lambda *a, **k: "m", device_push=lambda *a, **k: {"sent": 0})
+    c = copy.deepcopy(cfg)
+    _free(conn); a_device(conn)
+    s = Scheduler(c, conn, device_push=lambda *a, **k: {"sent": 1})
     s.tick(datetime(2026, 11, 1, 12, 0))
     batches.apply(conn, [{"op": "done", "task_id": 1}], "ui", TODAY)
     s.tick(datetime(2026, 11, 1, 12, 1))
@@ -446,7 +445,7 @@ def _reminded_with(cfg, tmp_path, links):
     for src, dst, kind in links:
         link(c, src, dst, kind)
     batches.apply(c, [{"task_id": 1, "op": "add_reminder", "fields": {"fire_at": "2026-11-03T09:00"}}], "ui", TODAY)
-    reminders.fire(c, cfg, datetime(2026, 11, 3, 9, 0, 30), lambda *a, **k: "m1")
+    reminders.fire(c, cfg, datetime(2026, 11, 3, 9, 0, 30), device_push=lambda *a, **k: {"sent": 1})
     tok = [r["token"] for r in _rem(c, 1) if r["status"] == "sent"][0]
     return TestClient(app), c, tok
 

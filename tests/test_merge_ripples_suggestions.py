@@ -57,7 +57,7 @@ def test_one_tick_runs_a_due_ripple_and_a_queued_filing_each_in_its_own_transact
     monkeypatch.setattr(runner_mod, "run", canned)
     both = on(cfg); C.set_(both, "claude.filing.enabled", True)
     now = datetime.now().replace(second=0, microsecond=0)
-    did = Scheduler(both, conn, push=lambda *a, **k: None, mailer=None, ripple=ripple).tick(now)
+    did = Scheduler(both, conn, mailer=None, ripple=ripple).tick(now)
 
     assert sorted(calls) == [("filing", False), ("ripple", False)]
     assert any(d.startswith("filing: ") for d in did) and any(d.startswith("ripples: ") for d in did)

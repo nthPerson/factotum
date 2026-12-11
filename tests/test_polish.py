@@ -170,7 +170,7 @@ def test_ripples_on_a_machine_where_claude_cannot_run_fail_once_a_day_and_set_th
         return SIGNED_OUT if answer == "signed_out" else _missing_binary(c, kind, prompt, **kw)
     monkeypatch.setattr(R, "run", run)
     on = _starter_like(cfg)
-    s = Scheduler(on, conn, push=lambda *a, **k: None, ripple=ripple)
+    s = Scheduler(on, conn, ripple=ripple)
     old = (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat(timespec="seconds")
     for n in range(3):                                                    # three separate groups, each due
         a, b = 10 * n + 1, 10 * n + 2
@@ -199,7 +199,7 @@ def test_filing_on_a_machine_where_claude_cannot_run_fails_once_a_day_and_drops_
         return SIGNED_OUT if answer == "signed_out" else _missing_binary(c, kind, prompt, **kw)
     monkeypatch.setattr(R, "run", run)
     on = _starter_like(cfg)
-    s = Scheduler(on, conn, push=lambda *a, **k: None, mailer=None)
+    s = Scheduler(on, conn, mailer=None)
     # the three ticks stay on the real day (the queue's day is date.today()): run at 23:59 they crossed midnight,
     # the third tick was another day and its failure was logged again
     now = min(datetime.now(), datetime.now().replace(hour=23, minute=50)).replace(second=0, microsecond=0)
@@ -472,18 +472,14 @@ def _sent_reminder(c, cfg, tid, fire_at="2026-11-03T09:00", label="Call back"):
     from conftest import TODAY
     from factotum import batches, reminders
 
-    class Push:
-        def __call__(self, *a, **k):
-            return "m1"
     batches.apply(c, [{"task_id": tid, "op": "add_reminder", "fields": {"fire_at": fire_at, "label": label}}], "ui", TODAY)
-    reminders.fire(c, cfg, datetime(2026, 11, 3, 9, 0, 30), Push())
+    reminders.fire(c, cfg, datetime(2026, 11, 3, 9, 0, 30), device_push=lambda conn, cfg, notice: {"sent": 1})
     return c.execute("SELECT * FROM reminders WHERE task_id = ? AND status = 'sent' ORDER BY id DESC", (tid,)).fetchone()
 
 
 def test_a_notification_s_snooze_is_one_undoable_batch_the_log_can_name(cfg, tmp_path):
     client, c = _app(cfg, tmp_path)
     mk(c, 1, name="Call Reza")
-    cfg["notify"]["ntfy"]["topic"] = "factotum-test"
     r0 = _sent_reminder(c, cfg, 1)
     before = c.execute("SELECT COALESCE(MAX(id), 0) FROM batches").fetchone()[0]
     assert client.get(f"/r/{r0['token']}", params={"a": "snooze"}).status_code == 200
@@ -507,7 +503,6 @@ def test_a_notification_s_snooze_is_one_undoable_batch_the_log_can_name(cfg, tmp
 def test_undo_of_a_notification_s_done_re_arms_its_reminder(cfg, tmp_path):
     client, c = _app(cfg, tmp_path)
     mk(c, 1, name="Call Reza")
-    cfg["notify"]["ntfy"]["topic"] = "factotum-test"
     r0 = _sent_reminder(c, cfg, 1)
     assert client.get(f"/r/{r0['token']}", params={"a": "done"}).status_code == 200
     assert c.execute("SELECT status FROM reminders WHERE id = ?", (r0["id"],)).fetchone()[0] == "done"
@@ -525,7 +520,6 @@ def test_undo_leaves_a_reminder_alone_that_changed_since(conn, cfg):
     from conftest import TODAY
     from factotum import batches
     mk(conn, 1)
-    cfg["notify"]["ntfy"]["topic"] = "factotum-test"
     r0 = _sent_reminder(conn, cfg, 1)
     res = batches.apply(conn, [{"task_id": 1, "op": "done", "reminder_status": {"id": r0["id"], "status": "done"}}], "ntfy", TODAY)
     conn.execute("UPDATE reminders SET status = 'cancelled' WHERE id = ?", (r0["id"],)); conn.commit()
@@ -537,7 +531,6 @@ def test_undo_leaves_a_reminder_alone_that_changed_since(conn, cfg):
 def test_the_page_cannot_send_a_reminder_status(cfg, tmp_path):
     client, c = _app(cfg, tmp_path)
     mk(c, 1)
-    cfg["notify"]["ntfy"]["topic"] = "factotum-test"
     r0 = _sent_reminder(c, cfg, 1)
     client.post("/api/batches/apply", json={"source": "ui", "changes": [{"task_id": 1, "op": "keep", "reminder_status": {"id": r0["id"], "status": "done"}}]})
     assert c.execute("SELECT status FROM reminders WHERE id = ?", (r0["id"],)).fetchone()[0] == "sent"
@@ -549,7 +542,6 @@ def test_the_outcome_form_saves_once_and_an_empty_one_does_not_use_it_up(cfg, tm
     from stage4_helpers import link
     client, c = _app(cfg, tmp_path)
     mk(c, 1, name="Ask the chair"); mk(c, 2); link(c, 2, 1, "waits_on")
-    cfg["notify"]["ntfy"]["topic"] = "factotum-test"
     tok = _sent_reminder(c, cfg, 1)["token"]
     assert client.get(f"/r/{tok}", params={"a": "done"}).status_code == 200
     c.execute("DELETE FROM ripple_queue"); c.commit()
@@ -733,9 +725,8 @@ def test_the_review_nudge_says_one_item_in_the_notification_and_the_log(conn, cf
     from factotum.db import upsert_task
     from factotum.scheduler import Scheduler
     sent = []
-    cfg["notify"]["ntfy"]["topic"] = "factotum-test"
     upsert_task(conn, task(id=1, due=None, created_at="2026-10-30T00:00:00+00:00", last_mention_at="2026-10-30")); conn.commit()
-    s = Scheduler(cfg, conn, push=lambda cfg, title, body, **kw: (sent.append((title, body)), "m1")[1], mailer=lambda *a, **k: None, calendar=None)
+    s = Scheduler(cfg, conn, device_push=lambda c, cf, n: (sent.append((n["title"], n["body"])), {"sent": 1})[1], mailer=lambda *a, **k: None, calendar=None)
     s.tick(datetime(2026, 11, 1, 19, 30))
     assert sent and sent[0][0] == "Review: 1 item" and sent[0][1].startswith("1 item waiting")
     line = conn.execute("SELECT summary FROM runs WHERE kind = 'review_push' ORDER BY id DESC").fetchone()[0]
@@ -774,14 +765,13 @@ def test_the_chat_prompts_put_a_create_s_ref_and_links_inside_fields():
 
 def test_a_setting_outside_its_select_s_choices_is_refused(cfg, tmp_path):
     client, c = _app(cfg, tmp_path)
-    for values, words in (({"notify.provider": "pigeon"}, "notify.provider must be one of"),
-                          ({"server.mcp_writes": "everything"}, "server.mcp_writes must be one of"),
+    for values, words in (({"server.mcp_writes": "everything"}, "server.mcp_writes must be one of"),
                           ({"claude.ripple.model": "sonnet\n--dangerously-skip-permissions"}, "claude.ripple.model must be a model name"),
                           ({"claude.ripple.model": ""}, "claude.ripple.model must be a model name")):
         r = client.put("/api/settings", json={"values": values})
         assert r.status_code == 400 and words in r.json()["detail"], (values, r.text)
     assert client.get("/api/settings").json()["overrides"] == {}
-    ok = {"notify.provider": "both", "server.mcp_writes": "apply", "claude.ripple.model": "claude-sonnet-4-5-20250929"}   # a full model id stays allowed
+    ok = {"server.mcp_writes": "apply", "claude.ripple.model": "claude-sonnet-4-5-20250929"}   # a full model id stays allowed
     assert client.put("/api/settings", json={"values": ok}).status_code == 200
     assert client.get("/api/settings").json()["overrides"] == ok
 

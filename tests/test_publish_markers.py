@@ -42,7 +42,6 @@ def dump(v) -> str:
 @pytest.fixture
 def world(conn, cfg, tmp_path):
     c = setup_cfg(cfg, tmp_path, indexable=True)
-    C.set_(c, "notify.provider", "both")
     ids = PW.build(conn, c)
     grow(conn, c)
     check_row(conn, {"decided": [5, 5], "deliverable": [6, 6]})
@@ -129,9 +128,8 @@ def test_no_marker_on_any_surface_of_what_leaves(conn, world, tmp_path):
     conn.commit()
     sent = []
     t = definitions.today(c)
-    line = SPub.stale_job(conn, c, t, device_push=lambda cn, cf, n: sent.append(("app", n)) or {"sent": 1},
-                          push=lambda cf, title, body, **kw: sent.append(("ntfy", title, body, kw)) or "m1")
-    assert len(sent) == 2 and line
+    line = SPub.stale_job(conn, c, t, device_push=lambda cn, cf, n: sent.append(("app", n)) or {"sent": 1})
+    assert len(sent) == 1 and line
     assert_clean("push", dump(sent) + line)
     brief_line = SPub.brief_line(conn, c, t)
     assert brief_line and "40 days" in brief_line

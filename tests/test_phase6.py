@@ -154,7 +154,7 @@ def test_scheduler_runs_the_mirror_on_its_interval_when_the_sink_is_on(conn, cfg
     from types import SimpleNamespace
     from factotum.scheduler import Scheduler
     calls = []
-    s = Scheduler(cfg, conn, push=lambda *a, **k: None, mailer=lambda *a, **k: None, mirror=SimpleNamespace(sweep_job=lambda c, e, now: (calls.append(now), "2 rows")[1]))
+    s = Scheduler(cfg, conn, mailer=lambda *a, **k: None, mirror=SimpleNamespace(sweep_job=lambda c, e, now: (calls.append(now), "2 rows")[1]))
     s.tick(datetime(2026, 11, 2, 10, 0)); s.tick(datetime(2026, 11, 2, 10, 5)); s.tick(datetime(2026, 11, 2, 10, 11))
     assert len(calls) == 2 and one(conn, "SELECT summary FROM runs WHERE kind = 'notion_mirror'")["summary"] == "2 rows"
     cfg["sinks"]["notion_tasks_mirror"]["enabled"] = False
@@ -604,7 +604,7 @@ def test_scheduler_runs_the_slack_sweep_on_its_interval_when_slack_is_on(conn, c
     from factotum.scheduler import Scheduler
     from factotum.db import set_setting
     _sweep_cfg(cfg)
-    for k in ("notify.ntfy.enabled", "notify.morning_brief.enabled", "sources.canvas.enabled", "sources.mail.enabled", "sources.calendar.enabled", "sinks.notion_tasks_mirror.enabled"):
+    for k in ("notify.morning_brief.enabled", "sources.canvas.enabled", "sources.mail.enabled", "sources.calendar.enabled", "sinks.notion_tasks_mirror.enabled"):
         set_setting(conn, k, False)
     set_setting(conn, "state.last_run.expire", "2026-11-02"); set_setting(conn, "state.last_run.review_push", "2026-11-02"); conn.commit()
     calls = []
@@ -613,7 +613,7 @@ def test_scheduler_runs_the_slack_sweep_on_its_interval_when_slack_is_on(conn, c
         @staticmethod
         def sweep_job(c, ecfg, now):
             calls.append(now); return "2 mentions"
-    s = Scheduler(cfg, conn, push=lambda *a, **k: None, slack=FakeSweep)
+    s = Scheduler(cfg, conn, slack=FakeSweep)
     assert any(d.startswith("slack_sweep") for d in s.tick(datetime(2026, 11, 2, 10, 0)))
     s.tick(datetime(2026, 11, 2, 10, 10)); s.tick(datetime(2026, 11, 2, 10, 21))
     assert len(calls) == 2

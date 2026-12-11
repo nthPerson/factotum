@@ -41,7 +41,7 @@ from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
-from . import config as C, definitions, egress, highlights, notify, stats, stats_public as SP, visibility as V
+from . import app_push, config as C, definitions, egress, highlights, stats, stats_public as SP, visibility as V
 from .db import begin_write, get_settings, now_iso, set_setting
 
 TOKEN_S, TOKEN_KEY = 300, "state.stats.publish_token"   # {hash, sha, how, folder, exp}: only the token's SHA-256; a newer confirm replaces it
@@ -118,9 +118,7 @@ WORDS = {
     "brief_one": "Your public work record is 1 day old and its numbers have changed. Preview it: {link}.",
     "log_pushed": "public work record stale ({why}, {days} days): told by {how}",
     "log_nothing": "nothing delivered: {why} (public work record stale, {why_code}, {days} days)",
-    "no_ntfy": "ntfy is off or has no topic",
     "no_app": "the app has no device that took it",
-    "no_provider": "no provider chosen",
 }
 WHYS = ("withdrawn", "unnamed", "changed")               # stale's reasons, in the order they are said
 
@@ -852,11 +850,11 @@ def notice(days: int) -> dict:
             "urgency": "normal", "ttl": TTL}
 
 
-def stale_job(conn, cfg, today: date, *, device_push, push) -> str | None:
+def stale_job(conn, cfg, today: date, *, device_push) -> str | None:
     """The daily `stats_stale` job (Scheduler._daily at notify.review_time; Python only): nothing without a folder, before a
     Publish, with stats.publish.remind off, or while TOLD_KEY holds this published hash and the fingerprint built now (or a
-    `until` after today, or a push of this hash fewer than stale_days ago); else one push through notify.providers and
-    send_each, as the review push sends (app first; ntfy with no Click unless notify.ntfy.tap_opens_app), TOLD_KEY written
+    `until` after today, or a push of this hash fewer than stale_days ago); else one notice to the app's devices
+    (`device_push`, as the review push sends; one that raises is retried in an hour, nothing written), TOLD_KEY written
     and committed. The Log line says "nothing delivered: …" when nothing took it."""
     if folder_path(cfg) is None or C.value(cfg, "stats.publish.remind") is not True:
         return None
@@ -874,24 +872,13 @@ def stale_job(conn, cfg, today: date, *, device_push, push) -> str | None:
         at = definitions.owner_day(told.get("at"), cfg)
         if told.get("fp") == fp or (at is not None and (today - at).days < stale_days(cfg)):
             return None
-    n = notice(s["days"])
-    base = str(C.get(cfg, "server.public_url", "")).rstrip("/")
-    click = f"{base}{PATH}" if base and C.get(cfg, "notify.ntfy.tap_opens_app", False) else None
-    chosen = notify.providers(cfg)
-    sends = []
-    if "app" in chosen:
-        sends.append(("app", lambda: device_push(conn, cfg, dict(n))))
-    if "ntfy" in chosen:
-        sends.append(("ntfy", lambda: push(cfg, n["title"], n["body"], click=click)))
-    delivered, _, errors = notify.send_each(sends)       # none delivered and one raised: it raises, and the job retries in an hour
+    res = device_push(conn, cfg, notice(s["days"]))     # one that raises: the job retries in an hour, TOLD_KEY not written
     begin_write(conn)
     set_setting(conn, TOLD_KEY, {"sha": pub["sha"], "fp": fp, "at": now_iso()})
     conn.commit()
-    if not delivered:
-        failed = [p for p, _ in sends if not any(e.startswith(f"{p}: ") for e in errors)]
-        why = errors + [WORDS["no_ntfy"] if p == "ntfy" else WORDS["no_app"] for p in failed]
-        return WORDS["log_nothing"].format(why="; ".join(why) or WORDS["no_provider"], why_code=s["why"], days=s["days"])
-    return WORDS["log_pushed"].format(why=s["why"], days=s["days"], how=", ".join(delivered))
+    if not app_push.delivered(res):
+        return WORDS["log_nothing"].format(why=WORDS["no_app"], why_code=s["why"], days=s["days"])
+    return WORDS["log_pushed"].format(why=s["why"], days=s["days"], how="app")
 
 
 def brief_line(conn, cfg, today: date) -> str | None:

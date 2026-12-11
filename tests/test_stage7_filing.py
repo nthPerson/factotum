@@ -109,13 +109,13 @@ def test_filing_runs_from_the_scheduler_only_when_switched_on_and_never_twice(co
     monkeypatch.setattr(R, "run", _runner({"project": None, "effort": "S", "link": None, "twin": None}, calls))
     tid = batches.apply(conn, [{"op": "create", "fields": {"name": "Water the plants"}}], "ui", TODAY)["created"][0]
     now = datetime.now().replace(second=0, microsecond=0)
-    Scheduler(cfg, conn, push=lambda *a, **k: None, mailer=None).tick(now)                    # the fixture leaves filing off
+    Scheduler(cfg, conn, mailer=None).tick(now)                    # the fixture leaves filing off
     assert calls == [] and filing.queued(conn, now.date()) == [tid]
     on = copy.deepcopy(cfg); C.set_(on, "claude.filing.enabled", True)
-    did = Scheduler(on, conn, push=lambda *a, **k: None, mailer=None).tick(now)
+    did = Scheduler(on, conn, mailer=None).tick(now)
     assert [k for k, *_ in calls] == ["filing"] and filing.queued(conn, now.date()) == [] and any(d.startswith("filing: ") for d in did)
     assert [f["value"] for f in filing.chips(conn, {tid})[tid]] == ["S"]
-    Scheduler(on, conn, push=lambda *a, **k: None, mailer=None).tick(now)
+    Scheduler(on, conn, mailer=None).tick(now)
     assert len(calls) == 1                                                                       # dequeued: never filed twice
     set_setting(conn, filing.QUEUE_KEY, [{"task_id": tid, "day": "2020-01-01"}]); conn.commit()
     assert filing.queued(conn, now.date()) == []

@@ -14,7 +14,7 @@ def _done(cfg, tmp_path, setup):
     c = app.state.conn
     setup(c)
     batches.apply(c, [{"task_id": 1, "op": "add_reminder", "fields": {"fire_at": "2026-11-03T09:00"}}], "ui", TODAY)
-    reminders.fire(c, cfg, datetime(2026, 11, 3, 9, 0, 30), lambda *a, **k: "m1")
+    reminders.fire(c, cfg, datetime(2026, 11, 3, 9, 0, 30), device_push=lambda *a, **k: {"sent": 1})
     tok = [r["token"] for r in _rem(c, 1) if r["status"] == "sent"][0]
     return TestClient(app).get(f"/r/{tok}", params={"a": "done"}), tok
 

@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 import pytest
 from fastapi.testclient import TestClient
 
-from factotum import config as C, notify
+from factotum import app_push, config as C
 from factotum.api import create_app
 from factotum.db import connect, get_settings, init_db, rows, seed_accounts, set_setting, upsert_task
 from conftest import FIXTURE, TODAY, task
@@ -53,10 +53,10 @@ def test_the_starter_is_neutral_and_switches_everything_off():
     assert len(projects) == 3 and len({p["weight"] for p in projects}) == 1
     assert set(s["sources"]) >= {"plaud", "canvas", "mail", "slack", "discord", "calendar"} and set(s["sinks"]) >= {"notion_notes", "notion_tasks_mirror"}
     assert all(v is False for v in _flags(s).values())
-    for k in ("notify.ntfy.enabled", "notify.morning_brief.enabled", "claude.planner.enabled", "claude.summary.auto", "server.oauth.enabled"):
+    for k in ("notify.morning_brief.enabled", "claude.planner.enabled", "claude.summary.auto", "server.oauth.enabled"):
         assert C.get(s, k, "absent") is False, k
     assert C.get(s, "server.public_url") == "" and C.get(s, "server.mcp_writes") == "stage"
-    assert not C.get(s, "notify.ntfy.topic") and not C.get(s, "notify.morning_brief.to") and s["_tz_from_machine"] is True
+    assert C.get(s, "notify.ntfy", "absent") == "absent" and not C.get(s, "notify.morning_brief.to") and s["_tz_from_machine"] is True
 
 def test_a_day_on_the_starter_spends_nothing_and_sends_nothing(conn, monkeypatch):
     import factotum.claude.runner
@@ -75,7 +75,7 @@ def test_a_day_on_the_starter_spends_nothing_and_sends_nothing(conn, monkeypatch
     starter = C.load(C.STARTER_CONFIG)
     assert C.value(starter, "claude.ripple.enabled") is True and C.value(starter, "claude.filing.enabled") is True
     C.set_(starter, "claude.ripple.enabled", False); C.set_(starter, "claude.filing.enabled", False)
-    s = Scheduler(starter, conn, push=lambda cfg, *a, **k: calls.append("push") if notify.enabled(cfg) else None,
+    s = Scheduler(starter, conn, device_push=lambda c, cf, n: calls.append("push") if app_push.device_count(c) else {"sent": 0},
                   mailer=rec("mail"), calendar=mod("calendar"), canvas=mod("canvas"), mail=mod("mail_sweep"), planner=mod("planner"),
                   mirror=mod("mirror"), slack=mod("slack"), summary=mod("summary"), triage=mod("triage"), ripple=ripple)
     for h, m in ((6, 0), (7, 0), (12, 0), (19, 45)):
@@ -147,7 +147,7 @@ def test_a_config_without_the_paid_switches_runs_no_brief_planner_or_summary(cfg
     def day(c, conf):
         upsert_task(c, task(id=1, name="x")); c.commit()
         calls = []
-        s = Scheduler(conf, c, push=lambda *a, **k: None, mailer=lambda *a, **k: calls.append("mail"),
+        s = Scheduler(conf, c, mailer=lambda *a, **k: calls.append("mail"),
                       planner=SimpleNamespace(run=lambda *a, **k: calls.append("planner") or {"ok": True, "verdict": "V."}),
                       summary=SimpleNamespace(get=lambda *a, **k: None, run=lambda *a, **k: calls.append("summary") or {"ok": True}))
         s.tick(datetime(2026, 11, 2, 7, 0)); s.tick(datetime(2026, 11, 2, 12, 0))
@@ -203,7 +203,7 @@ def test_effective_prints_each_value_and_where_it_comes_from_and_no_secret(tmp_p
     assert f["lifecycle.top_cap"][1:] == ["5", "settings"] and f["lifecycle.fade_days"][1:] == ["30", "file"]
     assert f["lifecycle.review_cap"][1:] == ["15", "default"] and f["claude.planner.enabled"][1:] == ["false", "default"]
     assert f["owner.timezone"][1:] == ['"Europe/Berlin"', "file"]
-    assert "secret-topic-123" not in out and "me@example.com" not in out and f["notify.ntfy.topic"][1] == "set"
+    assert "secret-topic-123" not in out and "me@example.com" not in out and "notify.ntfy.topic" not in f    # ntfy is gone: a topic left in the file is not listed
     _eff("--as-before")
     before = capsys.readouterr().out
     changed = {l.split()[0] for l in set(before.splitlines()) ^ set(lines)}

@@ -493,19 +493,19 @@ def test_init_db_adds_phase2_columns_to_old_tables(tmp_path):
     assert "sent_at" in {r[1] for r in c.execute("PRAGMA table_info(reminders)")}
 
 
-# --- phase 2: reminders fire through ntfy, actions come back through /r/<token> ----------------
+# --- phase 2: reminders fire as the app's notifications, actions come back through /r/<token> ----
 
 from datetime import datetime  # noqa: E402
 
 
 class FakePush:
-    """Stands in for notify.publish: records every message, returns a fake ntfy id."""
+    """Stands in for app_push.send_all: records every notice, says one device took it."""
     def __init__(self):
         self.sent = []
 
-    def __call__(self, cfg, title, body, **kw):
-        self.sent.append(dict(kw, title=title, body=body))
-        return f"m{len(self.sent)}"
+    def __call__(self, conn, cfg, notice):
+        self.sent.append(dict(notice))
+        return {"devices": 1, "sent": 1, "removed": 0, "failed": 0, "errors": []}
 
 
 def test_next_occurrence_of_a_repeating_reminder():
@@ -522,30 +522,18 @@ def test_due_reminders_fire_once_and_a_repeat_schedules_the_next(conn, cfg):
     batches.apply(conn, [{"task_id": 1, "op": "add_reminder", "fields": {"fire_at": "2026-11-03T09:00", "label": "before the meeting", "repeat": "weekly"}},
                          {"task_id": 1, "op": "add_reminder", "fields": {"fire_at": "2026-11-03T18:00"}}], "ui", TODAY)
     push = FakePush()
-    fired = reminders.fire(conn, cfg, datetime(2026, 11, 3, 9, 0, 30), push)
+    fired = reminders.fire(conn, cfg, datetime(2026, 11, 3, 9, 0, 30), device_push=push)
     assert len(fired) == 1 and len(push.sent) == 1
     m = push.sent[0]
     assert m["title"] == "Call Reza" and "before the meeting" in m["body"] and "Nov 5" in m["body"]
-    assert [a["label"] for a in m["actions"]] == ["Snooze 1 h", "Done", "Open"] and all("/r/" in a["url"] for a in m["actions"])
-    # No Click: a tap shows the message and its buttons in the ntfy app instead of bouncing to the browser
-    # (Robert, 2026-11-02); notify.ntfy.tap_opens_app turns the old behaviour back on.
-    assert m.get("click") is None
+    assert [a["title"] for a in m["actions"]] == ["Done", "Snooze 1 h"] and all(a["path"].startswith("/r/") for a in m["actions"])
+    assert m["path"] == "/t/1"                     # a tap opens the task
     rows_ = _rem(conn)
     sent = [r for r in rows_ if r["status"] == "sent"]
-    assert len(sent) == 1 and sent[0]["sent_at"] and sent[0]["token"] and sent[0]["ntfy_seq"] == "m1"
+    assert len(sent) == 1 and sent[0]["sent_at"] and sent[0]["token"] and sent[0]["ntfy_seq"] is None
     nxt = [r for r in rows_ if r["status"] == "pending" and r["repeat"] == "weekly"]
     assert len(nxt) == 1 and nxt[0]["fire_at"] == "2026-11-10T09:00" and nxt[0]["label"] == "before the meeting"
-    assert reminders.fire(conn, cfg, datetime(2026, 11, 3, 9, 1, 0), push) == [] and len(push.sent) == 1
-
-
-def test_reminder_push_carries_a_click_only_when_asked(conn, cfg):
-    from factotum import reminders, config as C
-    upsert_task(conn, task(id=1, name="Call Reza")); conn.commit()
-    batches.apply(conn, [{"task_id": 1, "op": "add_reminder", "fields": {"fire_at": "2026-11-03T09:00"}}], "ui", TODAY)
-    C.set_(cfg, "notify.ntfy.tap_opens_app", True)
-    push = FakePush()
-    reminders.fire(conn, cfg, datetime(2026, 11, 3, 9, 0, 30), push)
-    assert push.sent[0]["click"].endswith("/t/1")
+    assert reminders.fire(conn, cfg, datetime(2026, 11, 3, 9, 1, 0), device_push=push) == [] and len(push.sent) == 1
 
 
 def test_reminder_action_links_are_single_use_and_expire(cfg, tmp_path):
@@ -557,7 +545,7 @@ def test_reminder_action_links_are_single_use_and_expire(cfg, tmp_path):
     upsert_task(c, task(id=1, name="Call Reza")); upsert_task(c, task(id=2, name="Other")); c.commit()
     batches.apply(c, [{"task_id": 1, "op": "add_reminder", "fields": {"fire_at": "2026-11-03T09:00"}},
                       {"task_id": 2, "op": "add_reminder", "fields": {"fire_at": "2026-11-03T09:00"}}], "ui", TODAY)
-    reminders.fire(c, cfg, datetime(2026, 11, 3, 9, 0, 30), FakePush())
+    reminders.fire(c, cfg, datetime(2026, 11, 3, 9, 0, 30), device_push=FakePush())
     tok1, tok2 = [r["token"] for r in _rem(c, 1) + _rem(c, 2) if r["status"] == "sent"]
     client = TestClient(app)
     r = client.get(f"/r/{tok1}", params={"a": "done"})
@@ -580,8 +568,9 @@ def test_reminder_action_links_are_single_use_and_expire(cfg, tmp_path):
 
 def _sched(conn, cfg, push=None, mailer=None):
     from factotum.scheduler import Scheduler
-    cfg["notify"]["ntfy"]["topic"] = "factotum-test"      # no topic → reminders wait instead of being marked sent
-    return Scheduler(cfg, conn, push=push or FakePush(), mailer=mailer or (lambda *a, **k: None), calendar=None)
+    from conftest import a_device
+    a_device(conn)                                        # no device → reminders wait instead of being marked sent
+    return Scheduler(cfg, conn, device_push=push or FakePush(), mailer=mailer or (lambda *a, **k: None), calendar=None)
 
 
 def test_review_push_fires_once_a_day_after_its_time_and_only_with_a_queue(conn, cfg):
@@ -728,8 +717,8 @@ def test_reminder_runs_are_committed_so_the_log_tab_sees_them(conn, cfg):
     _sched(conn, cfg, FakePush()).tick(datetime(2026, 11, 1, 9, 0, 10))
     other = sqlite3.connect(conn.execute("PRAGMA database_list").fetchone()[2])
     assert other.execute("SELECT ok FROM runs WHERE kind = 'reminder'").fetchall() == [(1,)]
-    # the failure path too: ntfy down leaves the row pending and logs a failed run that others can see
+    # the failure path too: the push failing leaves the row pending and logs a failed run that others can see
     batches.apply(conn, [{"task_id": 2, "op": "add_reminder", "fields": {"fire_at": "2026-11-01T10:00"}}], "ui", TODAY)
-    def boom(*a, **k): raise RuntimeError("ntfy down")
+    def boom(*a, **k): raise RuntimeError("push service down")
     _sched(conn, cfg, boom).tick(datetime(2026, 11, 1, 10, 0, 10))
     assert other.execute("SELECT ok FROM runs WHERE kind = 'reminder' ORDER BY id").fetchall() == [(1,), (0,)]

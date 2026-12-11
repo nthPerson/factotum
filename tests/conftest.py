@@ -194,6 +194,23 @@ def conn(tmp_path):
     return c
 
 
+class Pushes:
+    """Stands in for app_push.send_all: records each notice; `sent` devices took it (0: none did, as with no device)."""
+    def __init__(self, sent=1):
+        self.notices, self.sent = [], sent
+
+    def __call__(self, conn, cfg, notice):
+        self.notices.append(notice)
+        return {"devices": max(self.sent, 1), "sent": self.sent, "removed": 0, "failed": 0, "errors": []}
+
+
+def a_device(conn, endpoint="https://push.invalid/test-phone"):
+    """One row in push_subscriptions, so the scheduler sends reminders (it waits while no device has notifications on)."""
+    conn.execute("INSERT OR IGNORE INTO push_subscriptions (endpoint, p256dh, auth, label, origin, created_at) VALUES (?, 'k', 'a', 'Phone', "
+                 "'https://f.example', '2026-11-01T00:00:00+00:00')", (endpoint,))
+    conn.commit()
+
+
 def task(**kw):
     base = dict(id=1, name="x", project="COMPE 510", status="open", hard=0, mentions=1,
                 created_at="2026-10-01T00:00:00+00:00", edited_at="2026-10-01T00:00:00+00:00", last_mention_at="2026-10-01")

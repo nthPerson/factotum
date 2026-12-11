@@ -406,8 +406,7 @@ def test_the_route_offers_nothing_when_the_write_fails(cfg, tmp_path, monkeypatc
 
 def test_the_job_is_free_and_commits(conn, cfg):
     from factotum.scheduler import Scheduler
-    cfg["notify"]["ntfy"]["topic"] = "factotum-test"
-    s = Scheduler(cfg, conn, push=lambda *a, **k: None, mailer=lambda *a, **k: None, calendar=None)
+    s = Scheduler(cfg, conn, mailer=lambda *a, **k: None, calendar=None)
     now = datetime(2026, 11, 20, 10, 0)
     s.tick(now)                                                       # the first run: the mark
     mk(conn, 1, effort="L")

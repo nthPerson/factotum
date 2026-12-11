@@ -3980,7 +3980,6 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
         return {
             "public_key": public,
             "error": error,
-            "provider": C.value(eff_cfg(), "notify.provider"),
             # factotum_refused: Factotum would not post to this address now, so a failure on it was its own refusal
             "devices": [{**{k: v for k, v in d.items() if k not in hidden}, "factotum_refused": app_push.endpoint_problem(d["endpoint"], eff_cfg()) is not None}
                         for d in app_push.devices(conn)],
@@ -5130,8 +5129,9 @@ def create_app(cfg: dict | None = None, db_path: str | None = None, chat_runner=
 
     @app.get("/r/{token}")
     def reminder_action(token: str, a: str = "open"):
-        """The three buttons on a reminder push (SPEC.md §10). `view` links, so the phone's Access
-        session authorises them; the token is single use for done/snooze and expires after 24 h."""
+        """A reminder notification's buttons (SPEC.md §10): Done and Snooze. Plain links, so the phone's Access
+        session authorises them; the token is single use for done/snooze and expires after 24 h. Open (the default)
+        only an old ntfy notification still on a phone carries (ntfy was removed 2026-12-11): it still opens the task."""
         base = str(C.get(cfg, "server.public_url", "")).rstrip("/")
         if a in ("done", "snooze") and _reminder_press_due(token):
             _press_first()                       # a hand's change of a task (Planner's call 15): before act's batch commits

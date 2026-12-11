@@ -159,7 +159,7 @@ def test_a_detector_that_fails_at_create_fails_neither_the_sweep_nor_the_recordi
 def test_the_scheduler_runs_the_detectors_after_the_sweeps_every_half_hour(conn, cfg):
     from factotum.scheduler import Scheduler
     mk(conn, 1, name="Take COMPE 510 Quiz 7", source="Canvas", due="2026-11-10T23:59"); mk(conn, 2, name="Quiz 7 prep", source="Plaud", due="2026-11-10")
-    s = Scheduler(cfg, conn, push=lambda *a, **k: None, mailer=None)
+    s = Scheduler(cfg, conn, mailer=None)
     assert "link_suggestions: 1 suggested: twin 1" in s.tick(datetime(2026, 11, 2, 10, 0))
     assert get_settings(conn)["state.links.session"]["ids"]
     assert not [d for d in s.tick(datetime(2026, 11, 2, 10, 10)) if d.startswith("link_suggestions")]

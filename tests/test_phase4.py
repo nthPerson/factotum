@@ -88,10 +88,9 @@ def test_scheduler_runs_the_canvas_sweep_hourly_when_enabled(conn, cfg):
     from datetime import datetime
     from types import SimpleNamespace
     from factotum.scheduler import Scheduler
-    cfg["notify"]["ntfy"]["topic"] = "t"
     calls = []
     fake = SimpleNamespace(sweep_job=lambda c, e, now: (calls.append(now), "created 1")[1])
-    s = Scheduler(cfg, conn, push=lambda *a, **k: None, mailer=lambda *a, **k: None, calendar=None, canvas=fake)
+    s = Scheduler(cfg, conn, mailer=lambda *a, **k: None, calendar=None, canvas=fake)
     s.tick(datetime(2026, 11, 2, 10, 0)); s.tick(datetime(2026, 11, 2, 10, 30)); s.tick(datetime(2026, 11, 2, 11, 1))
     assert len(calls) == 2 and one(conn, "SELECT summary FROM runs WHERE kind = 'canvas_sweep'")["summary"] == "created 1"
     cfg["sources"]["canvas"]["enabled"] = False
@@ -228,9 +227,8 @@ def test_scheduler_runs_the_mail_sweep_on_its_interval(conn, cfg):
     from datetime import datetime
     from types import SimpleNamespace
     from factotum.scheduler import Scheduler
-    cfg["notify"]["ntfy"]["topic"] = "t"
     calls = []
-    s = Scheduler(cfg, conn, push=lambda *a, **k: None, mailer=lambda *a, **k: None, mail=SimpleNamespace(sweep_job=lambda c, e, now: (calls.append(now), None)[1]))
+    s = Scheduler(cfg, conn, mailer=lambda *a, **k: None, mail=SimpleNamespace(sweep_job=lambda c, e, now: (calls.append(now), None)[1]))
     s.tick(datetime(2026, 11, 2, 10, 0)); s.tick(datetime(2026, 11, 2, 10, 10)); s.tick(datetime(2026, 11, 2, 10, 21))
     assert len(calls) == 2 and one(conn, "SELECT COUNT(*) AS n FROM runs WHERE kind = 'mail_sweep'")["n"] == 0     # None = nothing to log
 
@@ -248,7 +246,7 @@ def test_sweep_intervals_and_the_planner_toggle_are_settings_keys(conn, cfg):
         assert k in C.SETTINGS_KEYS, k
     set_setting(conn, "sources.mail.sweep_minutes", 5); conn.commit()
     calls = []
-    s = Scheduler(cfg, conn, push=lambda *a, **k: None, mailer=lambda *a, **k: None, mail=SimpleNamespace(sweep_job=lambda c, e, now: (calls.append(now), None)[1]))
+    s = Scheduler(cfg, conn, mailer=lambda *a, **k: None, mail=SimpleNamespace(sweep_job=lambda c, e, now: (calls.append(now), None)[1]))
     s.tick(datetime(2026, 11, 2, 10, 0)); s.tick(datetime(2026, 11, 2, 10, 4)); s.tick(datetime(2026, 11, 2, 10, 6)); s.tick(datetime(2026, 11, 2, 10, 12))
     assert len(calls) == 3
     assert C.get(C.effective(cfg, {"claude.budgets_usd.chat_turn": 0.2}), "claude.budgets_usd.chat_turn") == 0.2
@@ -386,13 +384,12 @@ def test_scheduler_runs_the_planner_before_the_brief_and_sends_the_plain_brief_w
     from datetime import datetime
     from types import SimpleNamespace
     from factotum.scheduler import Scheduler
-    cfg["notify"]["ntfy"]["topic"] = "t"
     upsert_task(conn, task(id=1, name="x", top_rank=1)); conn.commit()
     sent = []
     mailer = lambda cfg, to, subject, text, html: sent.append(text)   # noqa: E731
     pl = SimpleNamespace(run=lambda conn, cfg, today, calendar=None: {"ok": True, "verdict": "Verdict here.", "applied": [], "staged": [], "cost_usd": 0.3})
-    Scheduler(cfg, conn, push=lambda *a, **k: None, mailer=mailer, planner=pl).tick(datetime(2026, 11, 2, 6, 31))
+    Scheduler(cfg, conn, mailer=mailer, planner=pl).tick(datetime(2026, 11, 2, 6, 31))
     assert len(sent) == 1 and "Verdict here." in sent[0]
     boom = SimpleNamespace(run=lambda *a, **k: (_ for _ in ()).throw(RuntimeError("claude down")))
-    Scheduler(cfg, conn, push=lambda *a, **k: None, mailer=mailer, planner=boom).tick(datetime(2026, 11, 3, 6, 31))
+    Scheduler(cfg, conn, mailer=mailer, planner=boom).tick(datetime(2026, 11, 3, 6, 31))
     assert len(sent) == 2 and "claude down" in sent[1] and one(conn, "SELECT COUNT(*) AS n FROM runs WHERE kind = 'morning_brief' AND ok = 1")["n"] == 2
