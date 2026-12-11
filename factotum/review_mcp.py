@@ -192,6 +192,10 @@ SAID = {
     # names found by Factotum (2026-11-29, after the lead's paid check): an entry names its task by the owner's words
     "many_noname": "No open task has that name, so nothing was staged.",
     "many_which": "More than one open task has that name, so nothing was staged. Say more of its name.",
+    # the app's own voice (2026-12-11): after others' words a spoken number names a task only when the sentence began clear of
+    # the app's last clip (`aloud_turns.clear_of_app`); said when that alone kept the call from being taken
+    "many_unclear": "I could not be sure that sentence was yours and not my own voice, so nothing was staged. Say it again in a "
+                    "moment, or type it.",
 }
 KINDS_SAID = 20                          # 1t: at most this many kinds named after "Which kind was it?", then "or another kind of work"
 

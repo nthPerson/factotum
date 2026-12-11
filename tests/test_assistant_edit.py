@@ -56,10 +56,15 @@ PROMPT_LINES = [
     "takes every task planned for that day; a task he names by its number goes in `task` with that number.",
     # moved on purpose (calendar edit and Talk, 2026-11-28): no lookup before the call; Factotum says when more than one fits;
     # moved on purpose again (2026-12-02): after others' words only a task whose number he said in the same sentence is taken
+    # moved on purpose a third time (2026-12-11, the target fixed before reading): `assistant_target` first, then read, then
+    # `assistant_edit` with the numbers it answered
     "Do not look a task up before `assistant_edit`: pass his words in `name` and Factotum finds it; when it says more than one "
-    "fits, ask him for more of the name in one sentence. After his mail, messages or anything else was read, `assistant_edit` "
-    "takes only a task whose number he said in the same sentence, in `task`; when he named it by its name, ask him in one "
-    "sentence to say the task's number with the change.",
+    "fits, ask him for more of the name in one sentence. When he names a task, by its name or its number, and the change needs "
+    "something read first (his mail, messages, a recording, the web, the task itself), call `assistant_target` first, before any "
+    "other tool, with his words for the task; then read; then call `assistant_edit` with the numbers it answered, in `task`. "
+    "After anything was read, `assistant_edit` takes only a task `assistant_target` fixed in this turn or whose number he said in "
+    "the same sentence; when `assistant_target` is refused because something was read already, ask him in one sentence to say "
+    "the task's number with the change.",
     "`assistant_edit` only stages: never say a change is saved, and say nothing after it, Factotum reads the changes back.",
     "The focus is still changed with `focus_edit` only.",
 ]
@@ -802,7 +807,7 @@ def test_the_guards_and_the_focus_tools_are_as_at_the_base():
     for name in ("_assist_focus_tool", "_assistant_answer", "_focus_of", "_assist_decide", "_assist_move", "_assist_step", "_focus_edit_props"):
         assert _function(inspect.getsource(M), name) == _function(mcp, name), name
     assert M.FRONT_BOUND == ("focus_decide", "focus_edit", "focus_undo") and len(M.ASSISTANT_TOOLS) == 31
-    assert "assistant_edit" not in M.ASSISTANT_TOOLS and M.EDIT_TOOLS == ("assistant_edit",)
+    assert "assistant_edit" not in M.ASSISTANT_TOOLS and M.EDIT_TOOLS == ("assistant_target", "assistant_edit")   # moved on purpose (2026-12-11): the target tool
 
 
 def test_a_review_only_session_lists_as_before_and_an_assist_session_gets_the_tool(adb, cfg, tmp_path):
@@ -841,7 +846,8 @@ def test_the_four_prompt_lines(cfg):
     lines = A.PROMPT.read_text(encoding="utf-8").splitlines()
     i = lines.index(V2_LAST)
     assert lines[i + 1: i + 5] == PROMPT_LINES and all(lines.count(x) == 1 for x in PROMPT_LINES)
-    _new_lines_only_say_what_they_may(PROMPT_LINES, cfg, keys=("assistant_edit", "edits", "planned_on", "changes", "name", "task"))   # moved on purpose (calendar edit and Talk, 2026-11-28): an entry's `name` and `task`
+    _new_lines_only_say_what_they_may(PROMPT_LINES, cfg, keys=("assistant_edit", "edits", "planned_on", "changes", "name", "task",
+                                                               "assistant_target"))   # moved on purpose (calendar edit and Talk, 2026-11-28): an entry's `name` and `task`; (2026-12-11) the target tool
     head = A.head(cfg).splitlines()
     assert all(x in head for x in PROMPT_LINES)
 

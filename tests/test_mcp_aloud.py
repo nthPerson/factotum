@@ -165,7 +165,10 @@ def test_the_assistant_said_sentences():
                                      # task stats 1v (Task 4): assistant_stats's answer and refusal (moved on purpose: the brief's keys)
                                      "stats_said", "not_a_stat",
                                      # moved on purpose (calendar edit and Talk, 2026-11-28): assistant_edit's two refusals told to the model
-                                     "edit_review", "one_edit", "add_after_edit"}       # and add_task's refusal after it (V3's fix round)
+                                     "edit_review", "one_edit", "add_after_edit",       # and add_task's refusal after it (V3's fix round)
+                                     # moved on purpose (2026-12-11): assistant_target's refusals told to the model
+                                     "target_read", "one_target", "target_bad", "target_noname", "target_which", "target_closed",
+                                     "target_twice", "target_off"}
     assert M.ASSISTANT_SAID["after_asking"] == ("The owner is being asked something, so nothing more can be staged or moved this turn. "
                                                 "Say nothing more.")
     assert M.ASSISTANT_SAID["no_extras"] == ("A decision here carries nothing else. Use focus_edit for a due date or a reminder, before deciding; "
@@ -807,7 +810,10 @@ def test_every_aloud_tool_records_what_it_returned(a, tmp_path, monkeypatch):
     # add_task (stage 3, Task 4) in Assist mode, which the view makes (in Review mode it is refused); assistant_stats (task stats 1v)
     # opens the next Claude turn (it shares the one view a turn with assistant_view), and assistant_focus follows it there;
     # moved on purpose (calendar edit and Talk, 2026-11-28): assistant_edit last, in that Assist-mode turn (refused in Review mode)
-    order = [n for n in names if n not in last] + list(last)
+    # moved on purpose (2026-12-11): assistant_target is left out here: this talk has read others' words before its Assist-mode
+    # turn, so it is refused by design; its record (the numbers seen, no read) is pinned in tests/test_assistant_target.py
+    # (::test_the_target_answers_numbers_only_and_they_count_as_given)
+    order = [n for n in names if n not in last and n != "assistant_target"] + list(last)
     for name in order:
         if name == "assistant_stats":                            # the next Claude turn, in Assist mode on the list just made
             w = a.conn()

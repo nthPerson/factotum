@@ -1922,7 +1922,20 @@ ASSISTANT_SAID = {"asking": "The owner is being asked this on the screen and alo
                   "edit_review": "Tasks are changed by name outside Review only. Nothing was staged.",
                   "one_edit": "One change of named tasks per turn, and this turn has made it. Nothing more was staged.",
                   "add_after_edit": "This turn staged changes on named tasks, so no task was added. Tell the owner in one sentence "
-                                    "to say the task again."}
+                                    "to say the task again.",
+                  # the target fixed before reading (2026-12-11): assistant_target's refusals (told to the model, never spoken)
+                  "target_read": "A task, a list or someone else's words already came up in this talk, so nothing was fixed. When he said "
+                                 "the task's number in this sentence, change that task by its number; else ask him in one sentence to say "
+                                 "the task's number with the change.",
+                  "one_target": "This turn fixed its tasks already. Nothing more was fixed.",
+                  "target_bad": "Name one to three tasks, each by the owner's words for it or by its number, never both. Nothing was "
+                                "fixed.",
+                  "target_noname": "No open task has that name, so nothing was fixed. Ask the owner in one sentence which task he means.",
+                  "target_which": "More than one open task has that name, so nothing was fixed. Ask the owner in one sentence for more "
+                                  "of its name.",
+                  "target_closed": "One of those tasks is not open, so nothing was fixed. Tell the owner so in one sentence.",
+                  "target_twice": "A task was named twice, so nothing was fixed.",
+                  "target_off": "Changing tasks by name is switched off, so nothing was fixed."}
 DECIDE_KEYS = ("ref", "decision", "day", "except")  # all the aloud focus_decide takes (Ruling 14): no extras, no note, no confirm
 NOT_BESIDE = ("pin", "longterm", "due", "remind_at", "note")      # sent beside an aloud decision: refused (`no_extras`), never dropped
 EXCEPT_KEYS = ("ref", "decision", "day")            # an exception of Keep all as the aloud mode takes it (no note: a note is focus_edit's)
@@ -2174,7 +2187,8 @@ ASSIST_DECISIONS = {"done": "done", "drop": "drop", "later": "later", "pin": "pi
 ASSIST_ONLY = ("assistant_view", "assistant_focus", "add_task", "lookup_request", "finding_note",
                "handoff_folders", "handoff_draft", "handoff_revise", "handoff_status",    # stage 5: the hand-off tools
                "assistant_stats",                                                         # task stats 1v: the stats tool
-               "assistant_edit")                                                          # calendar edit and Talk: changes on named tasks
+               "assistant_edit",                                                          # calendar edit and Talk: changes on named tasks
+               "assistant_target")                                                        # 2026-12-11: the tasks fixed before reading
 FOCUS_TOOLS = ("focus_more", "assistant_status", "walk_move", "focus_decide", "focus_undo", "focus_edit")
 
 _VIEW_DESC = ("Make a list for the owner from one of Factotum's views and say nothing more this turn: `view` is its name (most_important, ready, "
@@ -2448,7 +2462,7 @@ def assistant_stats(ctx: Context, args: dict) -> dict:
 # (`aloud.session.named_guard`) needs the turn live and the newest in Assist mode, never the tasks heard nor the focus where it
 # was; one staged call a turn (the session's act, `last_act_json` kind `named`, for "undo" and focus_undo). focus_edit, its
 # guard and every Review-mode answer are unchanged. Factotum reads the changes back (`aloud.assistant`).
-EDIT_TOOLS = ("assistant_edit",)
+EDIT_TOOLS = ("assistant_target", "assistant_edit")    # 2026-12-11: assistant_target fixes the tasks before anything is read
 EDIT_NAMED_DEFAULT = True                              # file-only assistant.edit_named; the three YAML files say true
 
 
@@ -2476,9 +2490,10 @@ _EDIT_DESC = ("Stage changes on tasks the owner names that are not the focus, or
               "by its number goes in `task` with that number), never both, with its `changes`: the fields focus_edit takes "
               "outside Review. "
               "`planned_on` with `changes` takes every open task planned for that day. Either or both, at most ten tasks in all, "
-              "each named once and each open. After his mail, messages or anything else was read in the talk, only a task whose "
-              "number he said in the same sentence is taken, in `task`, at most three and no `planned_on`; no task by `name` is. "
-              "When he named it by its name, ask him in one sentence to say the task's number with the change. Nothing is applied: everything is staged in the tray, all or nothing, and "
+              "each named once and each open. After his mail, messages or anything else was read in the talk, only a task "
+              "assistant_target fixed in this turn or whose number he said in the same sentence is taken, in `task`, at most three "
+              "and no `planned_on`; no task by `name` is. "
+              "When he named it by its name and nothing was fixed, ask him in one sentence to say the task's number with the change. Nothing is applied: everything is staged in the tray, all or nothing, and "
               "the owner applies or undoes it. One call per turn; the focus stays where it is, and is still changed with "
               "focus_edit. The answer's `status` is staged, same (everything is so already) or refused (for a name: no open task, "
               "or more than one, has it), and Factotum itself says its `said` to the "
@@ -2597,13 +2612,161 @@ def _owner_numbered(args: dict, said: set[int]) -> bool:
     return all(isinstance(x, dict) and "name" not in x and type(x.get("task")) is int and x["task"] in said for x in edits)
 
 
+def _owner_clear(conn, session_id: int, seq: int) -> bool:
+    """The app's own voice (2026-12-11): turn `seq`'s own sentence (a row whose `how` is 'claude') is beyond doubt the owner's,
+    as the say route recorded it when the row was written (`aloud_turns.clear_of_app` exactly 1: typed, or spoken clear of
+    the app's last clip; `session.clear_of_app`). Anything else, a NULL of an older row included, is not. Reads only. A
+    non-integer id raises."""
+    if type(session_id) is not int or type(seq) is not int:
+        raise ValueError("a session and a turn")
+    r = conn.execute("SELECT clear_of_app FROM aloud_turns WHERE session_id = ? AND seq = ? AND how = 'claude'", (session_id, seq)).fetchone()
+    return r is not None and type(r[0]) is int and r[0] == 1
+
+
+# ---- the target fixed before reading (2026-12-11) ------------------------------------------------------------------------
+# `assistant_target` lets the owner name a task by its NAME (or number) in a sentence whose change needs something read first:
+# the model calls it FIRST, while nothing others wrote is in the talk; the SERVER finds each name as `edit_many` does
+# (`_name_words`, `_find_named`) and records the task ids on THIS turn's own row (`aloud_turns.target_json`), inside one write
+# behind the aloud guard, only while `_strangers_in_talk` is false. After others' words assistant_edit takes such a task only
+# in the same turn (same session, same seq). It changes no task and stages nothing; its answer is the numbers alone.
+
+def _fixed_of(conn, session_id: int, seq: int) -> set[int]:
+    """The task ids `assistant_target` fixed for turn `seq` of the session (`aloud_turns.target_json` of that row alone): only
+    a record of exactly {"session", "seq", "tasks"} naming this session and this seq, with one to OWNER_NAMED_MAX distinct
+    whole numbers of at least 1; anything else is nothing fixed (fail closed). Reads only. A non-integer id raises."""
+    if type(session_id) is not int or type(seq) is not int:
+        raise ValueError("a session and a turn")
+    r = conn.execute("SELECT target_json FROM aloud_turns WHERE session_id = ? AND seq = ?", (session_id, seq)).fetchone()
+    if r is None or not isinstance(r[0], str):
+        return set()
+    try:
+        d = json.loads(r[0])
+    except ValueError:
+        return set()
+    if not isinstance(d, dict) or set(d) != {"session", "seq", "tasks"} or type(d["session"]) is not int or d["session"] != session_id \
+            or type(d["seq"]) is not int or d["seq"] != seq or not isinstance(d["tasks"], list):
+        return set()
+    ids = d["tasks"]
+    if not 1 <= len(ids) <= OWNER_NAMED_MAX or any(type(i) is not int or i < 1 for i in ids) or len(set(ids)) != len(ids):
+        return set()
+    return set(ids)
+
+
+def _targeted_this_turn(conn, session_id: int, seq: int) -> bool:
+    """Turn `seq` has a target record of any shape (one call a turn: a record that cannot be read still uses it up)."""
+    r = conn.execute("SELECT target_json FROM aloud_turns WHERE session_id = ? AND seq = ?", (session_id, seq)).fetchone()
+    return r is not None and r[0] is not None
+
+
+_TARGET_DESC = ("Fix the tasks the owner names, before anything is read, outside Review only: call it FIRST in a turn, before any "
+                "other tool, when he names a task by its name or its number and the change needs something read first (his mail, "
+                "messages, a recording, the web, the task itself). `tasks` lists one to three, each by `name`, his words for it "
+                "(Factotum finds it among the open tasks), or by `task`, a number Factotum gave you or he said in this sentence, "
+                "never both. It changes nothing and stages nothing. The answer's `status` is fixed with the tasks' numbers in "
+                "`tasks`: read what the change needs, then call assistant_edit with those numbers in `task`, in this same turn. "
+                "It is refused once a task, a list or someone else's words came up in the talk, and when a name fits no open task "
+                "or more than one: then do what its words say. One call per turn.")
+
+
+def _target_props() -> dict:
+    return {"tasks": {"type": "array", "minItems": 1, "maxItems": OWNER_NAMED_MAX, "description": "each task he named, once",
+                      "items": {"type": "object", "additionalProperties": False,
+                                "properties": {"name": {"type": "string", "maxLength": _rv.MANY_NAME_MAX, "description": "the words "
+                                                        "the owner used for the task; Factotum finds it among the open tasks"},
+                                               "task": {"type": "integer", "minimum": 1, "description": "or the task's number, as "
+                                                        "Factotum gave it or he said it in this sentence"}}}}}
+
+
+@tool("assistant_target", _TARGET_DESC, _target_props(), ["tasks"], skill_only=True, assistant_only=True, annotations=WRITES)
+def assistant_target(ctx: Context, args: dict) -> dict:
+    """The tasks a turn's change is about, fixed before anything is read (2026-12-11): Review mode, a session started for
+    Review only, or a turn that opened in Review mode refused (`edit_review`); the switch off `target_off`; one call a turn
+    (`one_target`); a shape other than one to OWNER_NAMED_MAX entries each with exactly one of `name` / `task` `target_bad`.
+    Inside ONE write behind the aloud guard (`named_guard`, as assistant_edit): others' words anywhere in the talk
+    (`_strangers_in_talk`, or the record unreadable) `target_read`; a `task` Factotum never gave this session and whose number
+    this sentence does not say `not_seen`; each `name` found by the server among the open tasks as `edit_many` finds it
+    (none `target_noname`, more than one `target_which`); a task named twice `target_twice`; a task not open as it will be
+    after Apply `target_closed`. All or nothing. Then the ids go on this turn's own row (`target_json`) and the answer is
+    {"status": "fixed", "tasks": ids}: numbers only, never a name or any text of a task."""
+    from .aloud import focus as F, session as aloud_session
+    from . import tray
+    s = _assist_row(ctx)
+    if s is None or not s["assist_ok"] or s["mode"] != "assist":
+        raise ToolError(ASSISTANT_SAID["edit_review"])
+    if not edit_named_on(ctx.cfg):
+        raise ToolError(ASSISTANT_SAID["target_off"])
+    t = aloud_session.claude_turn(ctx.conn, ctx.session_id)
+    if t is not None and not _opened_in_assist(ctx.conn, ctx.session_id, t["seq"]):
+        raise ToolError(ASSISTANT_SAID["edit_review"])
+    if t is not None and _targeted_this_turn(ctx.conn, ctx.session_id, t["seq"]):
+        raise ToolError(ASSISTANT_SAID["one_target"])
+    if not isinstance(args, dict) or set(args) != {"tasks"} or not isinstance(args["tasks"], list) \
+            or not 1 <= len(args["tasks"]) <= OWNER_NAMED_MAX:
+        raise ToolError(ASSISTANT_SAID["target_bad"])
+    entries = _numbers_as_tasks({"edits": args["tasks"]})["edits"]     # a `name` that is only "task 12" is task 12
+    for x in entries:
+        if not isinstance(x, dict) or set(x) - {"name", "task"} or ("task" in x) == ("name" in x) \
+                or ("task" in x and (type(x["task"]) is not int or x["task"] < 1)) \
+                or ("name" in x and _rv._name_words(x["name"]) is None):
+            raise ToolError(ASSISTANT_SAID["target_bad"])
+    with _rv._tx(ctx) as w:                                      # the guard first (named_guard); everything below in this one write
+        now = aloud_session.claude_turn(w, ctx.session_id)
+        if now is None:
+            raise aloud_session.Dropped("closed")
+        seq = now["seq"]
+        if not _opened_in_assist(w, ctx.session_id, seq):
+            raise ToolError(ASSISTANT_SAID["edit_review"])
+        if _targeted_this_turn(w, ctx.session_id, seq):
+            raise ToolError(ASSISTANT_SAID["one_target"])
+        try:                                                     # the gate: nothing others wrote may be in the talk yet
+            steered = _strangers_in_talk(w, ctx.session_id, seq)
+        except Exception:                                        # noqa: BLE001: an unreadable record refuses (fail closed)
+            steered = True
+        if steered:
+            raise ToolError(ASSISTANT_SAID["target_read"])
+        given = [x["task"] for x in entries if "task" in x]
+        if given:
+            try:
+                said = _said_numbers(_owner_words(w, ctx.session_id, seq))
+            except Exception:                                    # noqa: BLE001: his words unreadable name nothing (fail closed)
+                said = set()
+            if set(given) - F.seen_of(w, ctx.session_id, given) - said:
+                raise ToolError(ASSISTANT_SAID["not_seen"])
+        T = {k: e for k, e, _ in tray.read(w)["entries"]}
+        ids = []
+        for x in entries:                                        # a name is found by the server, over the open tasks as applied
+            if "task" in x:
+                ids.append(x["task"])
+                continue
+            hit = _rv._find_named(w, _rv._name_words(x["name"]), T)
+            if not hit:
+                raise ToolError(ASSISTANT_SAID["target_noname"])
+            if len(hit) > 1:
+                raise ToolError(ASSISTANT_SAID["target_which"])
+            ids.append(hit[0])
+        if len(set(ids)) != len(ids):
+            raise ToolError(ASSISTANT_SAID["target_twice"])
+        for tid in ids:
+            r = get_task(w, tid)
+            if r is None or not _rv._open_here(dict(r), T):
+                raise ToolError(ASSISTANT_SAID["target_closed"])
+        rec = json.dumps({"session": ctx.session_id, "seq": seq, "tasks": ids}, sort_keys=True, separators=(",", ":"))
+        w.execute("UPDATE aloud_turns SET target_json = ? WHERE session_id = ? AND seq = ? AND target_json IS NULL",
+                  (rec, ctx.session_id, seq))
+        if w.execute("SELECT changes()").fetchone()[0] != 1:
+            raise ToolError(ASSISTANT_SAID["one_target"])        # no row of this turn, or one written meanwhile: nothing fixed
+    return {"status": "fixed", "tasks": ids}
+
+
 @tool("assistant_edit", _EDIT_DESC, _edit_many_props(), [], skill_only=True, assistant_only=True, annotations=WRITES)
 def assistant_edit(ctx: Context, args: dict) -> dict:
     """Changes on named tasks (design §5.5): Review mode, or a session started for Review only, refused (`edit_review`) and
     nothing written; with the switch off `many_off`; one staged call a turn (`one_edit`, read before and again inside the
-    write); a task named that Factotum never gave this session and whose number this turn's sentence does not say `not_seen` (as
-    `assistant_focus`: F2); after others' words in the talk, refused (`many_read`) unless every entry is a task whose number
-    this sentence says (`_owner_numbered`, 2026-12-02); else `review_mcp.edit_many` behind the aloud guard, whose one write also notes the rows as
+    write); a task named that Factotum never gave this session, whose number this turn's sentence does not say and that
+    assistant_target did not fix in this turn, `not_seen` (as `assistant_focus`: F2); after others' words in the talk, refused
+    (`many_read`) unless every entry is a task fixed by assistant_target in THIS turn (`_fixed_of`, 2026-12-11) or whose number
+    this sentence says (`_owner_numbered`, 2026-12-02) when that sentence is beyond doubt his (`_owner_clear`, 2026-12-11;
+    `many_unclear` when only that kept it out); else `review_mcp.edit_many` behind the aloud guard, whose one write also notes the rows as
     the session's own doing and records the act (`aloud.assist.note_named`, `_act` kind `named` with this turn's seq) for
     "undo"."""
     from .aloud import assist, session as aloud_session
@@ -2641,11 +2804,22 @@ def assistant_edit(ctx: Context, args: dict) -> dict:
         except Exception:                                        # noqa: BLE001: his words unreadable name nothing (fail closed)
             mine = []
         said = _said_numbers(mine)
-        if steered and not _owner_numbered(args, said):          # after others' words, only tasks whose number this sentence says
-            return {"status": "refused", "said": _rv.SAID["many_read"], "tasks": []}
+        try:                                                     # 2026-12-11: what assistant_target fixed in THIS turn, before reading
+            fixed = _fixed_of(w, ctx.session_id, seq)
+        except Exception:                                        # noqa: BLE001: unreadable: nothing was fixed (fail closed)
+            fixed = set()
+        if steered:                                              # after others' words: only tasks fixed this turn, or whose number
+            try:                                                 # this sentence says when it is beyond doubt his (the app's own voice)
+                clear = _owner_clear(w, ctx.session_id, seq)
+            except Exception:                                    # noqa: BLE001: unreadable: not clear (fail closed)
+                clear = False
+            if not _owner_numbered(args, (said if clear else set()) | fixed):
+                unclear = not clear and _owner_numbered(args, said | fixed)   # only the app's own voice kept it out
+                return {"status": "refused", "said": _rv.SAID["many_unclear" if unclear else "many_read"], "tasks": []}
         named = [x["task"] for x in args.get("edits") or [] if "task" in x]   # a `name` is the server's own find: never "seen"
-        if set(named) - F.seen_of(w, ctx.session_id, named) - said:   # every task it names, Factotum gave it in this session
-            raise ToolError(ASSISTANT_SAID["not_seen"])          # (F2) or he said its number; a day's tasks are the server's own pick
+        if set(named) - F.seen_of(w, ctx.session_id, named) - said - fixed:   # every task it names, Factotum gave it in this
+            raise ToolError(ASSISTANT_SAID["not_seen"])          # session (F2), he said its number or it was fixed this turn; a day's
+                                                                 # tasks are the server's own pick
         turn["seq"] = seq
         return None
 
@@ -2947,7 +3121,8 @@ ALOUD_DESC.update(assistant_view=_VIEW_DESC, assistant_focus=_FOCUS_DESC, add_ta
                   finding_note=_NOTE_DESC, handoff_folders=_HO_FOLDERS_DESC, handoff_draft=_HO_DRAFT_DESC,
                   handoff_revise=_HO_REVISE_DESC, handoff_status=_HO_STATUS_DESC,     # registered with these: their listing is their own
                   assistant_stats=_STATS_DESC,                                         # task stats 1v
-                  assistant_edit=_EDIT_DESC)                                           # calendar edit and Talk
+                  assistant_edit=_EDIT_DESC,                                           # calendar edit and Talk
+                  assistant_target=_TARGET_DESC)                                       # 2026-12-11: the target fixed before reading
 
 
 def _assist_row(ctx: Context) -> dict | None:
@@ -3361,6 +3536,10 @@ ALOUD_RECORDS: dict[str, Record] = {
                              False, "task", "tasks changed by name", by_source=True),     # its answer's `said` names the tasks it changed: a task of
                                                                                          # someone else's source is others' words handed to the model, so it is in the read record (the
                                                                                          # security review of 6da3c13); resolving a `name` itself still records nothing
+    # the target fixed before reading (2026-12-11): the numbers it fixed are handed to the model (so they are seen); its answer
+    # carries no name and no text of a task, so it records no read
+    "assistant_target": Record(lambda r: _int_ids(r.get("tasks")) if isinstance(r, dict) and isinstance(r.get("tasks"), list) else [],
+                               False, "task", "tasks fixed by name"),
 }
 assert set(ALOUD_RECORDS) == set(ASSISTANT_TOOLS) | set(STATS_TOOLS) | set(EDIT_TOOLS) | set(OUTSIDE_TOOLS) | set(HANDOFF_TOOLS), \
     "every tool the aloud mode serves has its record"

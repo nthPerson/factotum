@@ -290,29 +290,59 @@ def end_live(conn: sqlite3.Connection, why: str) -> int:
 
 # --- stage 3: turns, presses and the question (Review aloud, listening) -------------------------------------------
 
+NAMED_CLEAR_MS = 3000      # the app's own voice (2026-12-11): a spoken sentence names a task by number after others' words only
+                           # when it began at least this long after the app's last clip of the session ended
+
+
+def clear_of_app(by: str, after_ms, fresh: bool) -> int:
+    """1 when a turn's sentence is beyond doubt the owner's and not the app's own voice heard back, else 0 (fail closed):
+    TYPED; or spoken when nothing of the app's was playing as it began and the app's last clip ended at least NAMED_CLEAR_MS
+    before (`after_ms`, the page's time from the end of its last clip to the start of the speech: a whole number, sent only
+    when a clip has ended and none has begun since), or spoken in a session where the app has played nothing yet (`fresh`,
+    with no `after_ms`). Timing that is missing in a session that has played something, or not a whole number, is not clear.
+    A tap is no sentence: 0."""
+    if by == "typed":
+        return 1
+    if by != "voice":
+        return 0
+    if after_ms is None:
+        return 1 if fresh is True else 0
+    return 1 if type(after_ms) is int and after_ms >= NAMED_CLEAR_MS else 0
+
+
 def open_turn(conn: sqlite3.Connection, session_id: int, seq: int, front: str | None, by: str,
-              audio_ms: int | None = None, *, seen: dict | None = None) -> dict | None:
+              audio_ms: int | None = None, *, seen: dict | None = None, after_ms: int | None = None) -> dict | None:
     """A turn begins: the owner said (`voice`), typed or tapped something while `front` was drawn. NotLive as `touch`;
     None, with nothing written, when `seq` is not newer than the session's `turn_seq` (a retry, or a turn overtaken
     before it reached the server); else the session's last_at moves, `turn_seq` becomes `seq`, the turn's row is
     inserted (`hearing`) and the answer is {"presses": the session's press count now}, which the turn hands to `guard`.
     `seen` (a dict the say route passes): filled with the session's `mode` and `assist_ok` from the same read, on both
-    answers, so the route learns them with no statement more."""
+    answers, so the route learns them with no statement more. For a session that may leave Review (`assist_ok`) the row
+    also holds `clear_of_app` (`clear_of_app`, from `by`, the page's `after_ms` and, from the same read, whether the app
+    can have played anything in this session yet: a session in Assist mode with no earlier turn, no walk and no item read
+    has played nothing); a Review-only session's row leaves it NULL."""
     if by not in BY:
         raise ValueError(f"unknown by {str(by)[:20]!r}")
     if type(seq) is not int:
         raise ValueError("seq is a whole number")
     begin_write(conn)
     _live_one(conn, session_id)
-    r = conn.execute("SELECT turn_seq, presses, mode, assist_ok FROM aloud_sessions WHERE id = ?", (session_id,)).fetchone()
+    r = conn.execute("SELECT turn_seq, presses, mode, assist_ok, walk_id, list_walk_id, pending_walk_id, items_read, "
+                     "EXISTS (SELECT 1 FROM aloud_turns t WHERE t.session_id = aloud_sessions.id) FROM aloud_sessions WHERE id = ?",
+                     (session_id,)).fetchone()
     if seen is not None:
         seen.update(mode=r[2], assist_ok=bool(r[3]))
     if seq <= r[0]:
         return None
     at = now_iso()
     conn.execute("UPDATE aloud_sessions SET last_at = ?, turn_seq = ? WHERE id = ?", (at, seq, session_id))
-    conn.execute("INSERT INTO aloud_turns (session_id, seq, at, front, by, how, audio_ms) VALUES (?, ?, ?, ?, ?, 'hearing', ?)",
-                 (session_id, seq, at, None if front is None else str(front)[:200], by, audio_ms))
+    row = (session_id, seq, at, None if front is None else str(front)[:200], by, audio_ms)
+    if r[3]:                                      # a session that may leave Review: whether the sentence is beyond doubt his
+        fresh = r[2] == "assist" and r[4] is None and r[5] is None and r[6] is None and not r[7] and not r[8]
+        conn.execute("INSERT INTO aloud_turns (session_id, seq, at, front, by, how, audio_ms, clear_of_app) "
+                     "VALUES (?, ?, ?, ?, ?, 'hearing', ?, ?)", row + (clear_of_app(by, after_ms, fresh),))
+    else:                                         # a Review-only session: the row as before
+        conn.execute("INSERT INTO aloud_turns (session_id, seq, at, front, by, how, audio_ms) VALUES (?, ?, ?, ?, ?, 'hearing', ?)", row)
     return {"presses": r[1]}
 
 

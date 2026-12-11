@@ -482,7 +482,15 @@ MIGRATIONS = {"reminders": {"repeat": "TEXT", "sent_at": "TEXT"}, "tasks": {"las
                               "claude_mode": "TEXT", "named_json": "TEXT",
                               # V3's security round: 1 when the message this Claude turn handed the model carried a stranger's
                               # verbatim text (a Review item's sender or subject, its evidence, a finding card)
-                              "fed_strangers": "INTEGER"}}
+                              "fed_strangers": "INTEGER",
+                              # the target fixed before reading (2026-12-11): the tasks `assistant_target` fixed for THIS Claude
+                              # turn while nothing others wrote was in the talk ({"session", "seq", "tasks"}); written by that tool
+                              # alone, read by assistant_edit's check for the same session and seq only; NULL for every other turn
+                              "target_json": "TEXT",
+                              # the app's own voice (2026-12-11): 1 when this turn's sentence is beyond doubt the owner's (typed,
+                              # or heard clear of the app's last clip: session.clear_of_app), 0 when not; NULL for a Review-only
+                              # session's turn and every older row (read as not clear)
+                              "clear_of_app": "INTEGER"}}
 
 
 def init_db(conn: sqlite3.Connection) -> None:

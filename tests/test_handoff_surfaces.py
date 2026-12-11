@@ -67,7 +67,7 @@ def test_no_tool_on_any_surface_and_no_word_can_send_a_handoff(db, cfg, tmp_path
     ctx.conn.close()
     end_claude(s)
     # moved on purpose (calendar edit and Talk, 2026-11-28): + assistant_edit after the stats tool: 38 became 39
-    assert aloud == list(M.ASSISTANT_TOOLS + M.STATS_TOOLS + M.EDIT_TOOLS + M.OUTSIDE_TOOLS + M.HANDOFF_TOOLS) and len(aloud) == 39     # 37 + the stats
+    assert aloud == list(M.ASSISTANT_TOOLS + M.STATS_TOOLS + M.EDIT_TOOLS + M.OUTSIDE_TOOLS + M.HANDOFF_TOOLS) and len(aloud) == 40     # moved on purpose (2026-12-11): + assistant_target, 39 became 40; 37 + the stats
     # tool of task stats 1v (an Assist session with web lookups and hand-offs on)
     assert not [n for n in aloud if _sends(n)], aloud
     for n in M.HANDOFF_TOOLS:
