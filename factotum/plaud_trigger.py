@@ -1,5 +1,5 @@
 """The Plaud trigger (SPEC.md §6 "Plaud"): IMAP IDLE on the mailbox with the `plaud_trigger` role.
-A mail from the Plaud sender whose subject carries the AutoFlow prefix starts one sync-file run.
+A mail from the Plaud sender whose subject carries one of the configured prefixes starts one sync-file run.
 Ported from plaud-sync's watcher with its lessons, minus one: the unread flag is not the queue.
 Another reader of the mailbox (plaud-sync fetching the mail, a phone opening it) sets `\\Seen`
 within seconds and the mail would never be handled. The queue is a UID watermark per account
@@ -23,6 +23,7 @@ from email.utils import parseaddr, parsedate_to_datetime
 
 from . import config as C
 from .db import get_settings, now_iso, set_setting
+from .plaud import matching_prefix, subject_prefixes
 
 LOOK_EVERY_S = 60             # one IDLE lasts at most this long, then the mailbox is looked at, pushed or not (2026-11-18)
 RECONNECT_S = 15
@@ -167,7 +168,6 @@ class PlaudTrigger:
         """Handle every Plaud mail above the watermark once, read or unread. Returns how many runs started."""
         sender = self.sender
         search_from = str(C.get(self.cfg, "sources.plaud.from_filter", "") or sender)
-        prefix = str(C.get(self.cfg, "sources.plaud.subject_prefix", "") or "")
         wm = self.watermark()
         if wm is None:
             top = max((int(u) for u in server.search(["ALL"])), default=0)
@@ -189,7 +189,8 @@ class PlaudTrigger:
             if not authenticated(msg, self.authserv, self.domain):
                 self.log(f"trigger: uid={uid} claims {sender!r} but {self.authserv} shows no DKIM/DMARC pass for {self.domain}; ignored")
                 continue
-            if prefix and not subject.lower().startswith(prefix.lower()):
+            if matching_prefix(self.cfg, subject) is None:
+                self.log(f"trigger: uid={uid} from {sender!r} has none of the subject prefixes {subject_prefixes(self.cfg)}; passed over: {subject[:120]!r}")
                 continue
             try:
                 received = parsedate_to_datetime(msg.get("Date")).astimezone(timezone.utc).isoformat()

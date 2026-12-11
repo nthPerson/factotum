@@ -517,3 +517,13 @@ the owner's open questions and the paid checks still to run. Newest stage last.
   typing write it); "task twelve" in words names nothing, so the model's `task: 12` is refused as not given unless Factotum gave it. A `name` that is only a number reference ("task 12") is now that task even when an open task's own name
   holds the words "task 12". His words are what the turn's row holds (`aloud_turns.heard`, at most 300 characters); in a sentence as long as the cap, a number whose digits end exactly at the cut is not counted (he may have said more digits: "task 123" kept as "task 12"), so he says it again in a shorter sentence; a sentence holding a Unicode format character (a zero-width space, a direction mark, a soft hyphen) names no number at all. NOT REHEARSED:
   the paid check of design §6 (his own sentence through the real model on a copy, ceiling $0.60) is the controller's, after the review.
+
+## The Plaud trigger's renamed mail (2026-12-10)
+
+- **`plaud.locate`'s keyword fallback can pick an unrelated recording** (2026-12-10): when no title matches exactly in the
+  window, the longest two words of the title are searched and the newest hit is taken, whatever its title. Three late
+  12-08 mails resolved that way to other recordings (each a recording another mail named) until the window learned the
+  title's MM-DD. Left as is: the fallback is what finds a recording Plaud renamed after mailing. A design would refuse a
+  fallback hit that another mail, or a synced `plaud_note`, already names.
+- **Eight recordings the trigger passed over on 2026-12-10** (uids 545 to 552, `[Plaud] …`): the watermark is past them, so
+  only `sync-file <plaud_id>` by hand brings them in, at the owner's word (about $0.21 each).

@@ -170,7 +170,7 @@ sources:
     from_filter: plaud.ai                       # IMAP search narrowing (substring)
     sender: no-reply@plaud.ai                   # the parsed From must equal this, and the mail must carry…
     auth_server: mx.google.com                  # …this server's Authentication-Results with DKIM/DMARC pass for its domain
-    subject_prefix: "[Plaud-AutoFlow]"          # the subject the trigger mail starts with
+    subject_prefix: ["[Plaud]", "[Plaud-AutoFlow]"]   # what the trigger mail's subject starts with: one string or a list (Plaud's mail said "[Plaud-AutoFlow]" until 2026-12-10)
     cli: plaud                                  # @plaud-ai/cli; give the absolute path (`which plaud`): the service has systemd's minimal PATH
     extraction:
       max_undated_per_recording: 3              # undated tasks one recording may create; the rest are dropped

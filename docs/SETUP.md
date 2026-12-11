@@ -286,7 +286,8 @@ seconds, a minute at most (the mailbox is also looked at every minute, whatever 
 calendar events and the Notion note page. The Log tab shows each run with its cost.
 
 Config: `sources.plaud.sender` (the exact From address, `no-reply@plaud.ai`), `from_filter`
-(the IMAP search), `subject_prefix`, `auth_server` (`mx.google.com` for Gmail: the trigger
+(the IMAP search), `subject_prefix` (one string or a list; Plaud's mail said `[Plaud-AutoFlow]` until 2026-12-10 and
+says `[Plaud]` since), `auth_server` (`mx.google.com` for Gmail: the trigger
 accepts a mail only when that server's `Authentication-Results` header shows DKIM or DMARC pass
 for the sender's domain, so a spoofed From cannot start a run). Project descriptions, tie-breakers
 and the note Type/Tag options live under `taxonomy:` and are what the run classifies with.

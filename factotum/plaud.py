@@ -1,7 +1,7 @@
 """The Plaud CLI as a source (SPEC.md §6 "Plaud"). Transcripts and summaries come to disk through
 `plaud … -o`, never through a tool result, so the 40 KB MCP spill cannot happen.
 
-    locate(cfg, subject, date)         -> Recording | None   (plaud search, within ±1 day of the mail)
+    locate(cfg, subject, date)         -> Recording | None   (plaud search, within ±1 day of the mail or the title's MM-DD)
     details(cfg, id)                   -> {name, start_at, created_at, duration, …}
     fetch_files(cfg, id, dest_dir)     -> Files(summary, transcript)
 """
@@ -60,10 +60,27 @@ def _run(cfg: dict, args: list[str], run_=subprocess.run, timeout: int = 120) ->
     return res.stdout or ""
 
 
+def subject_prefixes(cfg: dict) -> list[str]:
+    """`sources.plaud.subject_prefix` as a list, longest first: a string or a list of strings, since Plaud
+    renamed its mail from "[Plaud-AutoFlow] …" to "[Plaud] …" on 2026-12-10. Empty means no prefix check."""
+    raw = C.get(cfg, "sources.plaud.subject_prefix", "") or ""
+    items = raw if isinstance(raw, (list, tuple)) else [raw]
+    return sorted({str(p).strip() for p in items if str(p or "").strip()}, key=len, reverse=True)
+
+
+def matching_prefix(cfg: dict, subject: str) -> str | None:
+    """The configured prefix the subject starts with (case ignored), "" when none is configured, else None."""
+    prefixes = subject_prefixes(cfg)
+    if not prefixes:
+        return ""
+    s = (subject or "").lower()
+    return next((p for p in prefixes if s.startswith(p.lower())), None)
+
+
 def strip_subject(cfg: dict, subject: str) -> str:
-    prefix = str(C.get(cfg, "sources.plaud.subject_prefix", "") or "")
     s = re.sub(r"\s+", " ", subject or "").strip()
-    if prefix and s.lower().startswith(prefix.lower()):
+    prefix = matching_prefix(cfg, s)
+    if prefix:
         s = s[len(prefix):].strip()
     return s
 
@@ -77,13 +94,36 @@ def parse_search(out: str) -> list[Recording]:
     return recs
 
 
+TITLE_DAY_REACH = 7           # how many days before its mail a recording's title day may lie and still widen the search (2026-12-10)
+_TITLE_DAY = re.compile(r"^(\d{2})-(\d{2})\b")
+
+
+def title_day(title: str, received_date: str) -> date | None:
+    """The day a title's leading MM-DD names, in the year that puts it on or before the mail's day, when it
+    lies at most TITLE_DAY_REACH days before it; else None. Plaud names a recording by its own day, and its
+    mail can come days later (2026-12-10: three 12-08 recordings were mailed on 12-10)."""
+    m = _TITLE_DAY.match(title or "")
+    if not m:
+        return None
+    d = date.fromisoformat(received_date[:10])
+    for year in (d.year, d.year - 1):
+        try:
+            day = date(year, int(m[1]), int(m[2]))
+        except ValueError:
+            return None
+        if day <= d:
+            return day if (d - day).days <= TITLE_DAY_REACH else None
+    return None
+
+
 def locate(cfg: dict, subject: str, received_date: str, run_=subprocess.run) -> Recording | None:
-    """The recording a Plaud mail announces: same title, within a day of the mail. Plaud's mail
-    never carries the id, so the title is the join (the id becomes the durable key from here on).
-    Returns None rather than guessing when nothing matches."""
+    """The recording a Plaud mail announces: same title, within a day of the mail, or of the day the title
+    names when the mail came late. Plaud's mail never carries the id, so the title is the join (the id
+    becomes the durable key from here on). Returns None rather than guessing when nothing matches."""
     title = strip_subject(cfg, subject)
     d = date.fromisoformat(received_date[:10])
-    lo, hi = (d - timedelta(days=1)).isoformat(), (d + timedelta(days=1)).isoformat()
+    start = min(d, title_day(title, received_date) or d)
+    lo, hi = (start - timedelta(days=1)).isoformat(), (d + timedelta(days=1)).isoformat()
     keywords = [title]
     words = sorted((w for w in re.findall(r"[A-Za-z][A-Za-z\-']{4,}", title)), key=len, reverse=True)
     keywords += words[:2]

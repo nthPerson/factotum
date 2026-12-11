@@ -87,6 +87,16 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
   links, `Task-N` and addresses, so History's Undo is the safety net. A text over `ripple.TEXT_CAP` (1500) is
   shown cut and is never rewritten (review 2026-11-11: the rewrite replaced the whole text with what was built
   from its first 1500 characters); its ripple is the dated note (`ripple.TOO_LONG`).
+- **The trigger's subject prefix is a list, and a Plaud mail it passes over is logged** (2026-12-10): Plaud renamed its
+  mail from `[Plaud-AutoFlow] …` to `[Plaud] …`, and the trigger passed eight recordings over in silence while the
+  watermark moved on (they are never looked at again). `plaud.subject_prefixes` reads a string or a list, longest first,
+  for the trigger and `strip_subject`; a mail from the authenticated sender with none of them is a `trigger:` line.
+  Tests: `tests/test_phase3.py::test_trigger_takes_every_configured_subject_prefix_and_says_what_it_passes_over`,
+  `::test_strip_subject_takes_a_string_or_a_list`.
+- **A recording is looked for from the day its title names** (2026-12-10; `plaud.title_day`, `TITLE_DAY_REACH` = 7): Plaud
+  mailed three 12-08 recordings on 12-10, outside the ±1-day window around the mail, and the keyword fallback picked
+  other recordings. The window now starts the day before the title's leading MM-DD when that lies at most a week before
+  the mail. Test: `tests/test_phase3.py::test_plaud_locates_a_recording_whose_mail_came_days_late`.
 - **A push is not the trigger's queue either** (2026-11-18): the search right after Gmail's push often did not
   show the mail it announced, so most recordings were synced at the next unrelated mailbox event (4 to 22
   minutes late; one five hours late, by which time the recording was gone from Plaud). `PlaudTrigger.watch_once`

@@ -114,6 +114,23 @@ def test_plaud_locates_a_recording_by_subject_and_date(cfg, tmp_path):
     assert plaud.locate(cfg, "Molina", "2026-09-01", run_=run_) is None
 
 
+def test_plaud_locates_a_recording_whose_mail_came_days_late(cfg, tmp_path):
+    """2026-12-10: Plaud mailed three 12-08 recordings two days late; the ±1-day window around the mail
+    missed them and the keyword fallback picked other recordings. The title's leading MM-DD widens the
+    window back to that day (at most TITLE_DAY_REACH days), and to no day after the mail."""
+    from factotum import plaud
+    run_, calls = _fake_plaud(tmp_path)
+    rec = plaud.locate(cfg, "[Plaud] 11-01 Action Plan: Molina Healthcare Duplicate Payment and Auto-Pay Alignment", "2026-11-03", run_=run_)
+    assert rec and rec.id == "of_7a19f5574ec383b17337cc2fc4757834"
+    assert "2026-10-31" in calls[0]                                   # the CLI was asked from the day before the title's day
+    # a title day too far back does not widen the window: no guessing across weeks
+    assert plaud.locate(cfg, "[Plaud] 10-02 Molina enrollment call", "2026-11-03", run_=run_) is None
+    # a title day that is not a date, or lies after the mail, changes nothing
+    assert plaud.title_day("13-45 Odd title", "2026-11-03") is None
+    assert plaud.title_day("11-05 Not yet", "2026-11-03") is None
+    assert plaud.title_day("12-30 Last year's", "2027-01-02").isoformat() == "2026-12-30"
+
+
 def test_plaud_details_and_files(cfg, tmp_path):
     from factotum import plaud
     run_, calls = _fake_plaud(tmp_path)
@@ -441,6 +458,39 @@ def test_trigger_handles_only_plaud_mail_once_and_marks_it_seen(cfg, conn):
     seen = rows(conn, "SELECT uid, ok FROM trigger_seen ORDER BY uid")
     assert [(r["uid"], r["ok"]) for r in seen] == [(10, 1)]
     assert t.watermark() == 15                                # everything up to the newest mail looked at is behind us
+
+
+def test_trigger_takes_every_configured_subject_prefix_and_says_what_it_passes_over(cfg, conn):
+    """Plaud changed its subject from "[Plaud-AutoFlow] …" to "[Plaud] …" on 2026-12-10, and the trigger
+    passed eight recordings over in silence while the watermark moved on. subject_prefix may be a list,
+    and a mail from the authenticated sender with none of the prefixes is logged, never skipped quietly."""
+    from factotum import plaud_trigger
+    cfg["sources"]["plaud"]["sender"] = "no-reply@plaud.ai"
+    cfg["sources"]["plaud"]["subject_prefix"] = ["[Plaud-AutoFlow]", "[Plaud]"]
+    server = FakeImap([
+        _mail(20, '"PLAUD.AI" <no-reply@plaud.ai>', "[Plaud-AutoFlow] 12-07 Project Meeting"),
+        _mail(21, '"PLAUD.AI" <no-reply@plaud.ai>', "[Plaud] 12-10 Planning: Merchant Analysis"),
+        _mail(22, '"PLAUD.AI" <no-reply@plaud.ai>', "Your weekly Plaud digest"),
+    ])
+    from factotum.db import set_setting
+    set_setting(conn, "state.plaud_trigger.last_uid.nthperson.dev@gmail.com", 19); conn.commit()
+    handled, logged = [], []
+    t = plaud_trigger.PlaudTrigger(cfg, conn, handler=lambda subject, received: (handled.append(subject), {"ok": True})[1],
+                                   account="nthperson.dev@gmail.com", log=logged.append)
+    assert t.process_mailbox(server) == 2
+    assert handled == ["[Plaud-AutoFlow] 12-07 Project Meeting", "[Plaud] 12-10 Planning: Merchant Analysis"]
+    assert 22 not in server.flags and t.watermark() == 22
+    assert any("uid=22" in m and "prefix" in m for m in logged)
+
+
+def test_strip_subject_takes_a_string_or_a_list(cfg):
+    from factotum import plaud
+    cfg["sources"]["plaud"]["subject_prefix"] = ["[Plaud-AutoFlow]", "[Plaud]"]
+    assert plaud.strip_subject(cfg, "[Plaud]  12-10 Planning:   Merchant Analysis") == "12-10 Planning: Merchant Analysis"
+    assert plaud.strip_subject(cfg, "[plaud-autoflow] 12-07 Project Meeting") == "12-07 Project Meeting"
+    cfg["sources"]["plaud"]["subject_prefix"] = "[Plaud-AutoFlow]"
+    assert plaud.strip_subject(cfg, "[Plaud-AutoFlow] 12-07 Project Meeting") == "12-07 Project Meeting"
+    assert plaud.strip_subject(cfg, "[Plaud] 12-10 Planning") == "[Plaud] 12-10 Planning"
 
 
 def test_trigger_does_not_depend_on_the_unread_flag(cfg, conn):
