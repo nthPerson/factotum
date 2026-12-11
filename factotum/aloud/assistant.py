@@ -2284,6 +2284,9 @@ class Assistant:
         if not words:
             return None
         parts = words[:review_mcp.CLAUDE_PARTS] + ([review_mcp.SAID["and_more"]] if len(words) > review_mcp.CLAUDE_PARTS else [])
+        if name_said and any(x.startswith(review_mcp.RENAMED_TO) for x in parts):
+            t.others = True                                      # a new name the model staged, said quoted: its words (as many_said's)
+            t.reply._set(others=True)
         return SAID["staged"].format(parts=", ".join(parts))
 
     def _outcome(self, k, res, fail) -> str:

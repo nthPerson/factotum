@@ -1588,10 +1588,11 @@ def undo(ctx, args: dict) -> dict:
 
 # --- review_apply ---------------------------------------------------------------------------------------------
 
-def _read_back(w, ctx) -> tuple[str | None, dict]:
+def _read_back(w, ctx) -> tuple[str | None, dict, bool]:
     """What a spoken Apply would cover, said before it (design §7.4): the decisions by kind, how many were made on the
     screen, the other staged changes that go with them, and the batches from Claude that wait on the screen and are not
-    part of it. (None, counts) when nothing is staged."""
+    part of it. (None, counts, False) when nothing is staged. The flag (2026-12-11): the sentence says a new name Claude
+    staged ("renamed to “…”", a model's words), so the answer is marked as data (`apply`)."""
     summ = tray.summary(w)
     d = summ.get("decisions") or {}
     total = sum(d.values())
@@ -1600,7 +1601,7 @@ def _read_back(w, ctx) -> tuple[str | None, dict]:
     props = w.execute("SELECT COUNT(*) FROM proposals WHERE applied_at IS NULL AND dismissed_at IS NULL").fetchone()[0]
     counts = {"decisions": total, "on_screen": screen, "others": others, "proposals": props}
     if not summ.get("entries"):
-        return None, counts
+        return None, counts, False
     says = []
     claude, named_beside = _claude_staged(w, _today(ctx))       # said last, after the sentences whose "them" are the decisions
     if total:
@@ -1617,7 +1618,7 @@ def _read_back(w, ctx) -> tuple[str | None, dict]:
         says.append(claude)
     if props:
         says.append(SAID["props_one"] if props == 1 else SAID["props_n"].format(N=_N(props)))
-    return " ".join(s for s in says if s), counts
+    return " ".join(s for s in says if s), counts, bool(claude) and RENAMED_TO in claude
 
 
 def _field_words(k: str, v, today: date) -> str | None:
@@ -1647,9 +1648,15 @@ def _field_words(k: str, v, today: date) -> str | None:
 def _rename_words(v, today: date) -> str:
     """A rename read back with its new name (the owner's answer of 2026-12-11): "renamed to “<name>”", the name a model's or a
     stranger's words, so said as data: one line, its first sentence (`spoken.flat`), `speakable` and cut on a word at RENAME_CAP
-    characters, its own quote marks taken out (`spoken._quoted`). "renamed" alone when nothing of it can be said (no text, a
-    forbidden word), so the fact of the rename is never dropped."""
-    q = spoken._quoted(speakable(spoken.flat(v, words=spoken.QUOTE_WORDS, today=today), RENAME_CAP, today)) if isinstance(v, str) else ""
+    characters, never ending on a small word once cut, its own quote marks taken out (`spoken._quoted`). "renamed" alone when
+    nothing of it can be said (no text, a forbidden word), so the fact of the rename is never dropped."""
+    if not isinstance(v, str):
+        return EDIT_WORDS["name"]
+    s = spoken.flat(v, words=spoken.QUOTE_WORDS, today=today)
+    q = speakable(s, RENAME_CAP, today)
+    if q != speakable(s, SPEAK_CAP, today):                             # cut here: never on a small word ("… spreadsheets and")
+        q = " ".join(spoken._trim_small(q.split()))
+    q = spoken._quoted(q)
     return EDIT_WORDS["name_to"].format(name=q) if q else EDIT_WORDS["name"]
 
 
@@ -1825,14 +1832,15 @@ def apply(ctx, args: dict) -> dict:
                     say = f"{say} {SAID['skipped_one'] if len(skipped) == 1 else SAID['skipped_n'].format(N=_N(len(skipped)))}"
                 return {"status": "applied", "say": say, "batch_id": res.get("batch_id"), "applied": res.get("applied", 0), "skipped": skipped,
                         "created": len(res.get("created") or []), "mode": "apply"}
-        ask, counts = _read_back(w, ctx)
+        ask, counts, named = _read_back(w, ctx)
         lapsed = SAID["tray_changed"] if token is not None else None
         if ask is None:
             w.commit()
             return {"status": "nothing", "say": _join(lapsed, SAID["nothing_staged"]), "staged": counts, "mode": "apply"}
         tok = _confirm_ask(w, "apply", store=ctx.confirm_key, rev=tray.rev(w))
         w.commit()
-        return {"status": "confirm", "say": lapsed, "ask": ask, "confirm": tok, "staged": counts, "mode": "apply"}
+        return _with_data({"status": "confirm", "say": lapsed, "ask": ask, "confirm": tok, "staged": counts, "mode": "apply"},
+                          force=named)                             # a new name Claude staged is its words: marked as data
     except BaseException:
         try:
             w.rollback()
@@ -2451,21 +2459,23 @@ def many_lines(conn, act: dict, today: date, name_said: bool = False) -> tuple[l
 def many_said(conn, act: dict, today: date) -> tuple[list[str], bool]:
     """The read-back of one `edit_many` act (`many_lines`), Factotum's sentences: one task "Staged for <name>: <changes>." (the
     fast path's read-back, `aloud.assist.SAID["staged"]`); several `many_staged`, `many_one` for the first MANY_NAMED,
-    `many_more` beyond, `many_end`. ([], False) for nothing left to say; the flag is `many_lines`'."""
+    `many_more` beyond, `many_end`. ([], False) for nothing left to say; the flag is `many_lines`', or (2026-12-11) a new name
+    the model staged is said ("renamed to “…”", its words)."""
     from .aloud import assist                                          # lazy: aloud.assist imports this module
     lines, others = many_lines(conn, act, today, name_said=True)
     if not lines:
         return [], False
     replaced = [SAID["many_replaced"]] if act.get("replaced") is True else []
     if len(lines) == 1:
-        return [assist.SAID["staged"].format(name=lines[0][0], what=_fit_parts(lines[0][1], MANY_ONE_CAP))] + replaced, others
+        out = [assist.SAID["staged"].format(name=lines[0][0], what=_fit_parts(lines[0][1], MANY_ONE_CAP))] + replaced
+        return out, others or any(RENAMED_TO in x for x in out)
     out = [SAID["many_staged"].format(n=_n(len(lines)))]
     out += [SAID["many_one"].format(name=spoken._cap(n), parts=_fit_parts(p, MANY_LINE_CAP - len(n) - 3)) for n, p in lines[:MANY_NAMED]]
     if len(lines) > MANY_NAMED:
         out.append(SAID["many_more"].format(n=_n(len(lines) - MANY_NAMED)))
     out += replaced
     out.append(SAID["many_end"])
-    return out, others
+    return out, others or any(RENAMED_TO in x for x in out)         # a new name said is a model's words
 
 
 def many_refusals(cfg) -> set[str]:

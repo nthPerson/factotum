@@ -245,3 +245,54 @@ def test_the_new_words_pass_the_checks():
     s = t.format(name="Ring the plumber")
     assert RM.speakable(s, 700, D) == s and ":" not in s
     assert RM.EDIT_WORDS["name"] == "renamed" and RM.RENAME_CAP == 60
+
+
+# --- the mark: a new name said is the model's words (the security review of 2026-12-11) -------------------------------------
+
+def test_the_apply_answer_carries_data_only_when_it_says_a_new_name(cfg, db):
+    """`apply`'s confirm answer goes through `_with_data` as a decision's question naming a card does: `data` when the ask says
+    a name Claude staged; with no rename its keys are today's, no `data` (as before this change)."""
+    said = aloud(db, cfg, source="said")
+    RM.start(said, {})
+    put(db, {"5:note-a1": OTHERS["5:note-a1"]})
+    a = RM.apply(said, {})
+    assert set(a) == {"status", "say", "ask", "confirm", "staged", "mode"} and "data" not in a
+    put(db, {"5:edit-name": name_row(5, "Ring the plumber")})
+    a = RM.apply(said, {})
+    assert "renamed to “Ring the plumber”" in a["ask"] and a["data"] == RM.SAID["data"]
+    assert set(a) == {"status", "say", "ask", "confirm", "staged", "mode", "data"}
+    put(db, {"5:edit-name": name_row(5, "Fix the blocked drain")})               # nothing of the name can be said: no mark
+    a = RM.apply(said, {})
+    assert a["ask"].endswith("staged by Claude: a note added, renamed.") and "data" not in a
+
+
+def test_the_review_tools_apply_answer_is_marked_too(cfg, db):
+    """The claude.ai review tools' review_apply reads the same tray: a name Claude staged makes its answer data as well."""
+    from test_stage3_review_tools import ctx_for
+    put(db, {"5:edit-name": name_row(5, "Ring the plumber")})
+    con = ctx_for(db, cfg, source="connector", apply=True)
+    RM.start(con, {})
+    a = RM.apply(con, {})
+    assert "renamed to “Ring the plumber”" in a["ask"] and a["data"] == RM.SAID["data"]
+
+
+def test_many_said_marks_a_new_name_as_others_words(db):
+    """`many_said`'s flag (which `aloud.assistant` turns into the reply's `others`, as for a quoted task name): set when a new
+    name is said, also on a task he made by hand; not set on such a task with no rename, nor when the name did not fit."""
+    from stage4_helpers import mk
+    c = connect(db)
+    mk(c, 40, name="Water the ferns", source="Manual")
+    for i in (41, 42):
+        mk(c, i, name=f"Reconcile extraordinarily comprehensive interdepartmental quarterly multinational procurement {i}", source="Manual")
+    c.close()
+    rev = put(db, {"40:note-a1": {"task_id": 40, "op": "add_note", "fields": {"text": "x"}, "label": "note"}})
+    assert said_of(db, ["40:note-a1"], rev, [40]) == (["Staged for Water the ferns: a note added."], False)
+    rev = put(db, {"40:edit-name": name_row(40, "Water the ferns on the porch")})
+    assert said_of(db, ["40:edit-name"], rev, [40]) == (["Staged for Water the ferns: renamed to “Water the ferns on the porch”."], True)
+    assert lines_of(db, ["40:edit-name"], rev, [40], name_said=True)[1] is False      # many_lines' own flag: task names only, as before
+    rows = {f"{i}:edit-name": name_row(i, "Book rooms, buy pens, mail forms, file notes, pay fees today now") for i in (41, 42)}
+    rows.update({f"{i}:note-a1": {"task_id": i, "op": "add_note", "fields": {"text": "x"}, "label": "note"} for i in (41, 42)})
+    rev = put(db, rows)
+    out, others = said_of(db, list(rows), rev, [41, 42])
+    assert not any("renamed to “" in x for x in out) and all("renamed" in x for x in out[1:3]), out
+    assert others is False
