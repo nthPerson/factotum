@@ -55,7 +55,7 @@ def test_the_review_nudge_counts_what_review_shows(conn, cfg):
     conn.execute("INSERT INTO evidence (task_id, kind, label, at) VALUES (1, 'thread_updated', 'Re: data', ?)", (now_iso(),))
     conn.commit()
     titles = []
-    sch = Scheduler(cfg, conn, push=lambda cfg, title, body, **k: titles.append(title))
+    sch = Scheduler(cfg, conn, device_push=lambda c, cf, n: titles.append(n["title"]))
     sch._review_push(cfg, TODAY, {})
     assert titles == ["Review: 1 item"]
     _card(conn, "Order the reagent"); conn.commit()          # a suggestion card is on Review, so it is in the nudge's number too
@@ -117,11 +117,11 @@ def test_a_count_that_fails_never_stops_a_push(conn, cfg, monkeypatch):
     assert "app_badge" not in _sent(got, ua, auth, 0)
 
 def test_the_count_rides_only_on_pushes_that_are_sent_anyway(conn, cfg):
-    ecfg = copy.deepcopy(cfg); ecfg["notify"]["provider"] = "app"
+    ecfg = copy.deepcopy(cfg)
     AP.keys(conn, create=True); ua, auth = _device(conn)
     mk(conn, 1); mk(conn, 2); conn.commit()
     got, t = _service()
-    sch = Scheduler(ecfg, conn, push=lambda *a, **k: None, device_push=lambda c, cf, n: AP.send_all(c, cf, n, transport=t))
+    sch = Scheduler(ecfg, conn, device_push=lambda c, cf, n: AP.send_all(c, cf, n, transport=t))
     sch.tick(datetime(2026, 11, 1, 10, 0))
     assert got == []                       # two items wait on Review and nothing is due: no push
     sch.tick(datetime(2026, 11, 1, 19, 31))

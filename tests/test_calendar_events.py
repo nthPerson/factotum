@@ -213,11 +213,11 @@ def test_the_scheduler_keeps_once_a_day_when_the_calendar_is_on(conn, cfg):
             raise RuntimeError("Google said no")
         return "kept 0 events from 2026-08-30 to 2027-12-03; 0 removed, 0 pruned"
     cal = SimpleNamespace(sweep_job=lambda c, ecfg, now: calls.append(("sweep", now)), keep_job=keep_job)
-    for k in ("notify.ntfy.enabled", "notify.morning_brief.enabled", "sources.canvas.enabled", "sources.mail.enabled", "sinks.notion_tasks_mirror.enabled"):
+    for k in ("notify.morning_brief.enabled", "sources.canvas.enabled", "sources.mail.enabled", "sinks.notion_tasks_mirror.enabled"):
         set_setting(conn, k, False)
     set_setting(conn, "sources.calendar.enabled", True)
     conn.commit()
-    s = Scheduler(cfg, conn, push=lambda *a, **k: None, calendar=cal)
+    s = Scheduler(cfg, conn, calendar=cal)
     s.tick(datetime(2026, 11, 28, 0, 5))
     s.tick(datetime(2026, 11, 28, 10, 0))
     assert [k for k, _ in calls] == ["keep", "sweep", "sweep"]

@@ -18,16 +18,12 @@ A_HIGHLIGHT = "Raised beds rebuilt with care"
 
 
 class Push:
-    def __init__(self, sent=1, ntfy="m1"):
-        self.app, self.ntfy, self.sent, self.ntfy_id = [], [], sent, ntfy
+    def __init__(self, sent=1):
+        self.app, self.sent = [], sent
 
     def device(self, conn, cfg, notice):
         self.app.append(notice)
         return {"sent": self.sent, "devices": 1}
-
-    def push(self, cfg, title, body, **kw):
-        self.ntfy.append((title, body, kw))
-        return self.ntfy_id
 
 
 def today_of(c):
@@ -46,7 +42,6 @@ def published(conn, cfg, tmp_path, *, highlight=False, **kw):
     if highlight:
         tree = json.loads(conn.execute("SELECT bundle_json FROM stats_publishes").fetchone()[0])
         assert A_HIGHLIGHT in json.dumps(tree)
-    C.set_(c, "notify.provider", "both")
     return app, client, c
 
 
@@ -89,21 +84,21 @@ def test_one_push_per_episode_and_later(conn, cfg, tmp_path):
     age(conn, 40)
     grow_more(conn, c)
     p = Push()
-    out = SPub.stale_job(conn, c, t, device_push=p.device, push=p.push)
-    assert out == "public work record stale (changed, 40 days): told by app, ntfy" and len(p.app) == 1 and len(p.ntfy) == 1
-    assert SPub.stale_job(conn, c, t, device_push=p.device, push=p.push) is None
-    assert SPub.stale_job(conn, c, t + timedelta(days=3), device_push=p.device, push=p.push) is None
+    out = SPub.stale_job(conn, c, t, device_push=p.device)
+    assert out == "public work record stale (changed, 40 days): told by app" and len(p.app) == 1
+    assert SPub.stale_job(conn, c, t, device_push=p.device) is None
+    assert SPub.stale_job(conn, c, t + timedelta(days=3), device_push=p.device) is None
     grow_more(conn, c, n=20)                                              # moved again, but not another stale_days on
-    assert SPub.stale_job(conn, c, t + timedelta(days=3), device_push=p.device, push=p.push) is None
-    assert SPub.stale_job(conn, c, t + timedelta(days=31), device_push=p.device, push=p.push) is not None
+    assert SPub.stale_job(conn, c, t + timedelta(days=3), device_push=p.device) is None
+    assert SPub.stale_job(conn, c, t + timedelta(days=31), device_push=p.device) is not None
     assert len(p.app) == 2
     SPub.later(conn, c, t + timedelta(days=31))
     conn.commit()
     assert get_settings(conn)[SPub.TOLD_KEY]["until"] == (t + timedelta(days=61)).isoformat()
     grow_more(conn, c, n=25)
-    assert SPub.stale_job(conn, c, t + timedelta(days=40), device_push=p.device, push=p.push) is None   # put off until t + 61
+    assert SPub.stale_job(conn, c, t + timedelta(days=40), device_push=p.device) is None   # put off until t + 61
     assert SPub.brief_line(conn, c, t + timedelta(days=40)) is None       # the brief's line too
-    assert SPub.stale_job(conn, c, t + timedelta(days=62), device_push=p.device, push=p.push) is not None
+    assert SPub.stale_job(conn, c, t + timedelta(days=62), device_push=p.device) is not None
     assert len(p.app) == 3
     r = client.post("/api/stats/public/later", json={})
     assert r.status_code == 200 and r.json()["later"] is True
@@ -116,17 +111,17 @@ def test_never_before_a_publish_or_without_a_folder_or_switched_off(conn, cfg, t
     p = Push()
     t = today_of(c)
     assert SPub.stale(conn, c, t) is None
-    assert SPub.stale_job(conn, c, t, device_push=p.device, push=p.push) is None
+    assert SPub.stale_job(conn, c, t, device_push=p.device) is None
     assert publish(client, token(client)).status_code == 200
     age(conn, 40)
     grow_more(conn, c)
     off = json.loads(json.dumps(c))
     C.set_(off, "stats.publish.remind", False)
-    assert SPub.stale_job(conn, off, t, device_push=p.device, push=p.push) is None
+    assert SPub.stale_job(conn, off, t, device_push=p.device) is None
     gone = json.loads(json.dumps(c))
     gone["stats"]["publish"].pop("folder")
-    assert SPub.stale_job(conn, gone, t, device_push=p.device, push=p.push) is None
-    assert p.app == [] and p.ntfy == []
+    assert SPub.stale_job(conn, gone, t, device_push=p.device) is None
+    assert p.app == []
     assert SPub.TOLD_KEY not in get_settings(conn)
     assert C.DEFAULTS["stats.publish.remind"] is True and C.value({}, "stats.publish.remind") is True
     assert C.DEFAULTS["stats.publish.stale_days"] == 30 and C.MINIMA["stats.publish.stale_days"] == 7
@@ -149,23 +144,17 @@ def test_the_push_tag_is_stats_and_passes_topic_re(conn, cfg, tmp_path):
     age(conn, 40)
     grow_more(conn, c)
     p = Push()
-    SPub.stale_job(conn, c, today_of(c), device_push=p.device, push=p.push)
+    SPub.stale_job(conn, c, today_of(c), device_push=p.device)
     assert p.app == [{"title": "Your public work record", "body": "It is 40 days old and its numbers have changed. Tap to preview it.",
                       "path": "/stats/publish", "tag": "stats", "actions": [], "urgency": "normal", "ttl": 86400}]
     assert webpush.TOPIC_RE.fullmatch(p.app[0]["tag"])
-    assert p.ntfy == [("Your public work record", "It is 40 days old and its numbers have changed. Tap to preview it.", {"click": None})]
     # nothing delivered: said honestly, and the episode still told once
     conn.execute("DELETE FROM settings WHERE key = ?", (SPub.TOLD_KEY,))
     conn.commit()
-    quiet = Push(sent=0, ntfy=None)
-    out = SPub.stale_job(conn, c, today_of(c), device_push=quiet.device, push=quiet.push)
-    assert out == ("nothing delivered: the app has no device that took it; ntfy is off or has no topic "
-                   "(public work record stale, changed, 40 days)")
-    C.set_(c, "notify.ntfy.tap_opens_app", True)
-    conn.execute("DELETE FROM settings WHERE key = ?", (SPub.TOLD_KEY,))
-    conn.commit()
-    SPub.stale_job(conn, c, today_of(c), device_push=p.device, push=p.push)
-    assert p.ntfy[-1][2] == {"click": str(C.get(c, "server.public_url")).rstrip("/") + "/stats/publish"}
+    quiet = Push(sent=0)
+    out = SPub.stale_job(conn, c, today_of(c), device_push=quiet.device)
+    assert out == "nothing delivered: the app has no device that took it (public work record stale, changed, 40 days)"
+    assert get_settings(conn)[SPub.TOLD_KEY]                              # told once even so
 
 
 def test_the_brief_line_verbatim(conn, cfg, tmp_path):
@@ -175,7 +164,7 @@ def test_the_brief_line_verbatim(conn, cfg, tmp_path):
     assert SPub.brief_line(conn, c, t) is None
     age(conn, 34)
     grow_more(conn, c)
-    SPub.stale_job(conn, c, t, device_push=Push().device, push=Push().push)
+    SPub.stale_job(conn, c, t, device_push=Push().device)
     link = str(C.get(c, "server.public_url")).rstrip("/") + "/stats/publish"
     want = f"Your public work record is 34 days old and its numbers have changed. Preview it: {link}."
     assert SPub.brief_line(conn, c, t) == want
@@ -189,7 +178,7 @@ def test_the_job_commits(conn, cfg, tmp_path):
     app, client, c = published(conn, cfg, tmp_path)
     age(conn, 40)
     grow_more(conn, c)
-    SPub.stale_job(conn, c, today_of(c), device_push=Push().device, push=Push().push)
+    SPub.stale_job(conn, c, today_of(c), device_push=Push().device)
     assert not conn.in_transaction
     other = sqlite3.connect(tmp_path / "t.db")
     try:
@@ -209,7 +198,7 @@ def test_the_brief_line_ends_when_the_page_is_no_longer_stale(conn, cfg, tmp_pat
     t = today_of(c)
     conn.execute("UPDATE highlights SET public_at = NULL")
     conn.commit()
-    assert SPub.stale_job(conn, c, t, device_push=Push().device, push=Push().push) is not None
+    assert SPub.stale_job(conn, c, t, device_push=Push().device) is not None
     assert SPub.brief_line(conn, c, t) is not None
     conn.execute("UPDATE highlights SET public_at = ?", (W.at("2026-11-25"),))
     conn.commit()

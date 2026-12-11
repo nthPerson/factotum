@@ -197,6 +197,15 @@ def device_count(conn: sqlite3.Connection) -> int:
     return conn.execute("SELECT COUNT(*) FROM push_subscriptions").fetchone()[0]
 
 
+NO_DEVICE = "the app has no device that took it"     # the Log's words when no device took a notice
+
+
+def delivered(result) -> bool:
+    """Whether a send_all (or a stand-in's) answer says a device took the notice. The app's notifications are the one
+    way a notice goes out since ntfy was removed (2026-12-11)."""
+    return isinstance(result, dict) and result.get("sent", 0) > 0
+
+
 # ---------- the payload ----------
 
 def _encode(message: dict) -> bytes:

@@ -129,7 +129,7 @@ def test_the_nightly_prune_takes_egress_and_lookups_after_a_year(conn, cfg):
     for at, state in ((old, "done"), (new, "done"), (old, "running")):
         conn.execute("INSERT INTO lookups (asked_at, question, qnorm, own_words, state, fetch) VALUES (?, 'q', 'q', 1, ?, 0)", (at, state))
     conn.commit()
-    s = Scheduler(cfg, conn, push=lambda *a, **k: None, mailer=lambda *a, **k: None)
+    s = Scheduler(cfg, conn, mailer=lambda *a, **k: None)
     s._expire(cfg, now.date())
     assert [r[0] for r in conn.execute("SELECT at FROM egress")] == [new]
     assert sorted(r[0] for r in conn.execute("SELECT state FROM lookups")) == ["done", "running"]    # a year old and still running is kept
@@ -145,7 +145,7 @@ def test_a_failed_outside_prune_costs_that_prune_only(conn, cfg, monkeypatch, ca
     def boom(*a, **k):
         raise sqlite3.OperationalError("nope")
     monkeypatch.setattr(egress, "prune", boom)
-    s = Scheduler(cfg, conn, push=lambda *a, **k: None, mailer=lambda *a, **k: None)
+    s = Scheduler(cfg, conn, mailer=lambda *a, **k: None)
     s._expire(cfg, datetime.now(timezone.utc).date())                          # no raise: the night's job goes on
     assert conn.execute("SELECT COUNT(*) FROM egress").fetchone()[0] == 1
     assert "what left the machine was not pruned" in capsys.readouterr().err

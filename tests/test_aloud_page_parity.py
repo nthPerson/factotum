@@ -578,7 +578,10 @@ GLUE_EDITS: dict[tuple[str, str], tuple[tuple[tuple[str, str], ...], str, str]] 
          # stats, stage 1a, Task 6: Settings → Stats (statsSettingsHtml, pure, outside the controller) between Hand-off and Connections
          ("${handoffSettingsHtml(settings, hoff.checks, HANDOFF_WORD)} <h3>Connections</h3>", "${handoffSettingsHtml(settings, hoff.checks, HANDOFF_WORD)} ${statsSettingsHtml(settings, TIME_WORD)} <h3>Connections</h3>"),
          # stats, stage 1b, Task 6: Settings → Claude's warning names tagging and fires when only tagging is on
-         ("(e['claude.ripple.enabled'] || e['claude.filing.enabled']) ? `<p class=\"hint warn\">Ripples and filing wait: ", "(e['claude.ripple.enabled'] || e['claude.filing.enabled'] || e['claude.tagging.enabled']) ? `<p class=\"hint warn\">Ripples, filing and tagging wait: ")),
+         ("(e['claude.ripple.enabled'] || e['claude.filing.enabled']) ? `<p class=\"hint warn\">Ripples and filing wait: ", "(e['claude.ripple.enabled'] || e['claude.filing.enabled'] || e['claude.tagging.enabled']) ? `<p class=\"hint warn\">Ripples, filing and tagging wait: "),
+         # ntfy removed (2026-12-11): Settings → Notifications loses "Send reminders to" and the ntfy switch with its topic
+         (r"""${f('notify.provider', 'Send reminders to', 'Reminders and the evening review nudge go here. ntfy needs its app and a topic; The app needs notifications turned on below, on each device.', `<select id="s-notify.provider" data-key="notify.provider">${[['ntfy', 'ntfy'], ['app', 'The app'], ['both', 'Both']].map(([v, l]) => `<option value="${v}" ${e['notify.provider'] === v ? 'selected' : ''}>${l}</option>`).join('')}</select>`)} """, ""),
+         (r"""${f('notify.ntfy.enabled', 'ntfy push', 'Reminders and the review nudge through the ntfy app, when "Send reminders to" includes ntfy.', bool('notify.ntfy.enabled') + ' &nbsp; topic ' + text('notify.ntfy.topic', '220px'))} """, "")),
         "Task 9: 8fb301c's Settings markup, replaced by the one below",
         "Task 9 (the brief): the assistant's switch after the sentences' (its hint states the measured costs; the sentences' own hint "
         "stays 8fb301c's, which tests/test_aloud_page.py pins), and the link to Talk's field checklist (aloudAssistFieldHtml, a pure "
@@ -592,7 +595,9 @@ GLUE_EDITS: dict[tuple[str, str], tuple[tuple[tuple[str, str], ...], str, str]] 
         "which names no part of the controller, between Hand-off and Connections. Stats, stage 1b, Task 6: Settings → Claude's "
         "warning when Claude cannot run says \"Ripples, filing and tagging wait:\" and also shows when only claude.tagging.enabled is "
         "on, since a tagging run waits for Claude as ripples and filing do; it reads only Settings keys, names no part of the "
-        "controller, and no Review aloud script renders Settings"),
+        "controller, and no Review aloud script renders Settings. ntfy removed (2026-12-11): Settings → Notifications loses the "
+        "\"Send reminders to\" select (notify.provider) and the ntfy switch with its topic, since the app's own notifications are "
+        "the one way a reminder goes out; both read only Settings keys and name no part of the controller"),
     ("typingNow", "const shown = [drawn('new-line')"): (
         (("drawn('task-ask') ? draft.askTask : '',", "drawn('task-ask') ? draft.askTask : '', drawn('stats-ask') ? draft.askStats : '',"),),
         "Stats, stage 1s: 8fb301c's list of the boxes that count as typed only while drawn",

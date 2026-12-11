@@ -297,7 +297,6 @@ def test_an_accepted_card_is_never_pruned_while_it_waits_again(conn, cfg):
 
 def test_the_nightly_job_expires_and_prunes_cards(tmp_path, cfg, monkeypatch, capsys):
     from factotum.scheduler import Scheduler
-    cfg["notify"]["ntfy"]["topic"] = "factotum-test"
     now = datetime.now(timezone.utc)
     c = connect(tmp_path / "night.db")
     init_db(c)
@@ -305,7 +304,7 @@ def test_the_nightly_job_expires_and_prunes_cards(tmp_path, cfg, monkeypatch, ca
     c.execute("UPDATE cards SET made_at = ? WHERE id = ?", ((now - timedelta(days=40)).replace(microsecond=0).isoformat(), a))
     c.execute("UPDATE cards SET state = 'discarded', decided_at = ? WHERE id = ?", ((now - timedelta(days=100)).replace(microsecond=0).isoformat(), b))
     c.commit()
-    Scheduler(cfg, c, push=lambda *a, **k: None, mailer=lambda *a, **k: None, calendar=None).tick(datetime(2026, 11, 21, 3, 31))
+    Scheduler(cfg, c, mailer=lambda *a, **k: None, calendar=None).tick(datetime(2026, 11, 21, 3, 31))
     assert "assistant cards expired 1, pruned 1" in c.execute("SELECT summary FROM runs WHERE kind = 'expire'").fetchone()[0]
     assert cards.get(c, a)["decided_how"] == "expired" and cards.get(c, b) is None and not c.in_transaction
     c.close()
@@ -317,7 +316,7 @@ def test_the_nightly_job_expires_and_prunes_cards(tmp_path, cfg, monkeypatch, ca
         conn.execute("DELETE FROM cards")
         raise RuntimeError("boom")
     monkeypatch.setattr(cards, "prune", boom)
-    Scheduler(cfg, c, push=lambda *a, **k: None, mailer=lambda *a, **k: None, calendar=None).tick(datetime(2026, 11, 21, 3, 31))
+    Scheduler(cfg, c, mailer=lambda *a, **k: None, calendar=None).tick(datetime(2026, 11, 21, 3, 31))
     from factotum.db import get_settings
     st = get_settings(c)
     assert st.get("state.last_run.expire") == "2026-11-21" and "state.last_fail.expire" not in st
@@ -331,7 +330,6 @@ def test_a_locked_database_costs_the_cards_prune_only(tmp_path, cfg, monkeypatch
     one stderr line, and the night's expire still runs (the turns' prune off, so the cards' is the first writer)."""
     from factotum import scheduler as SCH
     from factotum.scheduler import Scheduler
-    cfg["notify"]["ntfy"]["topic"] = "factotum-test"
     cfg.setdefault("review", {}).setdefault("aloud", {})["turns_keep_days"] = 0
     path = tmp_path / "locked.db"
     c = connect(path)
@@ -353,7 +351,7 @@ def test_a_locked_database_costs_the_cards_prune_only(tmp_path, cfg, monkeypatch
     monkeypatch.setattr(Scheduler, "_prune_cards", prune_cards)
     monkeypatch.setattr(SCH.lifecycle, "expire", expire)
     try:
-        Scheduler(cfg, c, push=lambda *a, **k: None, mailer=lambda *a, **k: None, calendar=None).tick(datetime(2026, 11, 21, 3, 31))
+        Scheduler(cfg, c, mailer=lambda *a, **k: None, calendar=None).tick(datetime(2026, 11, 21, 3, 31))
     finally:
         holder.close()
     assert ran == [False]
@@ -366,7 +364,6 @@ def test_a_locked_database_costs_the_cards_prune_only(tmp_path, cfg, monkeypatch
 def test_the_cards_prune_is_committed_before_expire_reads(tmp_path, cfg, monkeypatch):
     from factotum import scheduler as SCH
     from factotum.scheduler import Scheduler
-    cfg["notify"]["ntfy"]["topic"] = "factotum-test"
     cfg.setdefault("review", {}).setdefault("aloud", {})["turns_keep_days"] = 0       # the turns' prune off: the cards' still runs and commits
     path = tmp_path / "order.db"
     c = connect(path)
@@ -385,7 +382,7 @@ def test_the_cards_prune_is_committed_before_expire_reads(tmp_path, cfg, monkeyp
             other.close()
         return real(rows_, today, ecfg)
     monkeypatch.setattr(SCH.lifecycle, "expire", expire)
-    Scheduler(cfg, c, push=lambda *a, **k: None, mailer=lambda *a, **k: None, calendar=None).tick(datetime(2026, 11, 21, 3, 31))
+    Scheduler(cfg, c, mailer=lambda *a, **k: None, calendar=None).tick(datetime(2026, 11, 21, 3, 31))
     assert seen == [(False, 0)]
     c.close()
 

@@ -100,7 +100,6 @@ sinks:
 
 notify:
   app: { badge: true }
-  ntfy: { enabled: false, topic: "" }
   review_time: "19:30"
   snooze_presets: ["30m", "1h", "tomorrow 9am"]
   morning_brief: { enabled: false, time: "06:30", to: "" }

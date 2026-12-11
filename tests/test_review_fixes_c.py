@@ -288,8 +288,7 @@ def test_the_review_nudge_says_when_nothing_delivered_it(conn, cfg):
     from factotum.scheduler import Scheduler
     from conftest import task
     upsert_task(conn, task(id=1, due=None, created_at="2026-10-30T00:00:00+00:00", last_mention_at="2026-10-30")); conn.commit()
-    C.set_(cfg, "notify.provider", "both")
-    quiet = Scheduler(cfg, conn, push=lambda *a, **k: None, device_push=lambda *a, **k: {"sent": 0})._review_push(cfg, date(2026, 11, 1), {})
-    assert quiet == "nothing delivered: ntfy is off or has no topic; the app has no device that took it (1 item waiting)"
-    half = Scheduler(cfg, conn, push=lambda *a, **k: "m1", device_push=lambda *a, **k: {"sent": 0})._review_push(cfg, date(2026, 11, 1), {})
-    assert half.startswith("1 item ") and "the app has no device that took it" in half
+    quiet = Scheduler(cfg, conn, device_push=lambda *a, **k: {"sent": 0})._review_push(cfg, date(2026, 11, 1), {})
+    assert quiet == "nothing delivered: the app has no device that took it (1 item waiting)"
+    took = Scheduler(cfg, conn, device_push=lambda *a, **k: {"sent": 1})._review_push(cfg, date(2026, 11, 1), {})
+    assert took == "1 item"

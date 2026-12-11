@@ -185,7 +185,7 @@ def test_the_scheduler_triages_when_there_is_mail_and_no_more_often_than_the_set
     state = {"pending": 0}
     tri = SimpleNamespace(pending=lambda c, limit=15, today=None: [1] * state["pending"],
                           run=lambda c, e, today, at=None: (calls.append(at), state.update(pending=0), {"ok": True, "line": "1 suggested, 2 set aside", "left": 0})[2])
-    s = Scheduler(cfg, conn, push=lambda *a, **k: None, mailer=None, triage=tri)
+    s = Scheduler(cfg, conn, mailer=None, triage=tri)
     s.tick(datetime(2026, 11, 2, 10, 0))
     assert calls == []                                                                       # no mail, no run, no cost
     state["pending"] = 3
@@ -209,7 +209,7 @@ def test_a_refresh_triages_the_mail_it_just_swept_before_the_planner_runs(conn, 
     mail = SimpleNamespace(sweep_job=lambda c, e, now: (calls.append("mail"), "flipped 0, closed 0, threads 0, candidates 0 · 2 for triage")[1])
     tri = SimpleNamespace(pending=lambda c, limit=15, today=None: [1, 2], run=lambda c, e, today, at=None: (calls.append("triage"), {"ok": True, "line": "1 suggested, 1 set aside", "left": 0})[1])
     pl = SimpleNamespace(run=lambda c, e, today, calendar=None: (calls.append("planner"), {"ok": True, "verdict": "V.", "line": "V."})[1])
-    s = Scheduler(cfg, conn, push=lambda *a, **k: None, mailer=None, mail=mail, triage=tri, planner=pl)
+    s = Scheduler(cfg, conn, mailer=None, mail=mail, triage=tri, planner=pl)
     set_setting(conn, "state.last_run.mail_sweep", "2026-11-02T09:59"); set_setting(conn, "state.last_run.mail_triage", "2026-11-02T09:59")
     summary.request_refresh(conn, datetime(2026, 11, 2, 10, 0)); conn.commit()
     s.tick(datetime(2026, 11, 2, 10, 0))

@@ -185,7 +185,6 @@ def test_prune_ended_refuses_reviews_walks(db):
 
 def test_the_nightly_job_prunes_and_says_so(tmp_path, cfg):
     from factotum.scheduler import Scheduler
-    cfg["notify"]["ntfy"]["topic"] = "factotum-test"
     now = datetime.now(timezone.utc)
     for keep, pruned in ((90, True), (0, False), (5, True)):              # 5 is below the floor: read as the default, 90
         c = connect(tmp_path / f"job{keep}.db")
@@ -195,7 +194,7 @@ def test_the_nightly_job_prunes_and_says_so(tmp_path, cfg):
         c.commit()
         tid = _thread(c, mid)
         cfg.setdefault("review", {}).setdefault("aloud", {})["turns_keep_days"] = keep
-        s = Scheduler(cfg, c, push=lambda *a, **k: None, mailer=lambda *a, **k: None, calendar=None)
+        s = Scheduler(cfg, c, mailer=lambda *a, **k: None, calendar=None)
         s.tick(datetime(2026, 11, 21, 3, 31))
         r = c.execute("SELECT summary FROM runs WHERE kind = 'expire'").fetchone()
         summary = r[0] if r else None                                        # nothing done: no Log line
@@ -211,7 +210,6 @@ def test_the_nightly_job_prunes_and_says_so(tmp_path, cfg):
 
 def test_a_failing_prune_never_stops_the_night(tmp_path, cfg, monkeypatch, capsys):
     from factotum.scheduler import Scheduler
-    cfg["notify"]["ntfy"]["topic"] = "factotum-test"
     c = connect(tmp_path / "fail.db")
     init_db(c)
     w = _world(c, now=datetime.now(timezone.utc))
@@ -220,7 +218,7 @@ def test_a_failing_prune_never_stops_the_night(tmp_path, cfg, monkeypatch, capsy
         conn.execute("DELETE FROM assistant_seen")                           # a half-done prune, then a failure
         raise RuntimeError("boom")
     monkeypatch.setattr(walk, "prune_ended", boom)
-    s = Scheduler(cfg, c, push=lambda *a, **k: None, mailer=lambda *a, **k: None, calendar=None)
+    s = Scheduler(cfg, c, mailer=lambda *a, **k: None, calendar=None)
     s.tick(datetime(2026, 11, 21, 3, 31))
     from factotum.db import get_settings
     st = get_settings(c)
@@ -318,7 +316,6 @@ def test_the_assistant_prune_is_committed_before_expire_reads(tmp_path, cfg, mon
     task: inside expire the scheduler's connection holds no transaction and another connection already sees the prune."""
     from factotum import scheduler as SCH
     from factotum.scheduler import Scheduler
-    cfg["notify"]["ntfy"]["topic"] = "factotum-test"
     path = tmp_path / "m5.db"
     c = connect(path)
     init_db(c)
@@ -335,7 +332,7 @@ def test_the_assistant_prune_is_committed_before_expire_reads(tmp_path, cfg, mon
             other.close()
         return real(rows_, today, ecfg)
     monkeypatch.setattr(SCH.lifecycle, "expire", expire)
-    Scheduler(cfg, c, push=lambda *a, **k: None, mailer=lambda *a, **k: None, calendar=None).tick(datetime(2026, 11, 21, 3, 31))
+    Scheduler(cfg, c, mailer=lambda *a, **k: None, calendar=None).tick(datetime(2026, 11, 21, 3, 31))
     assert seen == [(False, 0, 0)]
     c.close()
 
@@ -343,7 +340,6 @@ def test_the_assistant_prune_is_committed_before_expire_reads(tmp_path, cfg, mon
 def test_the_nightly_job_prunes_with_the_configured_keep(tmp_path, cfg):
     """M3 (m7): keep 31 (the floor) prunes a session ended 40 days ago; the default 90 would not."""
     from factotum.scheduler import Scheduler
-    cfg["notify"]["ntfy"]["topic"] = "factotum-test"
     cfg.setdefault("review", {}).setdefault("aloud", {})["turns_keep_days"] = 31
     now = datetime.now(timezone.utc)
     c = connect(tmp_path / "keep31.db")
@@ -351,7 +347,7 @@ def test_the_nightly_job_prunes_with_the_configured_keep(tmp_path, cfg):
     sid = _session(c, ended_ago=40, now=now)
     c.commit()
     tid = _thread(c, sid)
-    Scheduler(cfg, c, push=lambda *a, **k: None, mailer=lambda *a, **k: None, calendar=None).tick(datetime(2026, 11, 21, 3, 31))
+    Scheduler(cfg, c, mailer=lambda *a, **k: None, calendar=None).tick(datetime(2026, 11, 21, 3, 31))
     assert tid not in {r[0] for r in c.execute("SELECT id FROM chat_threads")}
     assert "assistant records pruned" in c.execute("SELECT summary FROM runs WHERE kind = 'expire'").fetchone()[0]
     c.close()

@@ -403,6 +403,7 @@ def dropped_eligible(task: dict, cfg: dict) -> bool:
 # ---- task stats, stage 1s: the rules every figure of the Stats tab rests on (design §4.1 to §4.7) --------------------------
 # Pure, as the rest of this file: facts that need the database (which batches touched a task, its Canvas state, its links)
 # are read by the engine and passed in. Values of `changes` rows are passed DECODED (the JSON `old` / `new` as Python values).
+# "ntfy" stays: the source a notification's Done / Snooze writes (reminders.SOURCE), on old rows and new, since ntfy was removed.
 OWNER_BATCHES = ("ui", "review", "command", "chat", "ntfy")      # design §4.1
 VIA_CLAUDE = ("connector", "skill")
 SOURCE_GROUPS = {"Plaud": "recording", "Canvas": "canvas", "Email": "mail", "Mail": "mail", "Manual": "hand", "Chat": "chat",
@@ -476,6 +477,7 @@ def by_voice(cause: dict | None) -> bool:
     return isinstance(cause, dict) and (cause.get("applied_by") == "said" or cause.get("by") == "said")
 
 
+# "ntfy" is reminders.SOURCE, kept after ntfy was removed (2026-12-11) so old rows and new read the same.
 NOT_TAKING_ON_REMINDER = ("ntfy",)      # a notification's Snooze (the only reminder that source writes) snoozes, it takes nothing on
 
 

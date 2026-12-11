@@ -108,7 +108,7 @@ const hoffMore = { setOpen: true, pkBusy: false, pkLine: '', pk: [] }, hoff = { 
 aloud.voices = { list: ['af_heart'] }; aloud.info = { enabled: true, ready: true, assist: true };
 const location = { hostname: 'h', origin: 'https://h' };
 settings = { config_file: 'config/factotum.yaml', accounts: [{ address: 'a@b', display: 'A', roles: ['monitor'], enabled: true }],
-  effective: { 'review.aloud.enabled': true, 'assistant.enabled': true, 'speech.voice': 'af_heart', 'notify.provider': 'app', 'handoff.enabled': true },
+  effective: { 'review.aloud.enabled': true, 'assistant.enabled': true, 'speech.voice': 'af_heart', 'handoff.enabled': true },
   assistant_sources: [], handoff: { machines: [{ name: 'desk', route: 'ssh', folders: [], approvers: [] }], orphans: [] } };
 """
 SETTINGS_CONSTS = ("HANDOFF_WORD", "HANDOFF_WHERE", "HANDOFF_MAY", "GUIDE_WORD", "LOOKUP_WORD", "SECNAV_WORD", "SETTINGS_SECS", "SETTINGS_VOICE", "TIME_WORD", "STATS_WORD", "stv", "TAG_WORD", "tgs")
@@ -171,7 +171,7 @@ console.log(JSON.stringify({ plain, html, again: settingsSectioned(html, SETTING
     for k in ("review.aloud.enabled", "review.aloud.listen", "review.aloud.sentences", "claude.aloud.model", "assistant.enabled", "speech.voice"):
         assert sec(k) == "voice", k
     assert after.ids["voice-guide-link"] == ["voice"] and after.ids["aloud-sample"] == ["voice"]
-    for k, s in (("notify.provider", "notifications"), ("sources.plaud.enabled", "inputs"), ("sinks.notion_notes.enabled", "outputs"),
+    for k, s in (("notify.app.badge", "notifications"), ("sources.plaud.enabled", "inputs"), ("sinks.notion_notes.enabled", "outputs"),
                  ("claude.planner.enabled", "claude"), ("claude.budgets_usd.chat_turn", "claude"), ("assistant.web.enabled", "web"),
                  ("handoff.enabled", "handoff"), ("stats.time.ask", "stats"), ("server.oauth.enabled", "connections"), ("server.mcp_writes", "connections")):
         assert sec(k) == s, k

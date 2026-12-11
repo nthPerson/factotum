@@ -103,7 +103,7 @@ def test_the_scheduler_runs_one_group_a_tick_and_an_idle_tick_writes_nothing(con
     monkeypatch.setattr(R, "run", run)
     c = on(cfg)
     mk(conn, 1)
-    s = Scheduler(c, conn, push=lambda *a, **k: None)
+    s = Scheduler(c, conn)
     s.tick(datetime(2026, 11, 1, 10, 0))
     assert get_settings(conn)[tagging.SINCE_KEY] == 1 and run.calls == [] and "state.last_run.tags" not in get_settings(conn)
     mk(conn, 2); mk(conn, 3)

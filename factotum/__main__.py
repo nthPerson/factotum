@@ -1639,20 +1639,20 @@ def main(argv: list[str] | None = None) -> int:
             no_claude(cfg)
         app = create_app(cfg)
         if not a.no_scheduler:
-            from . import brief, canvas, gcal, mail_sweep, mail_triage, notify, notion_mirror, planner, ripple, slack_sweep, summary
+            from . import brief, canvas, gcal, mail_sweep, mail_triage, notion_mirror, planner, ripple, slack_sweep, summary
             from .scheduler import Scheduler
             # its own connection: the API holds one, and SQLite serialises writers with busy_timeout
-            sched = Scheduler(cfg, connect(C.db_path()), push=notify.publish, mailer=brief.smtp_mailer, calendar=gcal, canvas=canvas, mail=mail_sweep, planner=planner,
+            sched = Scheduler(cfg, connect(C.db_path()), mailer=brief.smtp_mailer, calendar=gcal, canvas=canvas, mail=mail_sweep, planner=planner,
                               mirror=notion_mirror, slack=slack_sweep, summary=summary, triage=mail_triage, ripple=ripple)
             sched.start()
             app.state.scheduler = sched          # the Today tab's Refresh asks this thread; with --no-scheduler the button is off
             _start_plaud_trigger(cfg)
         uvicorn.run(app, host=a.host or C.get(cfg, "server.host", "127.0.0.1"), port=a.port or int(C.get(cfg, "server.port", 8750)))
     elif a.cmd == "tick":
-        from . import brief, gcal, notify
+        from . import brief, gcal
         from . import canvas, mail_sweep, notion_mirror, planner, ripple, slack_sweep
         from .scheduler import Scheduler
-        did = Scheduler(cfg, conn, push=notify.publish, mailer=brief.smtp_mailer, calendar=gcal, canvas=canvas, mail=mail_sweep, planner=planner, mirror=notion_mirror,
+        did = Scheduler(cfg, conn, mailer=brief.smtp_mailer, calendar=gcal, canvas=canvas, mail=mail_sweep, planner=planner, mirror=notion_mirror,
                         slack=slack_sweep, ripple=ripple).tick()
         print("\n".join(did) if did else "nothing due")
     elif a.cmd == "brief":

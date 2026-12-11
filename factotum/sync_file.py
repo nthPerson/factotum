@@ -510,14 +510,22 @@ def _calendar_writer(cfg: dict):
     return make
 
 
-def _alert(cfg: dict):
-    """Failure alert: ntfy when enabled, else the brief's mailbox."""
-    from . import brief, notify
+def _alert(conn: sqlite3.Connection, cfg: dict, device_push=None):
+    """Failure alert: the app's notification (opening the Log) when a device took it, else the brief's mailbox.
+    A push that raised (no key file, every device refused) falls back to the mail too."""
+    from . import app_push, brief
+    device_push = device_push or app_push.send_all
 
     def send(title: str, body: str):
-        if notify.enabled(cfg):
-            notify.publish(cfg, title, body[:1500], tags=["warning"], priority=4)
-        elif C.get(cfg, "notify.morning_brief.to"):
+        if app_push.device_count(conn):
+            try:
+                res = device_push(conn, cfg, {"title": title, "body": body[:1500], "path": "/log", "tag": "sync",
+                                              "actions": [], "urgency": "high", "ttl": 86400})
+            except Exception:                    # noqa: BLE001: the alert must still reach him; the mail below is its way
+                res = None
+            if app_push.delivered(res):
+                return
+        if C.get(cfg, "notify.morning_brief.to"):
             brief.smtp_mailer(cfg, C.get(cfg, "notify.morning_brief.to"), title, body, f"<pre>{html.escape(body)}</pre>")
     return send
 
@@ -539,7 +547,7 @@ def run(conn: sqlite3.Connection, cfg: dict, *, subject: str | None, received: s
     runner = runner or _runner.run
     plaud_run = plaud_run or subprocess.run
     sleep = sleep or _time.sleep
-    alert = alert or _alert(cfg)
+    alert = alert or _alert(conn, cfg)
     delay = RETRY_DELAY_S if retry_delay_s is None else retry_delay_s
     started = _time.monotonic()
     label = subject or plaud_id or "?"

@@ -685,7 +685,7 @@
   if ('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('message', e => { if (e.data && e.data.type === 'open' && typeof e.data.path === 'string') followPath(e.data.path); });
 
   // Settings → Notifications: this device's subscription and the devices Factotum sends to.
-  let pushInfo = null;      // the GET /api/push answer: the public key (or why there is none), the provider, the devices
+  let pushInfo = null;      // the GET /api/push answer: the public key (or why there is none), the devices
   let pushDev = { sub: null, busy: false, reason: '', ours: false };   // this browser's PushSubscription, a call in flight, a refusal from the last attempt (ours: Factotum's own, not the push service's)
   let pushLoading = null;   // the loadPush() in flight, so a render during it does not start another
   const isIOS = () => /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
@@ -723,7 +723,7 @@
       try { pushInfo = await api('/api/push'); }
       catch (e) {
         if (e && e.message === 'signed out') return;
-        pushInfo = { public_key: null, error: `the page could not ask it (${(e && e.message) || e})`, provider: null, devices: [] };
+        pushInfo = { public_key: null, error: `the page could not ask it (${(e && e.message) || e})`, devices: [] };
       }
       try {
         // Only with a registration: serviceWorker.ready would otherwise wait forever.
@@ -752,13 +752,9 @@
     if (!pushDev.sub || !sameKey(pushDev.sub, pushInfo.public_key) || !row) return v('off');
     return v('on');
   }
-  // The review nudge has somewhere to go: ntfy can send, or the app has a device to send to.
+  // The review nudge has somewhere to go: the app has a device to send to.
   function reviewPushOn() {
-    const e = settings && settings.effective; if (!e) return false;
-    const p = ['app', 'both'].includes(e['notify.provider']) ? e['notify.provider'] : 'ntfy';
-    const ntfy = p !== 'app' && e['notify.ntfy.enabled'] && e['notify.ntfy.topic'];
-    const app = p !== 'ntfy' && pushInfo && (pushInfo.devices || []).length > 0;
-    return !!(ntfy || app);
+    return !!(settings && settings.effective && pushInfo && (pushInfo.devices || []).length > 0);
   }
   function renderRemind() {
     const eff = settings && settings.effective;
@@ -768,7 +764,6 @@
   function pushDeviceHtml() {
     const { state, reason } = pushView();
     const on = (label, dis) => `<button class="btn primary" id="push-on" ${dis ? 'disabled' : ''}>${label}</button>`;
-    const p = settings && settings.effective ? settings.effective['notify.provider'] : 'ntfy';
     const control = {
       loading: 'Checking this device…',
       unsupported: '<b>This browser cannot show notifications from Factotum.</b> Use Chrome, Edge or Firefox on a computer or an Android phone, or the installed app on an iPhone.',
@@ -777,8 +772,7 @@
       server: `<b>Factotum cannot send notifications right now:</b> ${esc(reason)}`,
       off: `<div class="acts">${on('Turn on notifications on this device')}</div><p class="hint">Reminders and the evening review nudge will appear here and open the task they are about.</p>`,
       working: `<div class="acts">${on('Turning on…', true)}</div>`,
-      on: `<b>Notifications are on for this device.</b><div class="acts"><button class="btn" id="push-test">Send a test</button><button class="btn" id="push-off">Turn off</button></div>`
-        + (['app', 'both'].includes(p) ? '' : '<p class="hint">Reminders go to ntfy only at the moment. Choose The app or Both in "Send reminders to" to get them here.</p>'),
+      on: `<b>Notifications are on for this device.</b><div class="acts"><button class="btn" id="push-test">Send a test</button><button class="btn" id="push-off">Turn off</button></div>`,
       refused: `<b>The push service refused:</b> ${esc(reason)}<div class="acts">${on('Try again')}${pushDev.sub ? '<button class="btn" id="push-off">Turn off</button>' : ''}</div>`,
       notsent: `<b>Factotum does not send to that address:</b> ${esc(String(reason).replace(/^not sent: /, ''))}<div class="acts">${on('Try again')}${pushDev.sub ? '<button class="btn" id="push-off">Turn off</button>' : ''}</div>`,
     }[state];
@@ -8639,11 +8633,9 @@
       ${voiceGuideLinkHtml(GUIDE_WORD)}
       ${f('links.suggestions_per_review', 'Suggested links', 'At most this many suggested links a day, in Review and as dashed badges; the rest wait for another day. 0 shows none (what was suggested for a task you just added still shows as chips on it).', num('links.suggestions_per_review', 0, 20) + ' a day')}
       <h3>Notifications</h3>
-      ${f('notify.provider', 'Send reminders to', 'Reminders and the evening review nudge go here. ntfy needs its app and a topic; The app needs notifications turned on below, on each device.', `<select id="s-notify.provider" data-key="notify.provider">${[['ntfy', 'ntfy'], ['app', 'The app'], ['both', 'Both']].map(([v, l]) => `<option value="${v}" ${e['notify.provider'] === v ? 'selected' : ''}>${l}</option>`).join('')}</select>`)}
       ${pushDeviceHtml()}
       <div class="push-devices"><div class="lbl">Devices with notifications on</div>${pushDevicesHtml()}</div>
       ${f('notify.app.badge', 'Count on the app icon', 'The number of Review items on the installed app’s icon. The open app keeps it current, and notifications that are sent anyway carry it, so it also moves while the app is closed; never a notification of its own. An iPhone shows it only after notifications were allowed for the app, Android and Firefox show none.', bool('notify.app.badge'))}
-      ${f('notify.ntfy.enabled', 'ntfy push', 'Reminders and the review nudge through the ntfy app, when "Send reminders to" includes ntfy.', bool('notify.ntfy.enabled') + ' &nbsp; topic ' + text('notify.ntfy.topic', '220px'))}
       <h3>Inputs</h3>
       ${f('sources.plaud.enabled', 'Plaud recordings', 'IMAP trigger + plaud CLI (phase 3).', bool('sources.plaud.enabled'))}
       ${f('sources.canvas.enabled', 'Canvas', 'New items become hard-deadline tasks, submitted ones close.', bool('sources.canvas.enabled') + ' &nbsp; every ' + num('sources.canvas.sweep_minutes', 5, 1440) + ' min')}

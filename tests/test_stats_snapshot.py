@@ -179,8 +179,7 @@ def test_the_horizon_follows_the_shortest_keep(conn, cfg):
 
 def _sched(conn, cfg):
     from factotum.scheduler import Scheduler
-    cfg["notify"]["ntfy"]["topic"] = "factotum-test"
-    return Scheduler(cfg, conn, push=lambda *a, **k: None, mailer=lambda *a, **k: None, calendar=None)
+    return Scheduler(cfg, conn, mailer=lambda *a, **k: None, calendar=None)
 
 
 def test_the_job_runs_on_the_line_before_expire(conn, cfg):

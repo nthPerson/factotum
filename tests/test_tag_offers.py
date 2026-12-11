@@ -172,7 +172,7 @@ def test_a_request_runs_whatever_the_switch_says(conn, cfg, monkeypatch):
     mk(conn, 1, created_at=OLD); mk(conn, 2, created_at=OLD)
     run = Stand()
     assert not tagging.due(conn, cfg, None, now_utc=NOW) and tagging.job(conn, cfg, None, runner=run, now_utc=NOW) is None
-    s = Scheduler(cfg, conn, push=lambda *a, **k: None)
+    s = Scheduler(cfg, conn)
     monkeypatch.setattr(runner, "run", run)
     s.tick(datetime(2026, 11, 1, 10, 0))
     assert run.calls == [] and tagging.SINCE_KEY not in get_settings(conn) and "state.last_run.tags" not in get_settings(conn)

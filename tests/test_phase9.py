@@ -128,7 +128,7 @@ def test_the_light_summary_run_writes_the_summary_and_nothing_else(conn, cfg):
 
 def _sched(cfg, conn, **kw):
     from factotum.scheduler import Scheduler
-    return Scheduler(cfg, conn, push=lambda *a, **k: None, mailer=None, **kw)
+    return Scheduler(cfg, conn, mailer=None, **kw)
 
 
 def test_a_requested_refresh_sweeps_then_runs_the_planner_once_and_says_what_happened(conn, cfg):

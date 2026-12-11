@@ -1,7 +1,6 @@
-"""Reminders (SPEC.md §10): firing due rows to the chosen providers (notify.provider: ntfy, the
-app's own notifications, or both), scheduling the next occurrence of a repeating one, and the
-three actions that come back through `/r/<token>`. One token serves both providers: their
-buttons are the same links.
+"""Reminders (SPEC.md §10): firing due rows as the app's own notifications (app_push, the one way a
+notice goes out since ntfy was removed on 2026-12-11), scheduling the next occurrence of a repeating
+one, and the actions that come back through `/r/<token>` (the notification's Done and Snooze).
 
 `fire_at` is naive local wall time in `owner.timezone`; `now_local` passed in here is the same.
 Tokens are random, stored on the reminder row, single use for Done and Snooze (the row's status
@@ -16,13 +15,16 @@ import sqlite3
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from . import batches, config as C, definitions, notify, relations
+from . import app_push, batches, config as C, definitions, relations
 from .db import get_settings, now_iso, rows, set_setting
 
 SNOOZE = timedelta(hours=1)
 SAID = "done_said"              # a reminder whose Done was followed by its outcome: the form is used up (save_outcome)
 STATUS_WORDS = {SAID: "done"}
 TOKEN_TTL = timedelta(hours=24)
+# The source of a batch a notification's button writes. Named for ntfy, the first sender (removed 2026-12-11); the app's
+# Done / Snooze / outcome write it still, and history (OWNER_BATCHES, NOT_TAKING_ON_REMINDER, the page's names) reads it.
+SOURCE = "ntfy"
 
 
 def local_now(cfg: dict) -> datetime:
@@ -91,7 +93,7 @@ def _body(r: dict, cfg: dict | None = None) -> str:
 
 def notice(r: dict, token: str, cfg: dict | None = None) -> dict:
     """The app's notice for one due reminder (app_push's shape): a tap opens the task; Done and Snooze
-    are the same token links ntfy carries, and a task that is no longer open gets no buttons."""
+    are the reminder's token links, and a task that is no longer open gets no buttons."""
     task_id = r["task_id"]
     actions = [{"action": "done", "title": "Done", "path": f"/r/{token}?a=done"},
                {"action": "snooze", "title": "Snooze 1 h", "path": f"/r/{token}?a=snooze"}] if r["task_status"] == "open" else []
@@ -99,50 +101,33 @@ def notice(r: dict, token: str, cfg: dict | None = None) -> dict:
             "actions": actions, "urgency": "high", "ttl": 86400, "data": {"task_id": task_id}}
 
 
-def fire(conn: sqlite3.Connection, cfg: dict, now_local: datetime, push, device_push=None) -> list[dict]:
-    """Send every due reminder to the chosen providers, mark it sent, queue the next occurrence of a
-    repeating one. `push` is notify.publish or a stand-in with the same signature; `device_push` is
-    app_push.send_all or one like it. A reminder is marked sent when at least one provider delivered;
-    when none did and one raised, that error propagates and the row stays pending; when none was
-    reached (ntfy off, no device) it stays pending and is not returned. Returns what was sent."""
-    base = str(C.get(cfg, "server.public_url", "http://127.0.0.1:8750")).rstrip("/")
-    chosen = notify.providers(cfg)
+def fire(conn: sqlite3.Connection, cfg: dict, now_local: datetime, device_push=None) -> list[dict]:
+    """Send every due reminder to the app's devices, mark it sent, queue the next occurrence of a
+    repeating one. `device_push` is app_push.send_all (the default) or one like it. A reminder is marked
+    sent when a device took it; when the send raised, that error propagates and the row stays pending;
+    when no device took it, it stays pending and is not returned. Returns what was sent."""
+    device_push = device_push or app_push.send_all
     sent = []
     for r in due(conn, now_local):
         token = secrets.token_urlsafe(24)
-        actions = [{"label": "Snooze 1 h", "url": f"{base}/r/{token}?a=snooze"},
-                   {"label": "Done", "url": f"{base}/r/{token}?a=done"},
-                   {"label": "Open", "url": f"{base}/r/{token}?a=open"}]
-        # No Click by default: on the phone a Click opens the browser the moment the notification is
-        # tapped, so Snooze / Done are only reachable by going back to ntfy. Without it the tap shows
-        # the message with its three buttons; "Open" is one of them.
-        click = f"{base}/t/{r['task_id']}" if C.get(cfg, "notify.ntfy.tap_opens_app", False) else None
-        sends = []
-        if "ntfy" in chosen:
-            sends.append(("ntfy", lambda: push(cfg, r["task_name"], _body(r, cfg), click=click, actions=actions, tags=["alarm_clock"])))
-        if "app" in chosen and device_push is not None:
-            sends.append(("app", lambda: device_push(conn, cfg, notice(r, token, cfg))))
-        delivered, results, errors = notify.send_each(sends)
-        if not delivered:
-            continue                     # nothing reached anyone: leave it pending for when a provider can
-        msg_id = results.get("ntfy")
-        conn.execute("UPDATE reminders SET status = 'sent', sent_at = ?, token = ?, ntfy_seq = ? WHERE id = ?", (now_iso(), token, msg_id, r["id"]))
+        res = device_push(conn, cfg, notice(r, token, cfg))
+        if not app_push.delivered(res):
+            continue                     # no device took it: leave it pending for when one can
+        conn.execute("UPDATE reminders SET status = 'sent', sent_at = ?, token = ? WHERE id = ?", (now_iso(), token, r["id"]))
         if r.get("repeat"):
             conn.execute("INSERT INTO reminders (task_id, fire_at, label, repeat, status, created_by, created_at) VALUES (?, ?, ?, ?, 'pending', ?, ?)",
                          (r["task_id"], next_occurrence(r["fire_at"], r["repeat"]), r.get("label"), r["repeat"], r.get("created_by") or "repeat", now_iso()))
         conn.commit()   # per reminder: a failure on the next push must not roll this one back into pending (it was delivered)
-        sent.append({"reminder_id": r["id"], "task_id": r["task_id"], "msg_id": msg_id, "task_name": r["task_name"],
-                     "errors": errors, "app": results.get("app")})
+        sent.append({"reminder_id": r["id"], "task_id": r["task_id"], "task_name": r["task_name"], "errors": [], "app": res})
     return sent
 
 
-def free_now(conn: sqlite3.Connection, cfg: dict, today, push, device_push=None) -> list[dict]:
+def free_now(conn: sqlite3.Connection, cfg: dict, today, device_push=None) -> list[dict]:
     """"Task-N is free now": a hard-dated open task whose last open blocker was done today, once per
     (task, blocker, day). The first call on a database only remembers what is already true. A task
-    whose blocker was dropped, faded or lapsed is never announced. Marked sent only when a provider
-    delivered; returns what was sent."""
-    base = str(C.get(cfg, "server.public_url", "http://127.0.0.1:8750")).rstrip("/")
-    chosen = notify.providers(cfg)
+    whose blocker was dropped, faded or lapsed is never announced. Marked sent only when a device
+    took it; returns what was sent."""
+    device_push = device_push or app_push.send_all
     day = today.isoformat()
     cands = []
     for t in relations.annotate(conn, rows(conn, "SELECT * FROM tasks WHERE status = 'open' AND hard = 1 AND due IS NOT NULL AND due != '' ORDER BY id"), cfg):
@@ -165,19 +150,14 @@ def free_now(conn: sqlite3.Connection, cfg: dict, today, push, device_push=None)
         title = f"Task-{t['id']} is free now"
         d = definitions.due_day(t.get("due"), cfg)
         body = f"{t['name']} · Task-{by} is done" + (f" · due {d.strftime('%b')} {d.day}" if d else "")
-        sends = []
-        if "ntfy" in chosen:
-            sends.append(("ntfy", lambda: push(cfg, title, body, click=f"{base}/t/{t['id']}", tags=["white_check_mark"])))
-        if "app" in chosen and device_push is not None:
-            sends.append(("app", lambda: device_push(conn, cfg, {"title": title, "body": body, "path": f"/t/{t['id']}", "tag": f"free-{t['id']}",
-                                                               "actions": [], "urgency": "high", "ttl": 86400, "data": {"task_id": t["id"]}})))
-        delivered, _results, errors = notify.send_each(sends)
-        if not delivered:
+        res = device_push(conn, cfg, {"title": title, "body": body, "path": f"/t/{t['id']}", "tag": f"free-{t['id']}",
+                                      "actions": [], "urgency": "high", "ttl": 86400, "data": {"task_id": t["id"]}})
+        if not app_push.delivered(res):
             continue
         seen.append(key)
         set_setting(conn, "state.free_now.sent", seen[-200:])
         conn.commit()
-        sent.append({"task_id": t["id"], "freed_by": by, "task_name": t["name"], "errors": errors})
+        sent.append({"task_id": t["id"], "freed_by": by, "task_name": t["name"], "errors": []})
     return sent
 
 
@@ -201,15 +181,15 @@ def act(conn: sqlite3.Connection, cfg: dict, token: str, action: str, now_local:
     now_local = now_local or local_now(cfg)
     if action == "open":
         return {"action": "open", "task_id": r["task_id"], "task_name": r["task_name"]}
-    # Done and Snooze are one batch each (source `ntfy`): the reminder that fired is marked in it, so an Undo of
+    # Done and Snooze are one batch each (source SOURCE): the reminder that fired is marked in it, so an Undo of
     # the Done re-arms it, and a Snooze (a new reminder an hour on) is in the Log with its Undo.
     if action == "done":
-        res = batches.apply(conn, [{"task_id": r["task_id"], "op": "done", "reminder_status": {"id": r["id"], "status": "done"}}], "ntfy", definitions.today(cfg))
+        res = batches.apply(conn, [{"task_id": r["task_id"], "op": "done", "reminder_status": {"id": r["id"], "status": "done"}}], SOURCE, definitions.today(cfg))
         return {"action": "done", "task_id": r["task_id"], "task_name": r["task_name"], "batch_id": res["batch_id"]}
     if action == "snooze":
         at = (now_local + SNOOZE).strftime("%Y-%m-%dT%H:%M")
         res = batches.apply(conn, [{"task_id": r["task_id"], "op": "add_reminder", "fields": {"fire_at": at, "label": r.get("label")},
-                                    "reminder_status": {"id": r["id"], "status": "snoozed"}}], "ntfy", definitions.today(cfg))
+                                    "reminder_status": {"id": r["id"], "status": "snoozed"}}], SOURCE, definitions.today(cfg))
         return {"action": "snooze", "task_id": r["task_id"], "task_name": r["task_name"], "fire_at": at, "batch_id": res["batch_id"]}
     raise TokenError(400, f"unknown action {action!r}")
 
@@ -246,5 +226,5 @@ def save_outcome(conn: sqlite3.Connection, cfg: dict, token: str, text: str) -> 
     text = (text or "").strip()[:300]
     if not text:
         return {"saved": False, "task_id": tid, "task_name": r["task_name"]}
-    res = batches.apply(conn, [{"task_id": tid, "op": "set", "fields": {"outcome": text}, "reminder_status": {"id": r["id"], "status": SAID}}], "ntfy", definitions.today(cfg))
+    res = batches.apply(conn, [{"task_id": tid, "op": "set", "fields": {"outcome": text}, "reminder_status": {"id": r["id"], "status": SAID}}], SOURCE, definitions.today(cfg))
     return {"saved": True, "task_id": tid, "task_name": r["task_name"], "batch_id": res["batch_id"], "outcome": text}

@@ -33,7 +33,7 @@ _starter_told = False
 SETTINGS_KEYS = [
     "lifecycle.fade_days", "lifecycle.fade_warn_days", "lifecycle.last_call_days",
     "lifecycle.top_cap", "lifecycle.review_cap",
-    "notify.review_time", "notify.snooze_presets", "notify.ntfy.enabled", "notify.ntfy.topic", "notify.provider", "notify.app.badge",
+    "notify.review_time", "notify.snooze_presets", "notify.app.badge",
     "notify.morning_brief.enabled", "notify.morning_brief.time", "notify.morning_brief.to",
     "sources.plaud.enabled", "sources.canvas.enabled", "sources.mail.enabled",
     "sources.calendar.enabled", "sources.calendar.calendar_id",
@@ -73,8 +73,7 @@ SETTINGS_KEYS = [
 DEFAULTS: dict[str, Any] = {
     "lifecycle.fade_days": 21, "lifecycle.fade_warn_days": 3, "lifecycle.last_call_days": 7,
     "lifecycle.top_cap": 7, "lifecycle.review_cap": 15,
-    "notify.review_time": "19:30", "notify.snooze_presets": [], "notify.ntfy.enabled": True, "notify.ntfy.topic": "",
-    "notify.provider": "ntfy",
+    "notify.review_time": "19:30", "notify.snooze_presets": [],
     "notify.app.badge": True,       # stage 8: costs nothing, sends nothing (never a push of its own), so on when absent
     "notify.morning_brief.enabled": False, "notify.morning_brief.time": "06:30", "notify.morning_brief.to": "",
     "sources.plaud.enabled": False, "sources.canvas.enabled": False, "sources.mail.enabled": False,
@@ -153,7 +152,7 @@ MINIMA: dict[str, float] = {
 # The choices of each Settings select (web/app.js renderSettings, held to it by a test); PUT /api/settings refuses
 # anything else. The ripple model is the exception: the page shows the effective value beside its three names, so a
 # full model id the config names stays allowed, as one model name (MODEL_RE: it becomes a `--model` argument).
-CHOICES: dict[str, tuple[str, ...]] = {"notify.provider": ("ntfy", "app", "both"), "server.mcp_writes": ("stage", "apply")}
+CHOICES: dict[str, tuple[str, ...]] = {"server.mcp_writes": ("stage", "apply")}
 MODEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,99}")
 FREE_MODELS = ("claude.ripple.model", "claude.aloud.model", "claude.lookup.model")
 VOICE_RE = re.compile(r"[a-z]{1,3}_[a-z0-9]{1,30}")
@@ -190,7 +189,7 @@ def setting_problem(key: str, v: Any) -> str | None:
 
 # What `factotum effective` reports, and the values it never prints (shown as a fingerprint).
 REPORT_KEYS = ["owner.timezone", *SETTINGS_KEYS]
-MASKED = {"notify.ntfy.topic", "notify.morning_brief.to", "sources.calendar.calendar_id"}
+MASKED = {"notify.ntfy.topic", "notify.morning_brief.to", "sources.calendar.calendar_id"}   # ntfy is gone (2026-12-11): a topic an old file still holds is never printed when named
 _MISSING = object()
 
 

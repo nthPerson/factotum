@@ -40,9 +40,8 @@ def test_a_dateless_command_with_words_left_over_is_not_a_command():
 
 def _brief_sched(cfg, conn, mailer, planner):
     from factotum.scheduler import Scheduler
-    cfg["notify"]["ntfy"]["topic"] = "t"
     upsert_task(conn, task(id=1, name="x", top_rank=1)); conn.commit()
-    return Scheduler(cfg, conn, push=lambda *a, **k: None, mailer=mailer, planner=planner)
+    return Scheduler(cfg, conn, mailer=mailer, planner=planner)
 
 
 def _flaky_mailer(sent):
@@ -170,7 +169,7 @@ def test_a_reminders_open_goes_to_its_task(cfg, tmp_path):
     upsert_task(c, task(id=1, name="Call Reza")); upsert_task(c, task(id=2, name="Other")); c.commit()
     batches.apply(c, [{"task_id": 1, "op": "add_reminder", "fields": {"fire_at": "2026-11-03T09:00"}},
                       {"task_id": 2, "op": "add_reminder", "fields": {"fire_at": "2026-11-03T09:00"}}], "ui", TODAY)
-    reminders.fire(c, cfg, datetime(2026, 11, 3, 9, 0, 30), lambda *a, **k: "m1")
+    reminders.fire(c, cfg, datetime(2026, 11, 3, 9, 0, 30), device_push=lambda *a, **k: {"sent": 1})
     tok1, tok2 = [r["token"] for r in _rem(c, 1) + _rem(c, 2) if r["status"] == "sent"]
     client = TestClient(app)
     r = client.get(f"/r/{tok1}", params={"a": "open"}, follow_redirects=False)
@@ -189,6 +188,6 @@ def test_server_links_name_real_addresses(conn, cfg):
     html = brief.build(conn, cfg, TODAY)["html"]
     base = str(C.get(cfg, "server.public_url")).rstrip("/")
     assert base and f'{base}/review"' in html and "/#review" not in html
-    clicks = []
-    Scheduler(cfg, conn, push=lambda cfg, title, body, click=None, **k: clicks.append(click))._review_push(cfg, date(2026, 11, 1), {})
-    assert clicks and clicks[0].endswith("/review")
+    paths = []                                    # the notification's link is built on each device's own origin (app_push.payload)
+    Scheduler(cfg, conn, device_push=lambda c, cf, n: paths.append(n["path"]))._review_push(cfg, date(2026, 11, 1), {})
+    assert paths == ["/review"]
