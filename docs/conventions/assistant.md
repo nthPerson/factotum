@@ -550,7 +550,9 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
   `target_twice`, one not open `target_closed`; all or nothing. It changes nothing and stages nothing: it writes `aloud_turns.target_json =
   {"session", "seq", "tasks"}` on THIS turn's own row (only while NULL) and answers `{"status": "fixed", "tasks": [ids]}`, numbers only, which
   `ALOUD_RECORDS` notes as seen and records as no read. Its refusals are tool errors told to the model (`ASSISTANT_SAID`: `target_read`,
-  `one_target`, `target_bad`, `target_noname`, `target_which`, `target_closed`, `target_twice`, `target_off`), never spoken. **After others'
+  `one_target`, `target_bad`, `target_noname`, `target_which`, `target_closed`, `target_twice`, `target_off`, and from the fix round after the
+  security review `target_unclear`, the sentence may have been the app's own voice, and `target_unsaid`, a number his sentence does not say),
+  never spoken. **After others'
   words**, `assistant_edit` takes the call only when every entry is a `task` that is either in this turn's fixed record (`_fixed_of`: exactly
   that shape, this session and this seq, one to three distinct whole numbers; anything else is nothing fixed) or whose number this turn's
   sentence says when that sentence is clear of the app's voice; still no `planned_on`, at most three, never by `name`. A fixed task counts only
@@ -570,6 +572,8 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
   (`::test_the_owners_sentence_by_name_is_fixed_then_changed_after_reading`, `::test_a_target_after_any_read_of_the_talk_is_refused`,
   `::test_a_target_in_one_turn_does_not_open_the_next`, `::test_a_malformed_or_hand_edited_record_fails_closed`,
   `::test_the_rule_for_a_sentence_clear_of_the_app`, `::test_a_spoken_number_under_the_window_or_with_unknown_timing_does_not_count`,
-  `::test_a_fresh_sessions_first_spoken_sentence_counts`, `::test_typed_counts_whatever_came_before`); pins moved on purpose in
+  `::test_a_fresh_sessions_first_spoken_sentence_counts`, `::test_typed_counts_whatever_came_before`,
+  `::test_a_target_from_a_sentence_not_clear_of_the_app_fixes_nothing`, `::test_a_number_entry_counts_only_when_his_sentence_says_it`,
+  `::test_an_unreadable_mark_refuses_the_target`); pins moved on purpose in
   `tests/test_assistant_edit.py`, `test_holding_cards.py`, `test_aloud_session.py`, `test_handoff_draft.py`, `test_handoff_surfaces.py`,
   `test_stats_voice_model.py`, `test_lookups.py` and `test_mcp_aloud.py`.

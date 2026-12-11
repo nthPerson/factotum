@@ -3692,7 +3692,7 @@ runs on the new table and columns and reads none of them (nothing in it reads `t
 reminders go where its "Send reminders to" says, which is ntfy when that key is absent: set it to The app in Settings → Notifications if ntfy was given up meanwhile. A live session ends at the restart.
 
 **FOR THE OWNER, after the deploy.**
-1. **Upload the rebuilt ops skill.** Its zip in `dist/skills/` is rebuilt by the lead; upload it again under Settings → Capabilities → Skills in claude.ai / Claude Desktop (§14: "After a deploy that changes `skills/`").
+1. **Upload the rebuilt ops skill.** Its zip in `dist/skills/` is rebuilt by the lead; upload it again under Settings → Capabilities → Skills in claude.ai / Claude Desktop (§14: "After a deploy that changes `skills/`"); its version line is 2026-12-11.
 2. **Optional, on each of his three machines: install the hand-off wrapper again** (§26, step 1: copy the repository's `tools/factotum-handoff` to `~/.local/bin/factotum-handoff`). Its version stays "2"; until a machine has the new copy it keeps the old behaviour (a `systemd-run` that passes its bound is still said as "It did not start. Nothing ran.").
 3. **Optional: delete what ntfy left.** In `config/factotum.yaml`: the `notify.ntfy:` block (`enabled`, `server`, `topic`, `tap_opens_app`) and a `notify.provider:` line; in `.env`: `NTFY_TOKEN`; the ntfy app on the phone. Settings rows of `notify.provider`, `notify.ntfy.enabled` and `notify.ntfy.topic` stay in the database unread. Nothing needs deleting: Factotum ignores them all.
 

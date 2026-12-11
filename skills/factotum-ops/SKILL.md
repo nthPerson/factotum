@@ -3,7 +3,7 @@ name: factotum-ops
 description: Operate and troubleshoot the Factotum service (the task system that replaced plaud-sync) — the systemd unit, the scheduler and its sweeps (mail, Canvas, calendar, Notion mirror, links), the morning brief and planner, ripples and filing, reminders through the app's own notifications, the Plaud trigger, headless Claude runs and their cost, config keys and secrets, the Log tab. Use for "is Factotum running", "why didn't the brief arrive", "the reminder didn't fire", "what did the planner do", restarting after a deploy, checking a connector, and adjusting intervals or budgets.
 ---
 
-<!-- skill-version: 2026-11-28 -->
+<!-- skill-version: 2026-12-11 -->
 
 # Factotum — ops
 

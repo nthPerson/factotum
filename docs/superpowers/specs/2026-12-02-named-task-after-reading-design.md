@@ -159,8 +159,9 @@ project's trailer).
 ## 7. The target fixed before reading, and the app's own voice (2026-12-11)
 
 Ordered by the owner on 2026-12-10, closing section 3's two open points ((a) naming a task by its name after reading, (b)
-the app's own voice). Built on branch `bl-gate`, merged into `backlog-dec`; reviewed by an automatic security review and
-one fix round.
+the app's own voice). Built on branch `bl-gate`, merged into `backlog-dec`; one independent security review (verdict: ship
+after fixes) found two things, both fixed in one round: F1, the target itself was not held to the voice rule, and F2, a
+number Factotum had merely given the model could be fixed without his saying it.
 
 **The rule, as built.**
 
@@ -176,7 +177,8 @@ one fix round.
    (`review_mcp._name_words`, `_find_named`): none, more than one, a task twice or a task not open refuses the whole call.
    It changes nothing and stages nothing; it writes the ids on THIS turn's own row, `aloud_turns.target_json =
    {"session", "seq", "tasks"}` (only while NULL: one call a turn), and answers the numbers only. Its refusals are told to
-   the model, never spoken.
+   the model, never spoken (after the fix round also `target_unclear`, the sentence may have been the app's own voice, and
+   `target_unsaid`, a number his sentence does not say).
 2. **After others' words, a fixed task counts only in its own turn.** `assistant_edit` takes the call when every entry is a
    `task` that `_fixed_of` reads from this turn's own record (exactly that shape, this session, this seq, one to three
    distinct whole numbers; anything else is nothing fixed), or whose number this turn's sentence says when that sentence is
