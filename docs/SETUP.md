@@ -3696,6 +3696,51 @@ reminders go where its "Send reminders to" says, which is ntfy when that key is 
 2. **Optional, on each of his three machines: install the hand-off wrapper again** (§26, step 1: copy the repository's `tools/factotum-handoff` to `~/.local/bin/factotum-handoff`). Its version stays "2"; until a machine has the new copy it keeps the old behaviour (a `systemd-run` that passes its bound is still said as "It did not start. Nothing ran.").
 3. **Optional: delete what ntfy left.** In `config/factotum.yaml`: the `notify.ntfy:` block (`enabled`, `server`, `topic`, `tap_opens_app`) and a `notify.provider:` line; in `.env`: `NTFY_TOKEN`; the ntfy app on the phone. Settings rows of `notify.provider`, `notify.ntfy.enabled` and `notify.ntfy.topic` stay in the database unread. Nothing needs deleting: Factotum ignores them all.
 
+**This release: the suggested link that kept coming back (built 2026-12-11, integration branch `link-loop` with the page's branch `link-loop-page` merged in; deployed 2026-12-11 at 21:04 PST as `dc7157f`, at the owner's word).**
+Four fixes and one button, all for a suggested link whose kind is not known. (1) **A ripple's note names the task it is about**
+(`ripple.apply`). (2) **The text detector does not read a ripple's own note** (`suggestions.refs_in`). (3) **Such a suggested link is asked on
+one card**, the card of the task its row lives on (`relations.asks_here`); the badges still show it at both ends. (4) **Keep leaves such a link
+unlinked** and it is not asked again (`review_decide.KEEP_SETTLES`, kind `any` only; a suggested link of a known kind still waits for Link… or
+Not related, because a Keep on one is in Review's recording, which is not re-recorded). (5) **Open on the suggested link's block** shows the
+other task's details inside the card, read-only (`app.js`: `linkTaskToggle`, a peek read, so looking changes nothing on Review). SPEC §4 and
+§8; `docs/conventions/review.md`, `inputs.md`, `page.md`, `voice.md`. **What ships:** code and the page (`app.js`, `app.css`). **No migration**:
+no table, no column, no change to data, `PRAGMA user_version` stays 3. **No new Settings key, no new paid run kind, no skill or prompt
+changed**, so nothing is uploaded again. The page reloads and a live voice session ends at the restart.
+
+**Before the deploy.** The usual checks: no Claude run in flight (`ps -eo pid,args | grep '[c]laude -p'`, ONE look), no live voice session
+(`curl -s http://127.0.0.1:8750/api/aloud | grep -o '"live":null'`), no local hand-off live (`curl -s http://127.0.0.1:8750/api/handoff/live`
+lists none), and a backup through the backup API (the source opened read-only) into `data/backups/`, checked to open at version 3. As seen:
+all three idle; the backup `data/backups/factotum-before-link-loop-20261212T050414Z.db`, opened read-only afterwards at version 3 with
+`integrity_check` ok. **The whole suite on the reviewed commit was not green: 7421 passed, 1 failed, 2 skipped** (`-n 8`, 14 minutes). The one
+failure is `tests/test_aloud_session.py::test_a_question_reads_across_a_clock_that_steps_ahead[-599-True]`, in a file and a module this release
+does not touch; run alone it passed (4 passed); it was not run again. The owner was told both results and said to deploy. The server's branch
+alone, before the page was merged in, was 7416 passed, 2 skipped. The page was looked at on a backup-API copy at 1440 px and at 390 px (the
+block fits, Open and Hide work, no console error), and Keep then Apply all through the page on the copy left Review empty, the suggestion
+dismissed and no link made.
+
+**The deploy.** No migration, so no stop-first rule. The one guarded line of "The deploy, step by step" (the merge pinned to the reviewed
+commit's full SHA, never the branch name, and the restart on ONE guarded line, written out above for "This release: hand-off approval" and
+used as it stands for the release sections since), at the owner's word. As seen: `dc7157f63ff5af886cc9a6387c61ff344aecca56`, fast-forward from
+`e63df39`, the old main PID ended at 21:04:24 PST on 2026-12-11; 12 s later the page answered 200 under a new PID with `NRestarts` one higher
+(1 to 2), `active`, the same PID after 20 s; the journal says "Application startup complete" with no `Traceback`; the database is at version
+3; `/api/review`, `/api/review/pass/now`, `/api/tray`, `/api/aloud`, `/api/voice/guide`, `/api/push`, `/api/settings` and `/` answer 200; the
+served `/static/app.js` and `/static/app.css` are the merged files, byte for byte; and `/api/review` shows the pair that started this on ONE
+card, not two.
+
+**After the deploy** (all GETs; nothing writes):
+
+- `systemctl show -p MainPID -p NRestarts -p ActiveState factotum`: a new PID, `NRestarts` one higher, `active`, the same PID 20 s later; `journalctl -u factotum -n 30 --no-pager`: "Application startup complete" and no `Traceback`.
+- `PRAGMA user_version` is still `3`, and `curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8750<route>` prints `200` for `/api/review`, `/api/review/pass/now`, `/api/tray`, `/api/aloud`, `/api/voice/guide`, `/api/push`, `/api/settings` and `/`.
+- `curl -s http://127.0.0.1:8750/static/app.js | grep -c linkTaskToggle` prints a number above `0` (the page is served at `/static/`, not at `/app.js`).
+- On Review, a card with a suggested link shows Link…, Not related and Open; Open shows the other task and turns into Hide; on a link of no known kind the line under it reads "Keep leaves them unlinked and does not ask again; you can still link them by hand."
+
+**Back out** if something is wrong after the start. ONE step FIRST: no Claude run in flight (`ps -eo pid,args | grep '[c]laude -p'`, one look). THEN the previous commit and a restart: `git -C "$CHECKOUT" status --porcelain` (it
+must print nothing), `git -C "$CHECKOUT" reset --hard e63df39` (the commit the service ran before this release; the record of this release is a documents-only commit above the deployed one and goes with the reset), then end the
+service's main PID on the guarded line. **Nothing is restored**: this release made no table, no column and no setting. A suggested link Keep left unlinked meanwhile is an ordinary `dismissed` verdict that every earlier build
+reads; History's Undo of that batch brings the suggestion back. A ripple's note written meanwhile keeps its heading. A live session ends at the restart.
+
+**FOR THE OWNER, after the deploy.** Nothing to upload or install. His own checks: Open on a suggested link's card on the phone, and Keep on a link of no known kind (the tray shows "not linked to Task-N" beside the Keep; Take back or Undo brings it back).
+
 ## 19. Notifications from the app
 
 Factotum sends reminders, "Task-N is free now", the evening review nudge and the public page's reminder

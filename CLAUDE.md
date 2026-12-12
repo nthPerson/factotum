@@ -41,6 +41,8 @@ One line per feature; the story of each stage is `docs/HISTORY.md`, what each le
   Talk on the Calendar tab** (2026-11-29): `…/2026-11-28-calendar-edit-and-talk-design.md`.
 - **The suggested link's question on Review**, on the card and by voice (2026-11-29): `…/2026-11-29-suggested-link-question-design.md`.
 - **The December backlog round** (2026-12-11): ntfy removed, runs cut by a restart recorded, the target fixed before reading and the app's own voice (`…/2026-12-02-named-task-after-reading-design.md` §7), the rename read-back.
+- **The suggested link that kept coming back** (2026-12-11): asked on one card, Keep leaves a link of no known kind unlinked, Open on its block
+  (`docs/conventions/review.md`; SETUP §18).
 
 ## Before you touch an area, read its conventions
 

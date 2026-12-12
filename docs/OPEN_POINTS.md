@@ -603,7 +603,7 @@ the owner's open questions and the paid checks still to run. Newest stage last.
     `tests/test_aloud_session.py::test_a_failing_hook_never_fails_the_route`, the `GET /api/review` tests of `tests/test_review_followups_tag.py`.
   - The ops skill changed (`skills/factotum-ops/SKILL.md`, ntfy): its zip must be uploaded again (SETUP §18).
 
-## The suggested link that kept coming back (fixed 2026-12-11, branch `link-loop`, the server's part)
+## The suggested link that kept coming back (fixed 2026-12-11, branch `link-loop`; deployed 2026-12-11)
 
 - **A known kind's Keep still leaves its link waiting**: Keep leaves only a kind-`any` suggested link unlinked (`review_decide.KEEP_SETTLES`),
   because a Keep on the goal end of a `part_of` suggestion is step 67 of the golden walk (`tests/golden/review_walk.json`), and Keep settling
@@ -614,3 +614,7 @@ the owner's open questions and the paid checks still to run. Newest stage last.
   the cause's first `from`): the note now names the right task, the card's line may not. Left as it is: outside the four approved fixes.
 - **Notes written before the fix** keep their old heading; the detector no longer reads any ripple note, so they make no new suggestion, but
   a suggestion one already made stays pending until answered.
+- **A clock test failed once in the whole run before this release** (a finding, not fixed):
+  `tests/test_aloud_session.py::test_a_question_reads_across_a_clock_that_steps_ahead[-599-True]` failed in the parallel run on the reviewed
+  commit and passed alone. It reads the real clock twice, 599 s against a limit of 600 s, so a step of the machine's clock between the two
+  reads fails it; neither the test nor `factotum/aloud/` was touched by the release. The fix is to hold the clock still in the test.
