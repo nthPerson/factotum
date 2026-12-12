@@ -737,6 +737,19 @@ def apply(conn: sqlite3.Connection, cfg: dict, b: dict, entries: list[dict], run
     can be staged. A neighbour no longer open is left alone. Every proposal is a Review card
     (`proposal` evidence, `account = 'ripple'`), at most `PROPOSAL_CAP`, never one already waiting. Commits."""
     first = b["from"][0] if b["from"] else None
+    near: dict[int, set[int]] = {}                       # changed task → the tasks one link away from it (read once, when a note needs it)
+
+    def heading(tid: int):
+        """The changed task a note on `tid` names: the first in the run's `from` order that `tid` is one link away
+        from (`_neighbour_links`, a goal's other step included); `first` when none is (2026-12-11: every note named
+        `first`, and the text detector then read it as the owner naming that task)."""
+        for c in b["from"]:
+            if c not in near:
+                near[c] = {nid for nid, _ in _neighbour_links(conn, [c])}
+            if tid in near[c]:
+                return c
+        return first
+
     changes: list[dict] = []
     rewrites: list[int] = []
     noted: list[dict] = []
@@ -785,7 +798,8 @@ def apply(conn: sqlite3.Connection, cfg: dict, b: dict, entries: list[dict], run
                 pass                                         # it only adds an address: the owner decides on Review (design §8.6)
             else:
                 # the note is task text: a reason that named a new address is not written at all
-                said = f"Ripple from Task-{first}: {e['why'] if why == e['why'] else WITHHELD}" if why else f"Ripple from Task-{first}"
+                by = heading(tid)
+                said = f"Ripple from Task-{by}: {e['why'] if why == e['why'] else WITHHELD}" if why else f"Ripple from Task-{by}"
                 note = (f"{why} ({TOO_LONG})" if why else TOO_LONG[0].upper() + TOO_LONG[1:]) if cut else why    # History says why in words
                 changes.append({"task_id": tid, "op": "add_note", "fields": {"text": said}, "note": note})
                 noted.append({"task_id": tid, "why": why_not})

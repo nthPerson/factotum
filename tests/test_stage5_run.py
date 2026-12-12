@@ -308,6 +308,33 @@ def test_a_wrong_shaped_reply_writes_nothing_and_is_set_aside_after_two(conn, cf
     assert [r["ok"] for r in conn.execute("SELECT ok FROM runs WHERE kind = 'ripple'")] == [0, 0]
 
 
+def test_a_note_names_the_changed_task_it_is_linked_to(conn, cfg):
+    """2026-12-11: a run over several changed tasks headed every note with the first of them, so a task linked only to
+    the second read "Ripple from Task-1" and the text detector suggested a link to Task-1. Each note now names the
+    first changed task (in the run's `from` order) that the noted task is one link away from, a goal's other step
+    included; the batch's cause still names the whole run."""
+    for i in (1, 2, 3):
+        mk(conn, i, name=f"Changed {i}")
+    keep = "Form: https://example.edu/form?id=3."
+    for n in (4, 5, 6, 7, 8):
+        mk(conn, n, context=keep)
+    link(conn, 4, 2, "waits_on")                                     # 4 waits on 2 only
+    link(conn, 2, 6, "part_of"); link(conn, 5, 6, "part_of")         # 5 is another step of 2's goal 6
+    link(conn, 7, 3, "waits_on"); link(conn, 7, 2, "waits_on")       # 7 waits on 3 and on 2: 2 comes first in the run
+    link(conn, 8, 3, "waits_on")                                     # 8 waits on 3 only
+    for i in (1, 2, 3):
+        batches.apply(conn, [{"op": "set", "task_id": i, "fields": {"context": f"changed {i}"}}], "ui", TODAY)
+    b = ripple.bundle(conn, cfg, [1, 2, 3], TODAY)
+    assert b["from"] == [1, 2, 3]
+    out = ripple.apply(conn, cfg, b, ripple.parse({"ripples": [entry(n, context="Send it.", why="it moved") for n in (4, 5, 6, 7, 8)]}, b), 1, TODAY)
+    assert sorted(n["task_id"] for n in out["noted"]) == [4, 5, 6, 7, 8]
+    for n in (4, 5, 6, 7):
+        assert get_task(conn, n)["context"].endswith("Ripple from Task-2: it moved"), n
+    assert get_task(conn, 8)["context"].endswith("Ripple from Task-3: it moved")
+    cause = json.loads(conn.execute("SELECT cause_json FROM batches WHERE id = ?", (out["batch_id"],)).fetchone()[0])
+    assert cause["from"] == [1, 2, 3]
+
+
 def test_a_failed_runner_counts_as_an_attempt(conn, cfg, monkeypatch):
     _done_with_two_waiting(conn, cfg)
     monkeypatch.setattr(runner_mod, "run", fake_runner(None))
