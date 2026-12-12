@@ -20,7 +20,7 @@ BASE = "bf6c09d"                     # the page before the suggested link's ques
 TODAY = date(2026, 11, 29)
 BAD = "<b>bold</b> & \"q\" $&"
 FORBIDDEN = {"blocked", "dependency"}
-NEW_FUNCS = ("linkWaysOpen", "linkWaysToggle", "linkWaysReveal", "linkStagedHtml", "linkUnstage", "linkWaiting", "linkAnswered",
+NEW_FUNCS = ("linkWaysOpen", "linkWaysToggle", "linkWaysReveal", "linkStagedHtml", "linkUnstage", "linkKeepCase", "linkAnswered",
              "linkShift", "linkShiftedAt", "linkTaskOpen", "linkTaskButton", "linkTaskToggle", "linkTaskHtml", "keepLinkProv")
 
 
@@ -143,13 +143,17 @@ def _opts(h, suffix=None):
 
 
 T34 = '<span class="code">Task-34</span> Hand in the report'
-# 2026-12-11, on purpose: Keep on a card with a suggested link now settles it as "leave unlinked" (the rule stages e:<E> dismissed beside the
-# Keep), so the words that said Keep leaves it waiting and the card comes back were wrong and were reworded.
+# 2026-12-11, on purpose: Keep on a card with a suggested link of no known kind (`any`) now settles it as "leave unlinked" (the rule stages
+# e:<E> dismissed beside the Keep), so for such a link the words that said Keep leaves it waiting were wrong and were reworded. A link of a
+# known kind (part_of, waits_on, same_as) still waits after Keep, so its words are the old ones, verbatim (KEEP_SETTLES = ("any",) on the server).
 KEEP_LINE = "Keep leaves them unlinked and does not ask again; you can still link them by hand."
+KEEP_LINE_WAITS = "Keep leaves this question open: the card comes back until it is answered."
 HELP_OLD = "Keep = no change; the item will not be asked about again until something changes."
 HELP_NEW = "Keep = no change; this card has a suggested link, and Keep leaves the two tasks unlinked and does not ask again."
+HELP_WAITS = "Keep = no change; this card has a suggested link, and Keep leaves it waiting: the card comes back until you answer it."
 SETTLED = "Link staged · press Apply in the tray to save it"
 KEPT = "Kept · left unlinked, and the suggested link is not asked again"
+KEPT_WAITS = "Kept · the suggested link still waits, so this card comes back after Apply"
 KEPT_ROW = "not linked to Task-{n}"                     # the label of the row the rule's Keep stages per suggestion (e:<E>, dismissed)
 OPEN34 = '<button class="btn small lqopen" data-ltask="9" data-lother="34" aria-expanded="false" aria-label="Open Task-34">Open</button>'
 
@@ -192,7 +196,8 @@ def test_the_block_stands_above_the_decisions():
         i = h.index('class="extra lsug')
         assert i < h.index('id="rv-note"') < h.index('class="rvbar"'), k
         assert h.rindex('class="extra lsug') < h.index('id="rv-note"'), k              # no block after the planner's lines any more
-        assert h.count(KEEP_LINE) == 1 and h.index(KEEP_LINE) < h.index('id="rv-note"'), k
+        line, other = (KEEP_LINE, KEEP_LINE_WAITS) if k == "any" else (KEEP_LINE_WAITS, KEEP_LINE)
+        assert h.count(line) == 1 and h.index(line) < h.index('id="rv-note"') and other not in h, k
         assert '<span class="chip">Suggested link</span>' in h and "— Its text names the other task" in h, k
 
 
@@ -291,7 +296,8 @@ linkWaysToggle('t:12', 10); out.ten = card('two');
 linkWaysToggle('t:12', 9); out.nine = card('two');
 """)
     c, ten, nine = r["closed"], r["ten"], r["nine"]
-    assert c.count('class="extra lsug') == 3 and c.count(KEEP_LINE) == 1
+    assert c.count('class="extra lsug') == 3 and c.count(KEEP_LINE) == 1 and c.count(KEEP_LINE_WAITS) == 1
+    assert c.index(KEEP_LINE) < c.index(KEEP_LINE_WAITS) < c.index('id="rv-note"')       # both cases: the any line first
     assert 'data-lways="9" aria-expanded="false"' in c and 'data-lways="10" aria-expanded="false"' in c
     assert "data-lways=\"11\"" not in c and 'data-opt="link:11"' in c                     # the known kind: Link is one press
     assert "Is this task a step of <span class=\"code\">Task-78</span> Print the slides?" in c
@@ -320,7 +326,7 @@ out.c = card('any_in'); linkUnstage(9); out.left2 = [...staged.keys()];
     for k in ("a", "b"):
         h = r[k]
         assert f"<b>Staged: Task-34 {label}</b>" in h and '<button class="btn small" data-lunstage="9">Remove</button>' in h, k
-        assert "Is this task linked" not in h and _opts(h, ":9") == [] and KEEP_LINE not in h, k
+        assert "Is this task linked" not in h and _opts(h, ":9") == [] and KEEP_LINE not in h and KEEP_LINE_WAITS not in h, k
         assert h.index("data-lunstage") < h.index('id="rv-note"') < h.index('class="rvbar"'), k   # in the question's place, above the decisions
         assert h.count("data-lunstage") == 1, k
         assert HELP_OLD in h, k
@@ -334,13 +340,14 @@ out.c = card('any_in'); linkUnstage(9); out.left2 = [...staged.keys()];
 
 def test_the_help_line_changes_only_on_a_card_with_an_unanswered_suggestion():
     r = _run("""
-out.any = card('any'); out.same = card('same'); out.step = card('step_out'); out.plain = card('plain'); out.bare = card('bare');
+out.any = card('any'); out.same = card('same'); out.step = card('step_out'); out.two = card('two'); out.plain = card('plain'); out.bare = card('bare');
 staged.set('34:l12', { task_id: 34, op: 'link', fields: { kind: 'part_of', other: 12 }, ev: 9, label: 'x' }); out.answered = card('any');
 """)
-    for k in ("any", "same", "step"):
-        assert HELP_NEW in r[k] and HELP_OLD not in r[k], k
+    assert HELP_NEW in r["any"] and HELP_OLD not in r["any"] and HELP_WAITS not in r["any"]
+    for k in ("same", "step", "two"):                                                      # a known kind still waits (two: both cases)
+        assert HELP_WAITS in r[k] and HELP_OLD not in r[k] and HELP_NEW not in r[k], k
     for k in ("plain", "bare", "answered"):
-        assert HELP_OLD in r[k] and HELP_NEW not in r[k], k
+        assert HELP_OLD in r[k] and HELP_NEW not in r[k] and HELP_WAITS not in r[k], k
 
 
 def test_keep_and_a_settling_link_toast_the_new_words():
@@ -354,6 +361,8 @@ const go = async (k, opt, said, state) => {{
 }};
 out.keepLink = await go('any', 'keep', '', 'decided');
 out.keepKnown = await go('step_out', 'keep', '', 'decided');
+out.keepSame = await go('same', 'keep', '', 'decided');
+out.keepBoth = await go('two', 'keep', '', 'decided');
 out.keepPlain = await go('plain', 'keep', '', 'decided');
 out.keepPlainSaid = await go('plain', 'keep', 'server words', 'decided');
 out.settles = await go('any', 'has_step:9', LINK, 'answered');
@@ -364,7 +373,8 @@ out.nopass = await (async () => {{ const e = ENTRY.any; rp.view = pass(e); toast
 staged.set('34:l12', {{ task_id: 34, op: 'link', fields: {{}}, ev: 9, label: 'x' }});
 out.keepAnswered = await go('any', 'keep', '', 'decided');
 """)
-    assert r["keepLink"] == [KEPT] and r["keepKnown"] == [KEPT]
+    assert r["keepLink"] == [KEPT] and r["keepKnown"] == [KEPT_WAITS] and r["keepSame"] == [KEPT_WAITS]
+    assert r["keepBoth"] == [KEPT_WAITS]                                                  # both cases: the card comes back, so it says so
     assert r["keepPlain"] == [] and r["keepPlainSaid"] == ["server words"]                # a card without one: the server's words, as before
     assert r["settles"] == [SETTLED] and r["settlesKnown"] == [SETTLED]
     assert r["stays"] == [link] and r["nopass"] == [link]                                 # not settled (or not known): today's words
@@ -404,6 +414,7 @@ def test_the_words_are_the_servers_and_pass_the_forbidden_lists():
         assert w[n] == P.WORDS["way_" + n], n
     assert (w["link"], w["linkMore"], w["notRelated"]) == (P.WORDS["link"], P.WORDS["link_more"], P.WORDS["not_related"])
     assert w["settled"] == SETTLED and w["kept"] == KEPT and w["keepLine"] == KEEP_LINE and w["keepHelp"] == HELP_NEW
+    assert (w["keptWaits"], w["keepLineWaits"], w["keepHelpWaits"]) == (KEPT_WAITS, KEEP_LINE_WAITS, HELP_WAITS)
     assert w["settled"].startswith(review_decide.SAID["link"].split(" · ")[0])
     for v in w.values():
         assert not any(f in v.lower() for f in FORBIDDEN), v
@@ -585,7 +596,7 @@ def test_keep_stages_the_leave_unlinked_rows_at_the_click_and_the_staged_line_re
     r = _run("""
 const e = ENTRY.two; rp.view = pass(e, ENTRY.next);
 let release; const held = new Promise(ok => { release = ok; });
-answer = () => held.then(() => ({ keys: ['12', 'e:9', 'e:10', 'e:11'], said: '', tray: null, pass: pass(ENTRY.next) }));
+answer = () => held.then(() => ({ keys: ['12', 'e:9', 'e:10'], said: '', tray: null, pass: pass(ENTRY.next) }));
 const pr = reviewRun('keep'); await settle();
 out.flight = [...staged].map(([k, v]) => [k, v.op, v.fields, v.label, !!v.local]);
 out.flightCard = taskItemHtml(e, pass(e));
@@ -597,22 +608,28 @@ rp.view = pass(ENTRY.any, ENTRY.next);
 answer = () => ({ keys: ['12'], said: '', tray: null, pass: pass(ENTRY.next) });
 const p2 = reviewRun('keep'); out.answered = [...staged.keys()]; await p2; await settle(); staged.clear();
 rp.view = pass(ENTRY.plain, ENTRY.next); const p3 = reviewRun('keep'); out.plain = [...staged.keys()]; await p3; await settle(); staged.clear();
+for (const k of ['step_out', 'wait_in', 'same']) { rp.view = pass(ENTRY[k], ENTRY.next); const p = reviewRun('keep'); out['known_' + k] = [...staged.keys()]; await p; await settle(); staged.clear(); }
+rp.view = pass(ENTRY.any, ENTRY.next); const p4 = reviewRun('keep'); out.onlyAny = [...staged.keys()]; await p4; await settle(); staged.clear();
 staged.set(12, { task_id: 12, op: 'keep', fields: {}, label: 'kept' });
 staged.set('e:9', { task_id: 12, op: 'judge_evidence', fields: { evidence_id: 9, verdict: 'dismissed' }, label: 'not linked to Task-34' });
 out.server = taskItemHtml(ENTRY.any, pass(ENTRY.any));
 out.word = LINK_WORD.keptRow;
 """)
     f = r["flight"]
-    assert [str(k) for k, *_ in f] == ["12", "e:9", "e:10", "e:11"]
-    for (k, op, fields, label, local), (E, N) in zip(f[1:], ((9, 34), (10, 56), (11, 78))):
+    assert [str(k) for k, *_ in f] == ["12", "e:9", "e:10"]                               # kind any only: the part_of one (11) still waits
+    for (k, op, fields, label, local), (E, N) in zip(f[1:], ((9, 34), (10, 56))):
         assert (k, op, fields, label, local) == (f"e:{E}", "judge_evidence", {"evidence_id": E, "verdict": "dismissed"}, f"not linked to Task-{N}", True)
     assert r["word"] == KEPT_ROW
     fc = r["flightCard"]
-    assert fc.count("Staged · staging…") == 3 and "Is this task linked" not in fc and "lqopen" not in fc
+    assert fc.count("Staged · staging…") == 2 and "Is this task linked" not in fc
+    assert "Is this task a step of <span class=\"code\">Task-78</span> Print the slides?" in fc and fc.count("lqopen") == 1
     assert r["post"] == [{"key": "t:12", "option": "keep", "args": {}, "device": "dev"}]   # the press is the rule's Keep alone
-    assert r["toasts"] == [KEPT]
+    assert r["toasts"] == [KEPT_WAITS]                                                    # the part_of link still waits: the card comes back
     assert [str(k) for k in r["answered"]] == ["34:l12", "12"]                              # a link already answered gets no row
     assert [str(k) for k in r["plain"]] == ["12"]
+    for k in ("step_out", "wait_in", "same"):
+        assert [str(x) for x in r["known_" + k]] == ["12"], k                              # a known kind: Keep as before, nothing for the link
+    assert [str(x) for x in r["onlyAny"]] == ["12", "e:9"]
     s = r["server"]
     assert "<b>Staged: Task-12 not linked to Task-34</b>" in s and 'data-lunstage="9">Remove</button>' in s
     assert "not related" not in s.lower() and HELP_OLD in s                                 # nothing says the two were judged Not related
@@ -624,8 +641,8 @@ def test_the_new_words_pass_the_forbidden_lists():
     assert (w["open"], w["hide"], w["openName"], w["hideName"]) == ("Open", "Hide", "Open Task-{n}", "Hide Task-{n}")
     for v in w.values():
         assert not any(f in v.lower() for f in FORBIDDEN), v
-        assert "waits" not in v.lower() or v in (w["waits"], w["frees"], w["qWaitOut"], w["qWaitIn"]), v
-        assert "comes back" not in v.lower(), v
+        assert "waits" not in v.lower() or v in (w["waits"], w["frees"], w["keptWaits"]), v      # a way, or a known kind's Keep
+        assert "comes back" not in v.lower() or v in (w["keepLineWaits"], w["keepHelpWaits"], w["keptWaits"]), v   # only a known kind's words
 
 
 def test_the_css_lays_out_open_and_the_task():

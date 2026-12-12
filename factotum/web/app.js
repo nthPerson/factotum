@@ -3260,7 +3260,8 @@
     if (text) args.note = text;
     // Shut before the decision is staged: what is drawn next must not open with this one's Later menu.
     ui.laterOpen = false; ui.datePick = false; delete ui.rvNotes[key];      // only this item's note: one typed on another stays with it
-    const said = id === 'keep' && linkWaiting(item) ? r => r.said || LINK_WORD.kept : undefined;      // Keep leaves a suggested link unlinked: say so
+    const kc = linkKeepCase(item), kw = kc.known ? LINK_WORD.keptWaits : kc.any ? LINK_WORD.kept : '';
+    const said = id === 'keep' && kw ? r => r.said || kw : undefined;      // Keep on a suggested link: unlinked (no known kind) or still waiting: say which
     const prov = [[tid, decisionProv(tid, kind, args.until)]].concat(id === 'keep' ? keepLinkProv(item, tid) : []);      // and the rule's e:<E> rows (2026-12-11)
     passAhead();
     return decideOn(key, opt, args, { prov, said });
@@ -3444,13 +3445,14 @@
   }
   const suggestionKeep = (s, card) => s.keep != null ? s.keep : defaultKeep(card, s.other);
   // The suggested link's question on Review (2026-11-29): the page's words; Link, Link…, Not related and the five ways are the server's (review_pass.WORDS).
-  const LINK_WORD = { chip: 'Suggested link', qAny: 'Is this task linked to {T}?', qStepOut: 'Is this task a step of {T}?', qStepIn: 'Is {T} a step of this task?', qWaitOut: 'Does this task wait on {T}?', qWaitIn: 'Does {T} wait on this task?', link: 'Link', linkMore: 'Link…', notRelated: 'Not related', qWays: 'How are they linked?', step: 'This task is a step of Task-{n}', has_step: 'Task-{n} is a step of this task', waits: 'This task waits on Task-{n}', frees: 'Task-{n} waits on this task', same: 'They are the same task (merge)', keepLine: 'Keep leaves them unlinked and does not ask again; you can still link them by hand.', keepHelp: 'Keep = no change; this card has a suggested link, and Keep leaves the two tasks unlinked and does not ask again.', staged: 'Staged: {what}', staging: 'Staged · staging…', remove: 'Remove', settled: 'Link staged · press Apply in the tray to save it', kept: 'Kept · left unlinked, and the suggested link is not asked again', keptRow: 'not linked to Task-{n}', open: 'Open', hide: 'Hide', openName: 'Open Task-{n}', hideName: 'Hide Task-{n}', loading: 'Loading Task-{n}…', failed: 'Could not load Task-{n} ({why}).' };
+  const LINK_WORD = { chip: 'Suggested link', qAny: 'Is this task linked to {T}?', qStepOut: 'Is this task a step of {T}?', qStepIn: 'Is {T} a step of this task?', qWaitOut: 'Does this task wait on {T}?', qWaitIn: 'Does {T} wait on this task?', link: 'Link', linkMore: 'Link…', notRelated: 'Not related', qWays: 'How are they linked?', step: 'This task is a step of Task-{n}', has_step: 'Task-{n} is a step of this task', waits: 'This task waits on Task-{n}', frees: 'Task-{n} waits on this task', same: 'They are the same task (merge)', keepLine: 'Keep leaves them unlinked and does not ask again; you can still link them by hand.', keepHelp: 'Keep = no change; this card has a suggested link, and Keep leaves the two tasks unlinked and does not ask again.', staged: 'Staged: {what}', staging: 'Staged · staging…', remove: 'Remove', settled: 'Link staged · press Apply in the tray to save it', kept: 'Kept · left unlinked, and the suggested link is not asked again', keepLineWaits: 'Keep leaves this question open: the card comes back until it is answered.', keepHelpWaits: 'Keep = no change; this card has a suggested link, and Keep leaves it waiting: the card comes back until you answer it.', keptWaits: 'Kept · the suggested link still waits, so this card comes back after Apply', keptRow: 'not linked to Task-{n}', open: 'Open', hide: 'Hide', openName: 'Open Task-{n}', hideName: 'Hide Task-{n}', loading: 'Loading Task-{n}…', failed: 'Could not load Task-{n} ({why}).' };
   const LINK_WAYS = ['step', 'has_step', 'waits', 'frees', 'same'];      // a kind-any suggestion's ways, in review_pass.WAYS's order
   // A suggested link on the card, above the note box and the decisions (2026-11-29): one block per suggestion the tray does not answer, its
   // question a sentence naming both tasks ("this task" is the card's own), then Link (one press) and Not related. When the kind is not known,
   // Link… is a page toggle (data-lways: wired in wire(), no Review option, no press) that opens the five ways, each the server's option. A same_as
   // block is drawn as before. Every block has Open (2026-12-11, linkTaskButton): the other task's details drawn under it, read only. Under the
-  // blocks, once, what Keep does to the question (since 2026-12-11 it leaves them unlinked). One answered in the tray is drawn by linkStagedHtml.
+  // blocks, once per case, what Keep does to the question (linkKeepCase, 2026-12-11): a link of no known kind is left unlinked, one of a known
+  // kind still waits; both lines when the card holds both, the first one first. One answered in the tray is drawn by linkStagedHtml.
   function linkSuggestionsHtml(item, key) {
     const card = item.task.id, W = LINK_WORD;
     const open = (item.link_suggestions || []).filter(s => !suggestionStaged(s.evidence_id));
@@ -3466,7 +3468,8 @@
       const list = ways ? `<div class="lqways" role="group" aria-label="${esc(W.qWays)}"><p class="hint">${esc(W.qWays)}</p>${LINK_WAYS.map(n => btn(n, W[n].replace('{n}', () => String(+N)))).join('')}</div>` : '';
       return `<div class="extra lsug lq"><div class="lqhead"><span class="chip">${esc(W.chip)}</span>${hint}</div><p class="lqq">${q}</p><div class="lqtop">${top}${btn('not', W.notRelated)}${linkTaskButton(s, look)}</div>${list}${task}</div>`;
     });
-    return blocks.join('') + (open.length ? `<p class="hint lqkeep">${esc(W.keepLine)}</p>` : '');
+    const c = linkKeepCase(item), line = w => `<p class="hint lqkeep">${esc(w)}</p>`;
+    return blocks.join('') + (c.any ? line(W.keepLine) : '') + (c.known ? line(W.keepLineWaits) : '');
   }
   // Open on a suggested link (2026-12-11, the owner's request): a real button naming the other task by number ("Open Task-34"; its name, which
   // may be a stranger's words, is never in an attribute), aria-expanded, no data-opt (no Review option: nothing is sent or staged, Review aloud
@@ -3509,16 +3512,20 @@
     return `<div class="details lqtask" data-lqtask="${n}"><div class="dgrid"><div class="dcol">${whereHtml(d)}<div class="lqasync">${reads(detailAsyncHtml(+id, true))}</div>${factsHtml(d)}</div>
       <div class="dcol">${reads(historyHtml(+id))}</div></div></div>`;
   }
-  // Keep on a card with suggested links (2026-12-11): the rule's Keep also stages, for each suggestion shown that the tray does not answer, a
-  // row under e:<E> (judge_evidence, dismissed, "not linked to Task-N"), deciding the item, so the two stay unlinked and it is not asked again.
-  // These are those rows, drawn at the click (reviewRun's Keep) until the server's own replace them (decideOn's answer).
+  // Keep on a card with suggested links (2026-12-11): the rule's Keep also stages, for each suggestion of no known kind (`any`; the server's
+  // KEEP_SETTLES) that the tray does not answer, a row under e:<E> (judge_evidence, dismissed, "not linked to Task-N"), deciding the item, so
+  // the two stay unlinked and it is not asked again; a part_of, waits_on or same_as one gets nothing and still waits. These are those rows,
+  // drawn at the click (reviewRun's Keep) until the server's own replace them (decideOn's answer).
   function keepLinkProv(item, tid) {
-    return ((item && item.link_suggestions) || []).filter(s => !suggestionStaged(s.evidence_id))
+    return ((item && item.link_suggestions) || []).filter(s => s.kind === 'any' && !suggestionStaged(s.evidence_id))
       .map(s => ['e:' + s.evidence_id, { task_id: tid, op: 'judge_evidence', fields: { evidence_id: +s.evidence_id, verdict: 'dismissed' }, label: LINK_WORD.keptRow.replace('{n}', () => String(+s.other)) }]);
   }
-  // Whether the card has a suggested link the tray does not answer: its help line and Keep's toast say that Keep leaves it unlinked.
-  function linkWaiting(item) {
-    return ((item && item.link_suggestions) || []).some(s => !suggestionStaged(s.evidence_id));
+  // Which of the two cases a card is in, for the suggested links the tray does not answer (2026-12-11): `any`, one of no known kind (Keep leaves
+  // it unlinked and does not ask again), `known`, one of a known kind (Keep leaves it waiting and the card comes back). The lines under the
+  // blocks say each case; the help line and Keep's toast say the known kind's words whenever there is one, since that card does come back.
+  function linkKeepCase(item) {
+    const open = ((item && item.link_suggestions) || []).filter(s => !suggestionStaged(s.evidence_id));
+    return { any: open.some(s => s.kind === 'any'), known: open.some(s => s.kind !== 'any') };
   }
   // A suggested link the tray answers, on either task's card, in the question's place (above the note box and the decisions): the row staged
   // for it (a link on this task or on the other, a merge, or Not related) with its task in front, as the tray's line reads it, and Remove
@@ -7251,7 +7258,7 @@
         ${reviewPlaceHtml(x.id)}
         ${sayHtml(entry)}
       </div>
-      <div class="note">Next leaves an item undecided: it comes round again after the last, and is in Review next time. ${linkWaiting(it) ? esc(LINK_WORD.keepHelp) : 'Keep = no change; the item will not be asked about again until something changes.'} Later = hidden until the date you pick, then back in Review and Today. Decisions stage into the tray; Apply writes them all at once.</div></div>`;
+      <div class="note">Next leaves an item undecided: it comes round again after the last, and is in Review next time. ${linkKeepCase(it).known ? esc(LINK_WORD.keepHelpWaits) : linkKeepCase(it).any ? esc(LINK_WORD.keepHelp) : 'Keep = no change; the item will not be asked about again until something changes.'} Later = hidden until the date you pick, then back in Review and Today. Decisions stage into the tray; Apply writes them all at once.</div></div>`;
   }
   // A group of alike new tasks (2d): where they came from, one row per task (its chips; Done, Drop, Later, Open; a task
   // decided by itself shows its decision with Undo), the suggested answer, and in the bar Keep all (or Keep the other n)
