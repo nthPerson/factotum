@@ -112,6 +112,33 @@ def test_hostile_text_is_read_within_bounds():
     assert time.monotonic() - t0 < 1.0 and len(refs) <= suggestions.MAX_REFS
 
 
+RIPPLE_NOTES = [
+    "2026-11-01: Ripple from Task-20: Task-30 is done, so this can go after Task-40",     # the heading and the model's words
+    "2026-11-01: Ripple from Task-20",                                                    # a note with no reason
+    "2026-11-01: Ripple from Task-20: its reason named an address this task did not have, so it is left out",
+    "2026-11-01: ripple from task-20: see Task-30",                                       # any case
+]
+
+
+def test_a_ripples_own_note_is_not_read_as_the_owners_reference():
+    """2026-12-11: the dated line `ripple.apply` writes ("Ripple from Task-N", with or without a reason) is a ripple's note,
+    not the owner's words: neither its heading's task nor a task the model's reason names is a reference. The owner's own
+    lines beside it are read exactly as before."""
+    for note in RIPPLE_NOTES:
+        assert suggestions.refs_in(note, 10) == [], note
+        assert suggestions.refs_in(f"After Task-50.\n{note}\nSee Task-60.", 10) == [("waits_on", 50), ("any", 60)], note
+    for text, want in CASES:                                                           # the owner's lines: as before
+        assert suggestions.refs_in(text, 10) == want, text
+    assert suggestions.refs_in("Ripple from Task-20 said so", 10) == [("any", 20)]      # undated: the owner's words
+    assert suggestions.refs_in("Talk about the ripple from Task-20", 10) == [("any", 20)]
+
+
+def test_a_task_whose_text_holds_only_a_ripple_note_gets_no_suggestion(conn):
+    mk(conn, 10, context="2026-11-01: Ripple from Task-20: Task-30 moved, see Task-30"); mk(conn, 20); mk(conn, 30)
+    assert suggestions.text_refs(conn) == []
+    assert suggestions.sweep(conn, TODAY)["written"] == {} and _sugg(conn) == []
+
+
 def _item(key, name, due):
     return {"key": key, "type": "assignment", "name": name, "title": name, "project": "COMPE 510", "area": "Academics", "context": "",
             "due": due, "effort": "M", "state": None, "dismissed": False, "url": None, "points": None}

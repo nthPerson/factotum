@@ -174,6 +174,9 @@ _LINES, _LINE_CAP, _LOOKBACK = 200, 600, 60     # lines read, characters per lin
 _REF = re.compile(r"\btask-(\d{1,7})\b", re.I)
 _LABEL = re.compile(r"\b(?:sub-?tasks?|steps)\s{0,2}:")
 _SEP = r"[\s:,(-]{0,6}$"                        # all that may stand between a cue and the reference
+# A ripple's own note (`ripple.apply` through `add_note`: "YYYY-MM-DD: Ripple from Task-N", a reason or not): a model's
+# words, never the owner's, so the line names no task (2026-12-11). Matched on the casefolded line, at its start.
+_RIPPLE_NOTE = re.compile(r"\s{0,8}\d{4}-\d{2}-\d{2}:\s{0,3}ripple\s{1,3}from\s{1,3}task-\d{1,7}\b")
 # The words just before a reference, per word refs_in returns. "blocked on / by" is one phrase, so a
 # shorter word inside it never wins over it. These patterns are the only place the word appears.
 _CUES = {
@@ -204,11 +207,14 @@ def refs_in(text: str, self_id: int) -> list[tuple[str, int]]:
     `frees` (N waits on this) or `any`. The word comes from the cue just before the reference on its
     line, else a "Sub-tasks:" / "Steps:" label earlier on the line makes it `goal_of`. Reads a capped
     slice through bounded patterns (text written by anyone), at most MAX_REFS, never `self_id`, and
-    one entry per N (the first wins)."""
+    one entry per N (the first wins). A ripple's dated note (`_RIPPLE_NOTE`) yields nothing: neither the
+    task its heading names nor any task its reason names."""
     out: list[tuple[str, int]] = []
     seen = {self_id}
     for line in str(text or "")[:TEXT_CAP].split("\n")[:_LINES]:
         line = line[:_LINE_CAP].casefold()
+        if _RIPPLE_NOTE.match(line):
+            continue
         label = _LABEL.search(line)
         label_end = label.end() if label else None
         for m in _REF.finditer(line):
