@@ -3741,6 +3741,20 @@ reads; History's Undo of that batch brings the suggestion back. A ripple's note 
 
 **FOR THE OWNER, after the deploy.** Nothing to upload or install. His own checks: Open on a suggested link's card on the phone, and Keep on a link of no known kind (the tray shows "not linked to Task-N" beside the Keep; Take back or Undo brings it back).
 
+**A second release the same day: the card's own line (built 2026-12-11, branch `linked-changed`; deployed 2026-12-11 at 21:25 PST as `ed29415`, at the owner's order).**
+Review's "A linked task changed (Task-N)" and the "Since you last looked" block name the changed tasks the card's task is one link away
+from, read from the links when the card is read, and the whole run when none is (`relations.annotate`, `relations.one_link_away`,
+`ripple.since`; `docs/conventions/inputs.md`). **What ships:** code only; the page is unchanged. **No migration, nothing stored**, no
+Settings key, no paid run kind, no skill or prompt changed. The checks before, the guarded line, the after-checks and the back-out are the
+ones of the release above (back out to `dde5ef2`, the commit the service ran before this one; to `e63df39` for both). As seen: the whole
+suite on the reviewed commit 7425 passed, 2 skipped (`-n 8`, 13 minutes; the clock test of the release above passed this time, and stays an
+open point); on a backup-API copy with its seen stamps cleared, the one card of a run over three changed tasks named the task it is linked
+to and no longer the run's first, and every card of a run over one task read as before; no Claude run in flight, no live voice session, no
+hand-off live; the backup `data/backups/factotum-before-linked-changed-20261212T052455Z.db`, version 3, `integrity_check` ok; the guarded
+line pinned to `ed2941513115ed087fb789a5f7bace92833e3d3d`, fast-forward from `dde5ef2`, the old main PID ended at 21:25:03 PST; 11 s later
+the page answered 200 under a new PID with `NRestarts` one higher (2 to 3), `active`, the same PID after 20 s; "Application startup
+complete", no `Traceback`; version 3; the eight routes 200; the served `app.js` unchanged.
+
 ## 19. Notifications from the app
 
 Factotum sends reminders, "Task-N is free now", the evening review nudge and the public page's reminder
