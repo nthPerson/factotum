@@ -171,9 +171,10 @@ SAID = {
     "which_kind": "Which kind was it? You can say {kinds}.", "q_tag": "say {answer}", "another_kind": "another kind of work",
     "kind_it_was": "the kind it was",          # 1t's fix pass: what he can say at a tag question naming kinds, in "You can say …"
     # the suggested link's question (2026-11-29): "link it" on a link whose kind is not known; {ways} are the item's own option
-    # words (spoken.TEMPLATES' `o_` ways); Keep on a card whose suggested link is still unanswered
+    # words (spoken.TEMPLATES' `o_` ways); Keep on a card whose suggested link of no known kind is still unanswered, which
+    # Keep leaves unlinked (2026-12-11, the owner's decision: it was "Kept. The suggested link still waits, so it comes back.")
     "which_way": "Which way? You can say: {ways}.",
-    "kept_link": "Kept. The suggested link still waits, so it comes back.",
+    "kept_unlinked": "Kept, and not linked to the other task.",
     # calendar edit and Talk (2026-11-28, design §5.5, O10, L9, L10): changes staged on named tasks (`edit_many`, Assist mode's
     # `assistant_edit`); {name} is a task's name as a list line says it, {parts} `_claude_words`' words, {n} and {day} the server's
     "many_staged": "Staged for {n} tasks.", "many_one": "{name}: {parts}.", "many_more": "And {n} more, in the tray.",
@@ -469,10 +470,11 @@ def _which_way(e: dict, eid: int) -> str:
     return SAID["which_way"].format(ways=ws[0] if len(ws) == 1 else ", ".join(ws[:-1]) + ", or " + ws[-1] if ws else "")
 
 
-def _link_waits(e: dict, steps) -> bool:
-    """Whether the item still holds a suggested link of no known kind that nothing answers: one whose answers are offered
-    unstaged, and that none of `steps` answers. Only such a link: Keep on a card with a known kind's link is said as before
-    (the walk's recording holds one, tests/golden/review_walk.json)."""
+def _keep_unlinks(e: dict, steps) -> bool:
+    """Whether the item holds a suggested link of no known kind that nothing answers: one whose answers are offered
+    unstaged, and that none of `steps` answers; Keep leaves such a link unlinked (`review_decide.KEEP_SETTLES`, 2026-12-11).
+    Only such a link: Keep on a card with a known kind's link is said as before (the walk's recording holds one,
+    tests/golden/review_walk.json)."""
     said = {r for st in steps or [] for _, _, r in [str(st).partition(":")] if r.isdigit()}
     for o in (e or {}).get("options") or []:
         n, _, r = str(o.get("id") or "").partition(":")
@@ -1467,9 +1469,9 @@ def decide(ctx, args: dict) -> dict:
         said = _keep_all_said(e, excepts, und, today)
     elif way:                                                    # a way of a kind-any suggestion: said back with its direction
         said = " ".join(x for x in (_phrases_join([p for _, _, p in bes]), way) if x)
-    elif "keep" in steps and e.get("kind") == "task" and _link_waits(e, steps):     # Keep leaves a link of no known kind waiting: said so
+    elif "keep" in steps and e.get("kind") == "task" and _keep_unlinks(e, steps):   # Keep leaves a link of no known kind unlinked: said so
         said = " ".join(x for x in (_phrases_join([p for _, _, p in bes] + [_step_phrase(e, st, dargs, today) for st in steps if st != "keep"]),
-                                    SAID["kept_link"]) if x)
+                                    SAID["kept_unlinked"]) if x)
     else:
         said = _phrases_join([p for _, _, p in bes] + [_step_phrase(e, st, dargs, today) for st in steps])
         if not decision:

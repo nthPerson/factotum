@@ -197,7 +197,7 @@ def _rule(entry: dict, today: date, names: dict, cfg: dict | None = None) -> tup
     risky = risky_close(t, today, cfg)
 
     if props:                                                      # rule 4: what was proposed, already paid for
-        if sugg:                                                   # a link question too: Keep would leave it, so the owner says
+        if sugg:                                                   # a link question too: Keep would leave it (or, of no known kind, unlink it), so the owner says
             return None, None
         steps = [f"follow:{e['id']}" for e in follows]
         lead = TEXTS["follow_first_many" if len(follows) > 1 else "follow_first"] if follows else ""

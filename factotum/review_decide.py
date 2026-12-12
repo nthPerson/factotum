@@ -34,6 +34,7 @@ LINK_ANSWERS = ("link", "step", "has_step", "waits", "frees", "same", "merge", "
 # A suggested link's ways (2026-11-29): the card's task is a step of / waits on the other (`step`, `waits`), or the
 # other is a step of / waits on the card's task (`has_step`, `frees`: the row is on the other task).
 WAY_KINDS = {"step": "part_of", "waits": "waits_on", "has_step": "part_of", "frees": "waits_on"}
+KEEP_SETTLES = ("any",)                  # the kinds of suggested link Keep leaves unlinked (2026-12-11; the known kinds' Keep is recorded)
 ACCEPT_BESIDE = ("pin_top", "longterm", "add_reminder", "link", "unlink", "merge", "add_note", "set")
 REVIEWS_ONLY = ("keep", "accept", "dismiss", "follow", "not_about") + LINK_ANSWERS   # Review's answers: never with reviews=False
 ONLY_REVIEW = "a conversation's suggestion is decided on Review"                       # refused with reviews=False
@@ -61,6 +62,7 @@ LABELS = {
     "not_about": "not about this mail", "follows": "follows the mail thread", "not_same": "not the same as Task-",
     "not_related": "not related to Task-", "new_task": "new task: ", "no_project": "no project",
     "handoff_seen": "hand-off report seen",          # stage 5: a decision judges a finished hand-off's row
+    "not_linked": "not linked to Task-",              # 2026-12-11: Keep leaves a suggested link unlinked
 }
 
 
@@ -390,7 +392,7 @@ def plan(conn: sqlite3.Connection, cfg: dict, item: dict, option: str, args: dic
     """What `option` on `item` stages, against the tray as `tray.read` returns it ({"rev", "entries": [[key,
     entry, meta], ...]}). A decision (done, drop, keep, later, an accepted done or drop, a card's create or
     dismiss) puts rows that decide the item, judges the item's pending evidence that nothing staged answers yet,
-    and deletes the rows of an earlier decision of the same item that it did not put again; what stands beside
+    (Keep alone, since 2026-12-11) dismisses each kind-`any` suggested link of the item that nothing staged answers yet, and deletes the rows of an earlier decision of the same item that it did not put again; what stands beside
     stays. `undecide` deletes the rows that decide the item. `link` on a same_as suggestion is its merge (as
     suggested). FROM_CHAT_ARGS are honoured as given: only `from_proposal` may supply them, so a caller strips
     them from anything a client sent. Raises Refused and Stale. Reads only.
@@ -468,6 +470,20 @@ def plan(conn: sqlite3.Connection, cfg: dict, item: dict, option: str, args: dic
                 judge(e["id"], tid, "reviewed", LABELS["suggestion_seen"] if e["kind"] == "proposal"
                       else LABELS["handoff_seen"] if e["kind"] == "handoff_finished" else LABELS["thread_seen"], mine)
 
+    def unlinked():
+        """Keep settles each kind-`any` suggested link asked on the card that nothing in the tray answers (no row with its
+        `ev`, no `e:<E>`, this item's earlier decision left out) as left unlinked: Not related's dismissal, deciding the
+        item (the owner's decision, 2026-12-11; before, a kept card came back after every Apply). Only kind `any`
+        (`KEEP_SETTLES`): a known kind's Keep is in the golden walk's recording (step 67), never re-recorded."""
+        if not reviews:
+            return
+        for s in item.get("link_suggestions") or []:
+            E = s["evidence_id"]
+            if s.get("kind") not in KEEP_SETTLES:
+                continue
+            if f"e:{E}" not in T and not any(e.get("ev") == E for e in T.values()):
+                judge(E, tid, "dismissed", LABELS["not_linked"] + str(s["other"]), mine)
+
     if name in ("done", "drop", "keep", "later"):
         text = _note(args)
         closes = name in ("done", "drop")
@@ -496,6 +512,8 @@ def plan(conn: sqlite3.Connection, cfg: dict, item: dict, option: str, args: dic
         if long:
             p.said = SAID["long_note"]
         judges()
+        if name == "keep":                                                  # after the rows the page stages for a Keep
+            unlinked()
         return decided()
 
     if name in ("accept", "dismiss", "follow", "not_about"):

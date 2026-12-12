@@ -100,6 +100,13 @@ LONG = "x" * 301
 D = "t:1"
 
 
+def UNLINK(F):
+    """What Keep stages beside its decision since 2026-12-11: the kind-`any` suggestion left unlinked (Not related's dismissal,
+    deciding the item). The known kinds' suggestions (`s_out`, `s_in`, `s_same`) are left waiting, as before."""
+    return [(f"e:{F['s_any']}", {"task_id": 1, "op": "judge_evidence", "fields": {"evidence_id": F["s_any"], "verdict": "dismissed"},
+                                 "label": "not linked to Task-5"}, D)]
+
+
 def _cases():
     """(id, key, option, args, expected puts as a function of the ids, said)"""
     def t(op, fields, label):
@@ -116,8 +123,10 @@ def _cases():
                                                                 ("1:note", t("add_note", {"text": LONG}, "note “" + "x" * 60 + "…”"), D)] + J(F), R.SAID["long_note"]),
         ("drop", "t:1", "drop", None, lambda F: [("1", t("drop", {}, "dropped"), D)] + J(F), ""),
         ("drop-note", "t:1", "drop", {"note": "No longer asked"}, lambda F: [("1", t("drop", {"outcome": "No longer asked"}, "dropped · “No longer asked”"), D)] + J(F), ""),
-        ("keep", "t:1", "keep", None, lambda F: [("1", t("keep", {}, "kept"), D)] + J(F), ""),
-        ("keep-note", "t:1", "keep", {"note": "Ask Max"}, lambda F: [("1", t("keep", {}, "kept"), D), ("1:note", t("add_note", {"text": "Ask Max"}, "note “Ask Max”"), D)] + J(F), ""),
+        # Keep also leaves the kind-`any` suggestion unlinked (changed on purpose, 2026-12-11, the owner's decision; the page follows)
+        ("keep", "t:1", "keep", None, lambda F: [("1", t("keep", {}, "kept"), D)] + J(F) + UNLINK(F), ""),
+        ("keep-note", "t:1", "keep", {"note": "Ask Max"}, lambda F: [("1", t("keep", {}, "kept"), D), ("1:note", t("add_note", {"text": "Ask Max"}, "note “Ask Max”"), D)]
+         + J(F) + UNLINK(F), ""),
         ("later-tomorrow", "t:1", "later", {"until": "tomorrow"}, lambda F: [later("2026-11-20", "tomorrow")] + J(F), ""),
         ("later-fri", "t:1", "later", {"until": "fri"}, lambda F: [later("2026-11-20", "Friday")] + J(F), ""),
         ("later-nextweek", "t:1", "later", {"until": "nextweek"}, lambda F: [later("2026-11-23", "next week")] + J(F), ""),
@@ -188,7 +197,7 @@ def test_a_decision_judges_every_pending_evidence_except_what_is_already_staged(
     keys = [k for k, _, _ in p.puts]
     assert f"e:{F['thr']}" not in keys                                         # staged beside: already answered
     assert f"e:{F['pin']}" in keys                                             # an earlier decision's judge is judged again
-    assert keys == ["1"] + [k for k, _, _ in J(F, skip=("thr",))]
+    assert keys == ["1"] + [k for k, _, _ in J(F, skip=("thr",))] + [k for k, _, _ in UNLINK(F)]     # + the unlinked suggestion (2026-12-11)
 
 
 def test_later_dates_are_the_pages():
@@ -230,7 +239,7 @@ def test_deciding_again_replaces_the_decision_and_its_note_and_keeps_what_is_bes
     assert rows["1"] == ({"task_id": 1, "op": "keep", "fields": {}, "label": "kept"}, D)
     assert "1:note" not in rows and rows["1:due"][1] is None and rows["1:top"][1] is None
     assert [k for k, _, _ in tray["entries"]][0] == "1"                        # the decision keeps its place
-    assert {k for k, (_, d) in rows.items() if d == D} == {"1"} | {k for k, _, _ in J(F)}
+    assert {k for k, (_, d) in rows.items() if d == D} == {"1"} | {k for k, _, _ in J(F) + UNLINK(F)}     # + the unlinked suggestion (2026-12-11)
 
 
 def test_keep_after_an_accepted_done_turns_its_verdict_into_reviewed(conn, cfg, world):
@@ -249,7 +258,7 @@ def test_undecide_removes_the_rows_that_decide_the_item_and_nothing_else(conn, c
     tray = after(tray, _plan(conn, cfg, "t:1", "keep", {"note": "Ask Max"}, tray))
     tray = after(tray, _plan(conn, cfg, f"s:{F['c_plan']}", "create", None, tray))
     p = _plan(conn, cfg, "t:1", "undecide", None, tray)
-    assert p.puts == [] and set(p.dels) == {"1", "1:note"} | {k for k, _, _ in J(F)}
+    assert p.puts == [] and set(p.dels) == {"1", "1:note"} | {k for k, _, _ in J(F) + UNLINK(F)}     # Keep's unlinked suggestion too (2026-12-11)
     assert [k for k, _, _ in after(tray, p)["entries"]] == ["1:top", f"e:{F['c_plan']}"]
     assert _plan(conn, cfg, "t:2", "undecide", None, tray).dels == []          # nothing decides Task-2
 
@@ -526,7 +535,7 @@ def test_stage_writes_the_plan_and_does_not_commit(conn, cfg, world, tmp_path):
     assert tray.read(conn)["entries"][0][1]["op"] == "keep"
     out = R.stage(conn, cfg, "t:1", "undecide", None, TODAY, origin="page")
     conn.commit()
-    assert tray.read(conn)["entries"] == [] and len(out["removed"]) == 1 + len(TASK_EV)
+    assert tray.read(conn)["entries"] == [] and len(out["removed"]) == 1 + len(TASK_EV) + 1        # + Keep's unlinked suggestion (2026-12-11)
 
 
 def test_stage_from_chat_reads_the_stored_proposal_not_the_page(conn, cfg, world):

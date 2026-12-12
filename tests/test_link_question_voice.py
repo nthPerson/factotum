@@ -35,7 +35,9 @@ NEW_TEMPLATES = {
 UNCHANGED_TEMPLATES = {"o_link_1": "link it", "o_link_n": "link the {nth}", "o_not_related_1": "not related",
                        "o_not_related_n": "the {nth} is not related", "o_same_1": "the same task", "o_same_n": "the {nth} is the same task",
                        "c_step_of": "making it a step of {other}", "c_waits_on": "making it wait on {other}"}
-NEW_SAID = {"which_way": "Which way? You can say: {ways}.", "kept_link": "Kept. The suggested link still waits, so it comes back."}
+# "kept_unlinked" replaced "kept_link" ("Kept. The suggested link still waits, so it comes back.") on purpose: since 2026-12-11
+# Keep leaves a kind-`any` suggested link unlinked (the owner's decision).
+NEW_SAID = {"which_way": "Which way? You can say: {ways}.", "kept_unlinked": "Kept, and not linked to the other task."}
 LINK_SYNONYMS = {
     "link": {"link", "link it", "link them", "link these", "theyre linked", "they are linked", "accept the link"},
     "not_related": {"theyre not related", "they are not related", "not linked", "dont link them", "no link"},
@@ -347,16 +349,20 @@ def test_a_known_kinds_link_and_the_same_task_say_todays_words(tmp_path, cfg, ki
     assert a.rows() == {}
 
 
-def test_keep_on_a_link_card_says_the_link_still_waits(tmp_path, cfg):
-    """Changed on purpose (2026-12-11, one card for a kind-`any` suggestion): Task-34 is no longer a second card, so the
-    walk ends after the Keep and says so."""
+def test_keep_on_a_link_card_says_it_is_left_unlinked(tmp_path, cfg):
+    """Changed on purpose (2026-12-11, the owner's decisions): Task-34 is no longer a second card for a kind-`any` suggestion,
+    so the walk ends after the Keep, and Keep leaves the link unlinked (the dismissal staged beside it, deciding the item)
+    and says so instead of "the suggested link still waits"."""
     p, E = _db(tmp_path, "keep")
     a = Aloud(p, cfg)
     out = a.turn("keep")
-    assert out["how"] == "matched" and out["reply"] == ["Kept. The suggested link still waits, so it comes back.",
-                                                        "That's everything. One decision: one kept. Apply them now, or leave them for the screen?"], out
+    assert out["how"] == "matched" and out["reply"][0] == "Kept, and not linked to the other task.", out
+    assert out["reply"][1:] == ["That's everything. One decision: one kept. Apply them now, or leave them for the screen?"], out
     e, meta = a.rows()["12"]
     assert e == {"task_id": 12, "op": "keep", "fields": {}, "label": "kept"} and meta["decides"] == "t:12"
+    e, meta = a.rows()[f"e:{E}"]
+    assert e == {"task_id": 12, "op": "judge_evidence", "fields": {"evidence_id": E, "verdict": "dismissed"},
+                 "label": "not linked to Task-34"} and meta["decides"] == "t:12"
     p, _ = _db(tmp_path, "known", "part_of")                               # a known kind's link: Keep is said as before (the walk's recording)
     a = Aloud(p, cfg)
     out = a.turn("keep")
@@ -369,7 +375,7 @@ def test_keep_on_a_link_card_says_the_link_still_waits(tmp_path, cfg):
     ctx = ctx_for(p, cfg)
     call(ctx, "review_start")
     err, out = call(ctx, "review_decide", {"ref": "t:12", "decision": "keep"})
-    assert not err and out["said"] == "Kept. The suggested link still waits, so it comes back."
+    assert not err and out["said"] == "Kept, and not linked to the other task."
 
 
 def test_what_are_the_options_names_link_first_then_the_ways(tmp_path, cfg):

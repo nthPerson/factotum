@@ -197,20 +197,109 @@ def test_apply_writes_the_link_and_judges_the_suggestion_and_undo_takes_it_back(
 
 
 
-def test_keep_on_a_link_only_card_is_written_and_the_card_comes_back(conn, cfg):
-    """Design §9: Keep on a card that is on Review only for a kind-`any` suggested link is staged and applied as today (the review is
-    stamped), does not answer the link, and the item is back on Review afterwards for that link."""
+def _not_linked(E, other=OTHER):
+    return (f"e:{E}", {"task_id": CARD, "op": "judge_evidence", "fields": {"evidence_id": E, "verdict": "dismissed"},
+                       "label": f"not linked to Task-{other}"}, "t:12")
+
+
+KEEP = ("12", {"task_id": CARD, "op": "keep", "fields": {}, "label": "kept"}, "t:12")
+
+
+def decided_rows(c):
+    return [(k, e, m["decides"]) for k, e, m in rows(c)]
+
+
+def test_keep_on_a_link_card_settles_the_link_as_left_unlinked(conn, cfg):
+    """Changed on purpose (2026-12-11, the owner's decision; until then Keep left the link waiting and the kept card came back
+    after every Apply): Keep also stages, for each kind-`any` suggested link asked on the card that nothing in the tray
+    answers, the dismissal Not related makes, deciding the item. Applied, the card is not back, the pair is never suggested
+    again, linking by hand still works, and the batch's Undo brings the question back."""
+    other = OTHER
     E = _world(conn)
     begin(conn, cfg)
     dec(conn, cfg, "t:12", "keep")
+    assert decided_rows(conn) == [KEEP, _not_linked(E, other)]
     res = tray.apply(conn, cfg, D)
     assert res["applied"] >= 1 and not res["skipped"]
     assert conn.execute("SELECT last_reviewed_at FROM tasks WHERE id = ?", (CARD,)).fetchone()[0] == D.isoformat()
+    assert verdict(conn, E) == (True, "dismissed")
+    assert "t:12" not in on_review(conn, cfg)
+    from factotum import suggestions
+    assert suggestions.why_not(conn, "any", CARD, other) == "suggested before"
+    assert batches.apply(conn, [{"task_id": CARD, "op": "link", "fields": {"kind": "waits_on", "other": other}}], "ui", D)["applied"] == 1
+    batches.undo(conn, conn.execute("SELECT MAX(id) FROM batches").fetchone()[0])
+    batches.undo(conn, res["batch_id"])
+    assert verdict(conn, E) == (False, None) and "t:12" in on_review(conn, cfg)
+
+
+@pytest.mark.parametrize("kind,other", [("part_of", OTHER), ("waits_on", OTHER), ("same_as", 90)])
+def test_keep_on_a_known_kinds_link_card_leaves_the_link_waiting_as_before(conn, cfg, kind, other):
+    """Kept as it was on purpose (2026-12-11): a known kind's Keep is in the golden walk's recording (step 67, Keep on the
+    goal end of a `part_of` suggestion), which is never re-recorded, so Keep settles only a kind-`any` link."""
+    E = _world(conn, kind, CARD, other)
+    begin(conn, cfg)
+    dec(conn, cfg, "t:12", "keep")
+    assert decided_rows(conn) == [KEEP]
+    tray.apply(conn, cfg, D)
     assert verdict(conn, E) == (False, None)
     item = next(i for i in review_queue.items(conn, cfg, D)["tasks"] if i["key"] == "t:12")
-    assert item["primary"] == "link_suggested" and "link_suggested" in item["reasons"]
-    assert [s["evidence_id"] for s in item["link_suggestions"]] == [E]
+    assert item["primary"] == "link_suggested" and [s["evidence_id"] for s in item["link_suggestions"]] == [E]
 
+
+def test_take_back_removes_the_keep_and_its_dismissal_and_a_second_decision_replaces_both(conn, cfg):
+    E = _world(conn)
+    begin(conn, cfg)
+    dec(conn, cfg, "t:12", "keep")
+    dec(conn, cfg, "t:12", "undecide")
+    assert rows(conn) == []
+    dec(conn, cfg, "t:12", "keep")
+    dec(conn, cfg, "t:12", "done")
+    assert [k for k, _, _ in rows(conn)] == ["12"] and rows(conn)[0][1]["op"] == "done"
+    dec(conn, cfg, "t:12", "keep")
+    assert decided_rows(conn) == [KEEP, _not_linked(E)]
+    dec(conn, cfg, "t:12", "keep")                                           # Keep again: the same two rows, once
+    assert decided_rows(conn) == [KEEP, _not_linked(E)]
+
+
+@pytest.mark.parametrize("option", ["done", "drop", "later"])
+def test_only_keep_settles_the_link(conn, cfg, option):
+    E = _world(conn)
+    begin(conn, cfg)
+    v = view(conn, cfg)
+    P.decide(conn, cfg, D, v["id"], "t:12", option, args={"until": "tomorrow"} if option == "later" else None, origin="page", by=BY)
+    conn.commit()
+    assert not rows_of(conn, E)
+
+
+@pytest.mark.parametrize("answer", ["step", "has_step", "not_related"])
+def test_keep_after_an_answer_leaves_the_answer_alone(conn, cfg, answer):
+    E = _world(conn)
+    begin(conn, cfg)
+    dec(conn, cfg, "t:12", f"{answer}:{E}")
+    before = rows_of(conn, E)
+    dec(conn, cfg, "t:12", "keep")
+    assert rows_of(conn, E) == before and all(m["decides"] is None for _, _, m in before)
+    assert [k for k, _, m in rows(conn) if m["decides"] == "t:12"] == ["12"]
+
+
+def test_an_answer_after_keep_replaces_its_dismissal(conn, cfg):
+    E = _world(conn)
+    begin(conn, cfg)
+    dec(conn, cfg, "t:12", "keep")
+    dec(conn, cfg, "t:12", f"step:{E}")
+    assert [(k, e["op"], m["decides"]) for k, e, m in rows_of(conn, E)] == [("rel:12:part_of:34", "link", None)]
+    assert [k for k, _, m in rows(conn) if m["decides"] == "t:12"] == ["12"]
+    res = tray.apply(conn, cfg, D)
+    assert active(conn) == {(CARD, OTHER, "part_of")} and verdict(conn, E) == (True, "applied") and not res["skipped"]
+
+
+def test_keep_on_the_other_card_of_a_kind_any_suggestion_settles_nothing_there(conn, cfg):
+    E = _world(conn)
+    conn.execute("UPDATE tasks SET last_reviewed_at = NULL WHERE id = ?", (OTHER,))
+    conn.commit()
+    begin(conn, cfg)
+    dec(conn, cfg, "t:34", "keep")
+    assert not rows_of(conn, E)
 
 def test_a_second_way_replaces_the_first_across_tasks(conn, cfg):
     """Changed on purpose (2026-12-11): the third way used to be said from Task-34's card; a kind-`any` suggestion is now
@@ -387,3 +476,18 @@ def test_an_item_with_no_suggestion_has_todays_options(conn, cfg):
     begin(conn, cfg)
     assert _current_options(conn, cfg, "t:12") == [{"id": "rec", "label": "Keep it", "kind": "rec", "key": "a"}] + DECISIONS + BESIDE
 
+
+def test_a_suggested_answer_that_links_and_keeps_never_also_dismisses(conn, cfg):
+    """`recommend`'s link_keep stages the link, then Keep through `review_pass._stage_many` against the tray the link left:
+    the link row answers the suggestion, so Keep puts no dismissal beside it."""
+    E = _world(conn, "part_of")
+    conn.execute("UPDATE tasks SET last_reviewed_at = NULL WHERE id = ?", (CARD,))      # new as well: the rest is answered Keep
+    conn.commit()
+    v = begin(conn, cfg)
+    e = v["current"] if v["cursor_key"] == "t:12" else P.entry(conn, cfg, D, "t:12")
+    rec = (e.get("item") or e).get("recommendation") if "recommendation" not in e else e["recommendation"]
+    assert rec["answer"] == "link_keep" and rec["steps"] == [f"link:{E}", "keep"]
+    P.decide(conn, cfg, D, view(conn, cfg)["id"], "t:12", "rec", args={"steps": rec["steps"]}, origin="page", by=BY)
+    conn.commit()
+    assert [(k, e["op"], m["decides"]) for k, e, m in rows_of(conn, E)] == [("rel:12:part_of:34", "link", None)]
+    assert [k for k, _, m in rows(conn) if m["decides"] == "t:12"] == ["12"]
