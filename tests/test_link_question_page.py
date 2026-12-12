@@ -21,7 +21,7 @@ TODAY = date(2026, 11, 29)
 BAD = "<b>bold</b> & \"q\" $&"
 FORBIDDEN = {"blocked", "dependency"}
 NEW_FUNCS = ("linkWaysOpen", "linkWaysToggle", "linkWaysReveal", "linkStagedHtml", "linkUnstage", "linkWaiting", "linkAnswered",
-             "linkShift", "linkShiftedAt")
+             "linkShift", "linkShiftedAt", "linkTaskOpen", "linkTaskButton", "linkTaskToggle", "linkTaskHtml", "keepLinkProv")
 
 
 @functools.lru_cache(maxsize=1)
@@ -143,11 +143,15 @@ def _opts(h, suffix=None):
 
 
 T34 = '<span class="code">Task-34</span> Hand in the report'
-KEEP_LINE = "Keep leaves this question open: the card comes back until it is answered."
+# 2026-12-11, on purpose: Keep on a card with a suggested link now settles it as "leave unlinked" (the rule stages e:<E> dismissed beside the
+# Keep), so the words that said Keep leaves it waiting and the card comes back were wrong and were reworded.
+KEEP_LINE = "Keep leaves them unlinked and does not ask again; you can still link them by hand."
 HELP_OLD = "Keep = no change; the item will not be asked about again until something changes."
-HELP_NEW = "Keep = no change; this card has a suggested link, and Keep leaves it waiting: the card comes back until you answer it."
+HELP_NEW = "Keep = no change; this card has a suggested link, and Keep leaves the two tasks unlinked and does not ask again."
 SETTLED = "Link staged · press Apply in the tray to save it"
-KEPT = "Kept · the suggested link still waits, so this card comes back after Apply"
+KEPT = "Kept · left unlinked, and the suggested link is not asked again"
+KEPT_ROW = "not linked to Task-{n}"                     # the label of the row the rule's Keep stages per suggestion (e:<E>, dismissed)
+OPEN34 = '<button class="btn small lqopen" data-ltask="9" data-lother="34" aria-expanded="false" aria-label="Open Task-34">Open</button>'
 
 # What BASE drew (captured from `git show bf6c09d:factotum/web/app.js` with this file's harness).
 SAME_AS_BLOCK = ('<div class="extra lsug"><span class="chip">Suggested link</span><span>Same task as <span class="code">Task-34</span> Hand in the '
@@ -270,9 +274,11 @@ out.posts = calls.filter(c => c[0] === '/api/review/decide').map(c => c[1].optio
 
 
 def test_a_same_as_block_is_todays():
+    """Moved on purpose 2026-12-11: the same_as block gains Open (before its why), as every suggested link block does; nothing else of it."""
+    with_open = SAME_AS_BLOCK.replace('<span class="hint">', OPEN34 + '<span class="hint">')
     r = _run("out.h = card('same'); out.block = linkSuggestionsHtml(ENTRY.same.item, 't:12');")
-    assert SAME_AS_BLOCK in r["h"] and r["h"].count('class="extra lsug') == 1
-    assert r["block"].startswith(SAME_AS_BLOCK)
+    assert with_open in r["h"] and r["h"].count('class="extra lsug') == 1
+    assert r["block"].startswith(with_open)
     old = _base_js()
     if old is not None:
         assert _run("out.block = linkSuggestionsHtml(ENTRY.same.item);", old)["block"] == SAME_AS_BLOCK
@@ -496,3 +502,136 @@ out.server = taskItemHtml(e, rp.view);
     assert '<div class="rvstaged lqstaged"><span class="what"><b>Staged · staging…</b></span></div>' in f
     assert "accepted" not in f and "data-lunstage" not in f and "Is this task linked" not in f
     assert "<b>Staged: Task-34 is now part of Task-12</b>" in r["server"] and 'data-lunstage="9">Remove</button>' in r["server"]
+
+
+# ---------- 2026-12-11: Open on a suggested link, and Keep settles the link as "leave unlinked" ----------
+
+PEEK = r"""
+const detailCache = new Map(), detailBusy = new Set(), loaded = [];
+const loadDetail = (id, before, peek) => { loaded.push([id, before === undefined ? null : before, !!peek]); detailBusy.add(id); };
+const whereHtml = d => `<where ${d.id}>`, factsHtml = d => `<facts ${d.id}>`;
+const detailAsyncHtml = (id, noTags) => `<async ${id} ${noTags}><a href="/t/5" data-open-task="5">Task-5</a><button class="btn small rm" data-unlink="34|part_of|5">Remove</button>`;
+const historyHtml = id => `<hist ${id}><button class="btn small" data-hist-undo="3">Undo</button><button class="btn small" data-hist-more="34">Earlier</button>`;
+Object.assign(globalThis, { detailCache, detailBusy, loadDetail, whereHtml, factsHtml, detailAsyncHtml, historyHtml });      // the page's names, seen by the cut functions
+"""
+
+
+def test_every_block_has_an_open_button_that_names_the_other_task():
+    r = _run(PEEK + """
+for (const k of ['any', 'any_in', 'step_out', 'step_in', 'wait_out', 'wait_in', 'same', 'two', 'bad']) out[k] = card(k);
+""")
+    for k in ("any", "step_out", "step_in", "wait_out", "wait_in", "same"):
+        h = r[k]
+        assert h.count(OPEN34) == 1, k                                                     # a real button, its accessible name names the task
+        assert re.search(r"<button[^>]*data-ltask[^>]*>", h).group(0).find("data-opt") < 0, k   # no Review option: never a press, never sent
+    assert 'data-ltask="9" data-lother="12" aria-expanded="false" aria-label="Open Task-12">Open</button>' in r["any_in"]
+    two = r["two"]
+    for e, n in ((9, 34), (10, 56), (11, 78)):
+        assert f'data-ltask="{e}" data-lother="{n}" aria-expanded="false" aria-label="Open Task-{n}">Open</button>' in two, e
+    assert OPEN34 in r["bad"]                                                              # the name is never in the label: only the number
+    a = r["any"]
+    assert a.index('data-opt="not_related:9"') < a.index("data-ltask") < a.index('id="rv-note"')      # beside the answers, above the decisions
+    assert _opts(a, ":9") == ["not_related:9"]
+
+
+def test_open_reads_the_task_with_peek_and_draws_it_read_only_in_the_card():
+    r = _run(PEEK + """
+const e = ENTRY.any; rp.view = pass(e, ENTRY.next); rp.drawnAt = 100;
+ui.rvNotes['t:12'] = 'half a sentence'; staged.set('5', { task_id: 5, op: 'keep', fields: {}, label: 'kept' });
+const before = JSON.stringify([...staged]), r0 = renders;
+linkTaskToggle('t:12', 9, 34);
+out.loaded = loaded.slice(); out.drawn = renders - r0; out.loading = card('any');
+detailBusy.delete(34); detailCache.set(34, { id: 34, peeked: true });
+out.open = card('any');
+linkTaskToggle('t:12', 9, 34); out.shut = card('any'); out.loaded2 = loaded.length;
+linkTaskToggle('t:12', 9, 34); out.reopened = card('any'); out.loaded3 = loaded.length;
+rp.drawnAt = 200; out.moved = card('any');
+rp.drawnAt = 100; detailCache.set(34, { id: 34, failed: 'no connection' }); ui.lTask = null;
+linkTaskToggle('t:12', 9, 34); out.retry = loaded.slice(-1)[0]; out.failedGone = !detailCache.has(34);
+detailBusy.delete(34); detailCache.set(34, { id: 34, missing: true }); out.missing = card('any');
+detailCache.set(34, { id: 34, stale: true }); ui.lTask = null; linkTaskToggle('t:12', 9, 34); out.stale = loaded.slice(-1)[0];
+out.calls = calls.length; out.toasts = toasts.length; out.moves = moves.slice(); out.note = ui.rvNotes['t:12'];
+out.same = JSON.stringify([...staged]) === before; out.cursor = rp.view.cursor_key; out.shift = ui.lShift;
+""")
+    assert r["loaded"] == [[34, None, True]] and r["drawn"] == 1                           # GET /api/tasks/34?peek=1, through loadDetail
+    assert r["calls"] == 0 and r["toasts"] == 0 and r["moves"] == []                       # nothing else sent, no move, no toast
+    assert r["note"] == "half a sentence" and r["same"] and r["cursor"] == "t:12"          # what he typed, the tray and the cursor stay
+    assert r["shift"]["key"] == "t:12"                                                      # the block reshaped: the decisions are held as after Link…'s answer
+    assert '<p class="hint">Loading Task-34…</p>' in r["loading"]
+    o = r["open"]
+    assert 'aria-expanded="true" aria-label="Hide Task-34">Hide</button>' in o
+    assert "<where 34>" in o and "<facts 34>" in o and "<async 34 true>" in o and "<hist 34>" in o   # the opened task's own functions, no tags
+    assert 'data-open-task="5"' in o                                                        # a linked task still opens as anywhere else
+    for gone in ("data-unlink", "data-hist-undo", "data-hist-more", "data-dlinks", "data-dhist", "data-fdetail"):
+        assert gone not in o, gone                                                          # reads only: no Remove, no Undo, no swap target
+    assert o.index("data-ltask") < o.index("<where 34>") < o.index('id="rv-note"')
+    assert "<where 34>" not in r["shut"] and 'aria-expanded="false"' in r["shut"] and r["loaded2"] == 1
+    assert "<where 34>" in r["reopened"] and r["loaded3"] == 1                              # held: not read again
+    assert "<where 34>" not in r["moved"]                                                   # another item drawn closes it
+    assert r["retry"] == [34, None, True] and r["failedGone"]                               # a failed read is asked again, with peek
+    assert "Could not load Task-34 (404)." in r["missing"]
+    assert r["stale"] == [34, None, True]
+
+
+def test_open_is_wired_outside_the_review_options_and_the_guard_is_unchanged():
+    assert "panel.querySelectorAll('[data-ltask]').forEach(b => b.onclick = () => linkTaskToggle(b.closest('.card').dataset.key, +b.dataset.ltask, +b.dataset.lother));" in JS
+    assert "const RV_FREE = /^(?:say|list|next|back|first|continue|end|goto:)/;" in JS
+    t = _fn("linkTaskToggle")
+    assert "loadDetail(id, undefined, true)" in t and "linkShift(key)" in t and "api(" not in t
+    assert "?peek=1" in _fn("loadDetail")
+
+
+def test_keep_stages_the_leave_unlinked_rows_at_the_click_and_the_staged_line_reads_them():
+    r = _run("""
+const e = ENTRY.two; rp.view = pass(e, ENTRY.next);
+let release; const held = new Promise(ok => { release = ok; });
+answer = () => held.then(() => ({ keys: ['12', 'e:9', 'e:10', 'e:11'], said: '', tray: null, pass: pass(ENTRY.next) }));
+const pr = reviewRun('keep'); await settle();
+out.flight = [...staged].map(([k, v]) => [k, v.op, v.fields, v.label, !!v.local]);
+out.flightCard = taskItemHtml(e, pass(e));
+release(); await pr; await settle();
+out.post = calls.filter(c => c[0] === '/api/review/decide').map(c => c[1]);
+out.toasts = toasts.slice(); toasts.length = 0; staged.clear(); calls.length = 0;
+staged.set('34:l12', { task_id: 34, op: 'link', fields: { kind: 'part_of', other: 12 }, ev: 9, label: 'x' });
+rp.view = pass(ENTRY.any, ENTRY.next);
+answer = () => ({ keys: ['12'], said: '', tray: null, pass: pass(ENTRY.next) });
+const p2 = reviewRun('keep'); out.answered = [...staged.keys()]; await p2; await settle(); staged.clear();
+rp.view = pass(ENTRY.plain, ENTRY.next); const p3 = reviewRun('keep'); out.plain = [...staged.keys()]; await p3; await settle(); staged.clear();
+staged.set(12, { task_id: 12, op: 'keep', fields: {}, label: 'kept' });
+staged.set('e:9', { task_id: 12, op: 'judge_evidence', fields: { evidence_id: 9, verdict: 'dismissed' }, label: 'not linked to Task-34' });
+out.server = taskItemHtml(ENTRY.any, pass(ENTRY.any));
+out.word = LINK_WORD.keptRow;
+""")
+    f = r["flight"]
+    assert [str(k) for k, *_ in f] == ["12", "e:9", "e:10", "e:11"]
+    for (k, op, fields, label, local), (E, N) in zip(f[1:], ((9, 34), (10, 56), (11, 78))):
+        assert (k, op, fields, label, local) == (f"e:{E}", "judge_evidence", {"evidence_id": E, "verdict": "dismissed"}, f"not linked to Task-{N}", True)
+    assert r["word"] == KEPT_ROW
+    fc = r["flightCard"]
+    assert fc.count("Staged · staging…") == 3 and "Is this task linked" not in fc and "lqopen" not in fc
+    assert r["post"] == [{"key": "t:12", "option": "keep", "args": {}, "device": "dev"}]   # the press is the rule's Keep alone
+    assert r["toasts"] == [KEPT]
+    assert [str(k) for k in r["answered"]] == ["34:l12", "12"]                              # a link already answered gets no row
+    assert [str(k) for k in r["plain"]] == ["12"]
+    s = r["server"]
+    assert "<b>Staged: Task-12 not linked to Task-34</b>" in s and 'data-lunstage="9">Remove</button>' in s
+    assert "not related" not in s.lower() and HELP_OLD in s                                 # nothing says the two were judged Not related
+
+
+def test_the_new_words_pass_the_forbidden_lists():
+    r = _run("out.w = LINK_WORD;")
+    w = r["w"]
+    assert (w["open"], w["hide"], w["openName"], w["hideName"]) == ("Open", "Hide", "Open Task-{n}", "Hide Task-{n}")
+    for v in w.values():
+        assert not any(f in v.lower() for f in FORBIDDEN), v
+        assert "waits" not in v.lower() or v in (w["waits"], w["frees"], w["qWaitOut"], w["qWaitIn"]), v
+        assert "comes back" not in v.lower(), v
+
+
+def test_the_css_lays_out_open_and_the_task():
+    css = (ROOT / "factotum" / "web" / "app.css").read_text(encoding="utf-8")
+    for sel in (".card .lq .lqopen", ".card .lsug .lqtask", ".card .lsug .lqtask p.ctx"):
+        assert sel in css, sel
+    phone = css[css.index("/* The suggested link's question at a phone's width"):]
+    phone = phone[:phone.index("\n}\n")]
+    assert ".card .lq .lqtop .lqopen { grid-column: 1 / -1; margin-left: 0; }" in phone

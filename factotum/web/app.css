@@ -518,9 +518,18 @@ body.tray-open .toast.ask { bottom: calc(38vh + 110px + env(safe-area-inset-bott
 .card .lq [data-lways][aria-expanded="true"] { box-shadow: inset 0 0 0 2px var(--on-accent); }
 .card .lqkeep { margin: 6px 0 0; }
 .card .rvstaged.lqstaged { margin: 10px 0 0; }
+/* Open on a suggested link (2026-12-11): at the end of the answers' line, set apart from them; the other task, read only, under the block
+   (a whole row of the same_as block's wrapping line), as a follow-up card draws its task; its text is never cut short on a phone. */
+.card .lq .lqopen { margin-left: auto; }
+.card .lsug .lqtask { flex: 0 0 auto; width: 100%; box-sizing: border-box; min-width: 0; margin: 2px 0 0; padding: 4px 12px 12px; background: var(--surface-2); border-radius: 8px; font-size: 13px; overflow-wrap: anywhere; }
+.card .lsug .lqtask .dgrid { padding-top: 4px; }
+.card .lsug .lqtask .lqasync { display: flex; flex-direction: column; gap: 14px; }
+.card .lsug .lqtask .lqasync:empty { display: none; }
+.card .lsug .lqtask p.ctx { max-height: none; overflow: visible; -webkit-mask-image: none; mask-image: none; }
 /* The suggested link's question at a phone's width: the two top buttons share one line, the ways stack one per line. */
 @media (max-width: 700px) {
   .card .lq .lqtop { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .card .lq .lqtop .lqopen { grid-column: 1 / -1; margin-left: 0; }
   .card .lq .lqways { grid-template-columns: minmax(0, 1fr); }
   .card .rvstaged.lqstaged .btn { min-height: 44px; }
 }
