@@ -385,7 +385,7 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
   in the question's place, on either task's card. Tests: `tests/test_link_question_page.py::test_the_block_stands_above_the_decisions`, `::test_a_kind_any_block_offers_link_and_not_related_and_link_opens_the_ways`,
   `::test_a_way_sends_its_id_and_is_held_by_the_settle_guard`, `::test_two_blocks_toggle_alone`, `::test_the_other_tasks_card_shows_the_staged_link`, `::test_opening_the_ways_reveals_them_on_a_phone_and_closing_does_not`,
   `::test_a_same_as_block_is_todays`.
-- **Keep on a card with an unanswered suggested link says so, and a card without one is drawn as before** (2026-11-29; `LINK_WORD.keepHelp`, `kept`, `settled`, `keepLine`, `decideOn`'s optional `o.said(r)`, `reviewRun`): the help
+- **Keep on a card with an unanswered suggested link says so, and a card without one is drawn as before** (2026-11-29; the words changed 2026-12-11, below; `LINK_WORD.keepHelp`, `kept`, `settled`, `keepLine`, `decideOn`'s optional `o.said(r)`, `reviewRun`): the help
   line's Keep sentence and the Keep toast change only when `linkWaiting(item)`; a link answer that settles both cards toasts `LINK_WORD.settled`. A card with no suggestion differs from before by one run of whitespace
   between two elements only (the old template line moved), which the byte comparison ignores. New words are in `LINK_WORD` and equal `review_pass.WORDS`. Tests: `tests/test_link_question_page.py::test_the_help_line_changes_only_on_a_card_with_an_unanswered_suggestion`,
   `::test_keep_and_a_settling_link_toast_the_new_words`, `::test_a_card_without_a_suggestion_is_drawn_as_before`, `::test_the_words_are_the_servers_and_pass_the_forbidden_lists`, `::test_the_new_code_names_nothing_of_the_voice_controller`.
@@ -397,6 +397,33 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
   the stamp, with the settle guard's exceptions (`rvSettles`: the moves, the list, "Show how it would be read"). Link… (`data-lways`) and Remove (`data-lunstage`) are not `[data-opt]` and are never held. While the answer
   is on its way the staged line is "Staged · staging…" with no label and no Remove (the page's provisional row is not the server's). Tests: `tests/test_link_question_page.py::test_a_double_click_after_a_link_answer_never_lands_on_a_decision`,
   `::test_the_staged_line_says_nothing_of_a_row_still_on_its_way`.
+- **Every suggested link block has Open: the other task's details drawn under the block, read with `peek`, read only** (2026-12-11, the owner's
+  request; `LINK_WORD.open`, `hide`, `openName`, `hideName`, `loading`, `failed`, `linkTaskButton`, `linkTaskOpen`, `linkTaskToggle`, `linkTaskHtml`,
+  `ui.lTask`, the `[data-ltask]` line in `wire()`; `app.css` `.lqopen`, `.lqtask`): kind `any`, `part_of`, `waits_on` and `same_as` alike. It reuses the
+  follow-up card's "Show the task" (`followTaskToggle` / `followTaskHtml`): the task read through `loadDetail(id, undefined, true)`, i.e.
+  `GET /api/tasks/<id>?peek=1`, so looking never stamps `neighbours_seen_at` and never takes a "linked task changed" item off Review; then the opened
+  task's own functions draw it (`whereHtml`, `detailAsyncHtml(id, true)`, `factsHtml`, `historyHtml`) with every control that writes cut out (History's
+  Undo and Earlier, Linked tasks' Remove), and without `data-dlinks` / `data-dhist` / `data-fdetail`, so `swapDetail` never redraws it with them. Not a
+  navigation: the pass does not move, the tray is untouched and the note stays in `ui.rvNotes`; a Task-N inside still opens as anywhere. A `<button>`
+  with `aria-expanded` and an accessible name by number only ("Open Task-34" / "Hide Task-34"; the name may be a stranger's words); no `data-opt`, so
+  it is no Review option, Review aloud does not count it and the settle guard does not hold it (`RV_FREE` unchanged: looking does no harm, as Link…
+  and "Show the task"); but it reshapes the card in front, so it stamps `linkShift` and the card's decisions are held 400 ms after it, as after a
+  link answer. One open per item in front (`rp.drawnAt`), as `ui.lWays`. At a phone's width Open takes the answers' second line whole
+  (`.lqtop .lqopen { grid-column: 1 / -1 }`); the task's text is never cut short there (`.lqtask p.ctx`). Tests:
+  `tests/test_link_question_page.py::test_every_block_has_an_open_button_that_names_the_other_task`,
+  `::test_open_reads_the_task_with_peek_and_draws_it_read_only_in_the_card`, `::test_open_is_wired_outside_the_review_options_and_the_guard_is_unchanged`,
+  `::test_the_css_lays_out_open_and_the_task`; `::test_a_same_as_block_is_todays` moved on purpose (the block gains Open before its why).
+- **Keep on a card with a suggested link leaves the two unlinked, and the page says so** (2026-12-11; the server's rule now stages, beside
+  the Keep, `e:<E>` judge_evidence dismissed "not linked to Task-N" for each suggestion shown that the tray does not answer; `LINK_WORD.keepLine`,
+  `keepHelp`, `kept`, `keptRow`, `keepLinkProv`, `reviewRun`): the words that said Keep leaves it waiting and the card comes back were reworded:
+  "Keep leaves them unlinked and does not ask again; you can still link them by hand." under the blocks, "Keep = no change; this card has a
+  suggested link, and Keep leaves the two tasks unlinked and does not ask again." in the help line, and the toast (when the server says nothing)
+  "Kept · left unlinked, and the suggested link is not asked again". Keep's press draws those rows at the click (`keepLinkProv`, provisional,
+  "Staged · staging…" on the block until the server's rows replace them), then the block reads "Staged: Task-12 not linked to Task-34" with Remove
+  (Remove takes only that row: the Keep stays and the question comes back); nothing says "Not related". `keptRow` must equal the server's row label.
+  The suggested answer (`recRun`) and Keep all draw no such rows (the server's tray answer brings them if its rule stages them). Tests:
+  `tests/test_link_question_page.py::test_keep_stages_the_leave_unlinked_rows_at_the_click_and_the_staged_line_reads_them`,
+  `::test_the_new_words_pass_the_forbidden_lists`; `KEEP_LINE`, `HELP_NEW`, `KEPT` moved on purpose.
 - **Settings → Notifications is this device's switch, the devices list and the icon's count; nothing names ntfy** (2026-12-11, ntfy removed;
   `renderSettings`, `pushDeviceHtml`, `pushDevicesHtml`, `reviewPushOn`): the section draws this device's subscription ("Notifications are on for this
   device." with Send a test and Turn off), "Devices with notifications on" and `notify.app.badge`; the "Send reminders to" select
