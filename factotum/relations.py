@@ -238,6 +238,13 @@ def pending_suggestions(db: Db, ids: set[int] | None = None) -> dict[int, list[d
     return out
 
 
+def asks_here(s: dict) -> bool:
+    """Whether a suggestion in a task's `rel["suggestions"]` is asked on that task's Review card (2026-12-11): a kind-`any`
+    suggestion only on the card of the task its row lives on (its `a`, `dir` "out"), so one undirected question is never
+    two cards; every other kind on both. Badges and the opened task still list it at both ends. Pure."""
+    return not (s.get("kind") == "any" and s.get("dir") == "in")
+
+
 SESSION_KEY = "state.links.session"            # written by suggestions.session: today's offered suggestion ids
 
 

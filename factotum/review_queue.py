@@ -136,7 +136,8 @@ def _finish(conn, full: list[dict], open_tasks: list[dict], flags: dict, by_task
     names = {k: v["name"] for k, v in relations.briefs(conn, {s["other"] for i in full for s in i["task"]["rel"]["suggestions"]}).items()}
     for i in full:                                           # from the full rel (a text may name a closed task it waited on)
         i["texts"] = lifecycle.reason_texts(i["task"], i["reasons"])
-        i["link_suggestions"] = [dict(s, other_name=names.get(s["other"])) for s in i["task"]["rel"]["suggestions"]]
+        i["link_suggestions"] = [dict(s, other_name=names.get(s["other"])) for s in i["task"]["rel"]["suggestions"]
+                                 if relations.asks_here(s)]          # an `any` one only on its own card (2026-12-11)
     for i in full:
         if "linked_changed" in i["reasons"]:
             i["since"] = ripple.since(conn, i["task"]["id"], i["task"]["rel"].get("changed"))

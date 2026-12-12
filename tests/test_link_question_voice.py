@@ -348,10 +348,13 @@ def test_a_known_kinds_link_and_the_same_task_say_todays_words(tmp_path, cfg, ki
 
 
 def test_keep_on_a_link_card_says_the_link_still_waits(tmp_path, cfg):
+    """Changed on purpose (2026-12-11, one card for a kind-`any` suggestion): Task-34 is no longer a second card, so the
+    walk ends after the Keep and says so."""
     p, E = _db(tmp_path, "keep")
     a = Aloud(p, cfg)
     out = a.turn("keep")
-    assert out["how"] == "matched" and out["reply"] == ["Kept. The suggested link still waits, so it comes back."], out
+    assert out["how"] == "matched" and out["reply"] == ["Kept. The suggested link still waits, so it comes back.",
+                                                        "That's everything. One decision: one kept. Apply them now, or leave them for the screen?"], out
     e, meta = a.rows()["12"]
     assert e == {"task_id": 12, "op": "keep", "fields": {}, "label": "kept"} and meta["decides"] == "t:12"
     p, _ = _db(tmp_path, "known", "part_of")                               # a known kind's link: Keep is said as before (the walk's recording)

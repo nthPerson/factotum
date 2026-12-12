@@ -108,20 +108,82 @@ def test_has_step_and_frees_stage_the_row_on_the_other_task(conn, cfg, way, kind
 
 
 @pytest.mark.parametrize("way", ["has_step", "frees", "step", "waits"])
-def test_either_answer_settles_both_cards(conn, cfg, way):
+def test_an_answer_settles_the_one_card_that_asks(conn, cfg, way):
+    """Changed on purpose (2026-12-11, the owner's one-card rule): a kind-`any` suggestion is asked only on the card of the
+    task its row lives on (its `a`), so Task-34 is not on Review for it at all; any way answers that one card."""
     E = _world(conn)
     v = begin(conn, cfg)
-    assert states(v) == {"t:12": "waiting", "t:34": "waiting"}
+    assert states(v) == {"t:12": "waiting"}
     _, v = dec(conn, cfg, "t:12", f"{way}:{E}")
-    assert states(v) == {"t:12": "answered", "t:34": "answered"}
+    assert states(v) == {"t:12": "answered"}
     assert v["state"] == "end" and v["counts"]["undecided"] == 0
+
+
+# --- one card for a suggestion whose kind is not known (2026-12-11) --------------------------------------------------
+
+def test_asks_here_is_false_only_on_the_other_end_of_a_kind_any_suggestion():
+    for kind in ("any", "part_of", "waits_on", "same_as"):
+        assert relations.asks_here({"kind": kind, "dir": "out"}), kind
+        assert relations.asks_here({"kind": kind, "dir": "in"}) is (kind != "any"), kind
+
+
+def test_a_kind_any_suggestion_is_asked_on_its_own_card_only(conn, cfg):
+    """The two tasks of one kind-`any` suggestion: only Task-12 (whose row holds it) is on Review for it, with the question;
+    Task-34 has no reason and no question, but both still carry it in `rel` (the row badges, the opened task)."""
+    E = _world(conn)
+    assert on_review(conn, cfg) == {"t:12"}
+    mine, other = review_queue.task_item(conn, cfg, D, CARD), review_queue.task_item(conn, cfg, D, OTHER)
+    assert mine["reasons"] == ["link_suggested"] and [s["evidence_id"] for s in mine["link_suggestions"]] == [E]
+    assert mine["texts"] == {"link_suggested": "Suggested: linked to Task-34?"}
+    assert other["reasons"] == [] and other["link_suggestions"] == [] and other["texts"] == {}
+    for t, d in ((mine, "out"), (other, "in")):
+        assert [(s["evidence_id"], s["dir"]) for s in t["task"]["rel"]["suggestions"]] == [(E, d)]
+    full = {t["id"]: t["rel"]["suggestions"] for t in relations.annotate(conn, [{"id": CARD}, {"id": OTHER}])}
+    assert [s["evidence_id"] for s in full[CARD]] == [s["evidence_id"] for s in full[OTHER]] == [E]
+
+
+def test_the_other_task_on_review_for_another_reason_shows_no_question(conn, cfg):
+    E = _world(conn)
+    conn.execute("UPDATE tasks SET last_reviewed_at = NULL WHERE id = ?", (OTHER,))     # Task-34 is new: on Review for that
+    conn.commit()
+    assert on_review(conn, cfg) == {"t:12", "t:34"}
+    other = review_queue.task_item(conn, cfg, D, OTHER)
+    assert other["reasons"] == ["new"] and other["link_suggestions"] == [] and "link_suggested" not in other["texts"]
+    begin(conn, cfg)
+    opts = P.options(R.load_item(conn, cfg, D, "t:34"), None, tray.read(conn)["entries"], D)
+    assert opts == DECISIONS + BESIDE and not any(o.get("evidence") == E for o in opts)
+    with pytest.raises(R.Stale):                                                    # an answer there finds no question
+        R.stage(conn, cfg, "t:34", f"frees:{E}", None, D, origin="page")
+    conn.rollback()
+
+
+@pytest.mark.parametrize("kind", ["part_of", "waits_on", "same_as"])
+def test_a_known_kinds_suggestion_is_still_asked_on_both_cards(conn, cfg, kind):
+    E = _world(conn, kind)
+    assert on_review(conn, cfg) == {"t:12", "t:34"}
+    for tid in (CARD, OTHER):
+        item = review_queue.task_item(conn, cfg, D, tid)
+        assert item["reasons"] == ["link_suggested"] and [s["evidence_id"] for s in item["link_suggestions"]] == [E], tid
+
+
+def test_the_reason_text_is_about_the_first_suggestion_asked_here():
+    from factotum import lifecycle
+    rel = {"suggestions": [{"evidence_id": 1, "kind": "any", "other": 34, "dir": "in"},
+                           {"evidence_id": 2, "kind": "part_of", "other": 56, "dir": "out"}]}
+    t = {"id": 12, "status": "open", "last_reviewed_at": "2026-11-18", "rel": rel}
+    assert "link_suggested" in lifecycle.review_reasons(t, D, {}, None)
+    assert lifecycle.reason_texts(t, ["link_suggested"]) == {"link_suggested": "Suggested: part of Task-56?"}
+    t["rel"] = {"suggestions": rel["suggestions"][:1]}
+    assert "link_suggested" not in lifecycle.review_reasons(t, D, {}, None)
+    assert lifecycle.reason_texts(t, ["link_suggested"]) == {}
 
 
 @pytest.mark.parametrize("way", ["has_step", "frees"])
 def test_apply_writes_the_link_and_judges_the_suggestion_and_undo_takes_it_back(conn, cfg, way):
+    """Changed on purpose (2026-12-11): the suggestion puts only Task-12, its own card, on Review, before and after the undo."""
     E = _world(conn)
     begin(conn, cfg)
-    assert {"t:12", "t:34"} <= on_review(conn, cfg)
+    assert on_review(conn, cfg) == {"t:12"}
     dec(conn, cfg, "t:12", f"{way}:{E}")
     res = tray.apply(conn, cfg, D)
     assert res["applied"] >= 1 and not res["skipped"]
@@ -131,7 +193,7 @@ def test_apply_writes_the_link_and_judges_the_suggestion_and_undo_takes_it_back(
     batches.undo(conn, res["batch_id"])
     assert active(conn) == set()
     assert verdict(conn, E) == (False, None)
-    assert {"t:12", "t:34"} <= on_review(conn, cfg)
+    assert on_review(conn, cfg) == {"t:12"}
 
 
 
@@ -149,15 +211,22 @@ def test_keep_on_a_link_only_card_is_written_and_the_card_comes_back(conn, cfg):
     assert item["primary"] == "link_suggested" and "link_suggested" in item["reasons"]
     assert [s["evidence_id"] for s in item["link_suggestions"]] == [E]
 
+
 def test_a_second_way_replaces_the_first_across_tasks(conn, cfg):
+    """Changed on purpose (2026-12-11): the third way used to be said from Task-34's card; a kind-`any` suggestion is now
+    asked only on Task-12's, so the replacing way is said there (`waits`) and Task-34's card refuses one as Stale."""
     E = _world(conn)
     begin(conn, cfg)
     dec(conn, cfg, "t:12", f"step:{E}")
     assert [(k, e["task_id"]) for k, e, _ in rows_of(conn, E)] == [("rel:12:part_of:34", 12)]
     dec(conn, cfg, "t:12", f"has_step:{E}")
     assert [(k, e["task_id"]) for k, e, _ in rows_of(conn, E)] == [("rel:34:part_of:12", 34)]
-    dec(conn, cfg, "t:34", f"frees:{E}")                   # from the other card: "frees" there is Task-12 waiting on it
+    dec(conn, cfg, "t:12", f"waits:{E}")
     assert [(k, e["task_id"], e["fields"]) for k, e, _ in rows_of(conn, E)] == [("rel:12:waits_on:34", 12, {"kind": "waits_on", "other": 34})]
+    with pytest.raises(R.Stale):
+        R.stage(conn, cfg, "t:34", f"frees:{E}", None, D, origin="page")
+    conn.rollback()
+    assert [(k, e["task_id"]) for k, e, _ in rows_of(conn, E)] == [("rel:12:waits_on:34", 12)]
 
 
 def test_not_related_after_a_way_replaces_it(conn, cfg):
@@ -215,11 +284,13 @@ def _outcome(c, cfg, key, option, E, how):
 def test_a_reverse_way_that_cannot_be_written_behaves_as_step_does(cfg, tmp_path, how, mine, mirror):
     """The same link asked two ways: `step` / `waits` from Task-12's card and `has_step` / `frees` from Task-34's,
     each in its own copy of one world, and the link made unwritable (or made) after the answer was staged. The two
-    Applies are the same: what was staged, written or left out with the same reason, and the suggestion's fate."""
+    Applies are the same: what was staged, written or left out with the same reason, and the suggestion's fate.
+    Changed on purpose (2026-12-11): a kind-`any` suggestion is asked only on the card its row lives on, so in the
+    second world the suggestion's row is on Task-34 (a=34, b=12)."""
     out = []
-    for name, key, option in (("a", "t:12", mine), ("b", "t:34", mirror)):
+    for name, key, option, a, b in (("a", "t:12", mine, CARD, OTHER), ("b", "t:34", mirror, OTHER, CARD)):
         c = _db(tmp_path, name)
-        E = _world(c, extra=(GOAL,))
+        E = _world(c, a=a, b=b, extra=(GOAL,))
         out.append(_outcome(c, cfg, key, f"{option}:{E}", E, how))
     assert out[0] == out[1]
     if how == "same_link":
@@ -261,12 +332,12 @@ def test_options_of_a_kind_any_suggestion(conn, cfg):
                                        f"has_step:{E}", f"waits:{E}", f"frees:{E}", f"same:{E}", "pin", "longterm"]
     assert [o["kind"] for o in opts[4:11]] == ["answer", "answer", "way", "way", "way", "way", "way"]
     assert opts == DECISIONS + _ways(E, 34) + BESIDE
-    other = P.options(R.load_item(conn, cfg, D, "t:34"), None, tray.read(conn)["entries"], D)   # the same suggestion, from the other card
-    assert other == DECISIONS + _ways(E, 12) + BESIDE
+    other = P.options(R.load_item(conn, cfg, D, "t:34"), None, tray.read(conn)["entries"], D)   # the other card: no question (2026-12-11)
+    assert other == DECISIONS + BESIDE
     dec(conn, cfg, "t:12", f"has_step:{E}")                                                  # staged: every one of the seven says so
-    for key, n in (("t:12", 34), ("t:34", 12)):
-        opts = P.options(R.load_item(conn, cfg, D, key), None, tray.read(conn)["entries"], D)
-        assert opts == DECISIONS + [dict(o, staged=True) for o in _ways(E, n)] + BESIDE
+    opts = P.options(R.load_item(conn, cfg, D, "t:12"), None, tray.read(conn)["entries"], D)
+    assert opts == DECISIONS + [dict(o, staged=True) for o in _ways(E, 34)] + BESIDE
+    assert P.options(R.load_item(conn, cfg, D, "t:34"), None, tray.read(conn)["entries"], D) == DECISIONS + BESIDE
 
 
 # Today's options, written out (captured from the code before this change, 2026-11-29).
@@ -315,3 +386,4 @@ def test_an_item_with_no_suggestion_has_todays_options(conn, cfg):
     mk(conn, CARD, name=NAMES[CARD])                       # new and never reviewed: on Review with no suggestion
     begin(conn, cfg)
     assert _current_options(conn, cfg, "t:12") == [{"id": "rec", "label": "Keep it", "kind": "rec", "key": "a"}] + DECISIONS + BESIDE
+

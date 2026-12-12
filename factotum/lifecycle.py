@@ -7,6 +7,7 @@ import re
 from datetime import date, timedelta
 
 from . import config as C, definitions
+from .relations import asks_here
 from .dates import parse_date
 
 OPEN = "open"
@@ -157,7 +158,7 @@ def review_reasons(task: dict, today: date, cfg: dict, last_review_at: date | No
         out.append("steps_done")
     if rel.get("changed"):
         out.append("linked_changed")
-    if rel.get("suggestions"):
+    if any(asks_here(s) for s in rel.get("suggestions") or []):     # an `any` one only on its own card (2026-12-11)
         out.append("link_suggested")
     # Later = "come back on <date>": once the snooze is over the item is asked about again, until
     # a decision made on or after that date suppresses it.
@@ -210,7 +211,7 @@ def reason_texts(task: dict, reasons: list[str]) -> dict[str, str]:
             by = (rel.get("changed") or {}).get("by")
             out[r] = REASON_TEXTS[r].format(by=f" (Task-{by})" if by else "")
         elif r == "link_suggested":
-            sug = (rel.get("suggestions") or [None])[0]
+            sug = next((s for s in rel.get("suggestions") or [] if asks_here(s)), None)
             if not sug:
                 continue
             # read from this card's end: the goal of a part_of suggestion "has step", the task waited on "frees"
