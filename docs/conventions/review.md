@@ -120,19 +120,39 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
   on Review's path uses those names; and `LoseRace` forces a lost compare-and-set by bumping `rev` right after the first statement
   inside a write that reads `walks`, so a write's first read of `walks` must be the row it later compares, or the differential gives a
   loud false alarm.
-- **Keep does not answer a suggested link** (2026-11-20): a task on Review for a link suggestion that is kept comes back after the
-  Apply, undecided, and a pass with one never ends `applied`. Judging the suggestion on Keep would drop it for good (a judged pair is
-  never suggested again), so that is the owner's call, not a builder's.
+- **Keep leaves a suggested link of no known kind unlinked; a known kind's still waits** (2026-12-11, the owner reversed the rule of
+  2026-11-20, "Keep does not answer a suggested link", after a kept pair of cards kept coming back; `review_decide.plan`'s `unlinked`,
+  `KEEP_SETTLES`, `LABELS["not_linked"]`): Keep on a task item also puts, for each of its `link_suggestions` of kind `any` that nothing in the
+  tray answers (no row whose `ev` is its evidence and no `e:<E>`, the item's own earlier decision left out, as `judges()` reads evidence),
+  `e:<E>` → `{"task_id": <card's task>, "op": "judge_evidence", "fields": {"evidence_id": E, "verdict": "dismissed"}, "label": "not linked
+  to Task-<other>"}` deciding `t:<id>`: Not related's write, so the pair is never suggested again, linking by hand stays possible, Take back
+  and a second decision remove it with the Keep, and the batch's Undo brings the question back. Only Keep: Done, Drop, Later, the answers
+  and `reviews=False` are as before, and `recommend`'s link_keep stages the link first, which answers it. Kind `any` only because a Keep
+  on the goal end of a `part_of` suggestion is in the golden walk (step 67, `t:7`), never re-recorded; a known kind's kept card comes back
+  as before. The review tools and Review aloud say "Kept, and not linked to the other task." (`review_mcp.SAID["kept_unlinked"]`,
+  `_keep_unlinks`; it replaced "Kept. The suggested link still waits, so it comes back."). Tests:
+  `tests/test_link_question_rule.py::test_keep_on_a_link_card_settles_the_link_as_left_unlinked`,
+  `::test_keep_on_a_known_kinds_link_card_leaves_the_link_waiting_as_before`, `::test_take_back_removes_the_keep_and_its_dismissal_and_a_second_decision_replaces_both`,
+  `::test_only_keep_settles_the_link`, `::test_keep_after_an_answer_leaves_the_answer_alone`, `::test_an_answer_after_keep_replaces_its_dismissal`,
+  `::test_a_suggested_answer_that_links_and_keeps_never_also_dismisses`, `tests/test_link_question_voice.py::test_keep_on_a_link_card_says_it_is_left_unlinked`.
 - **A suggested link whose kind is not known is answered in both directions, and its row lives on the task it changes** (2026-11-29;
   `review_decide.OPTIONS`, `WITH_E`, `LINK_ANSWERS`, `WAY_KINDS`, `plan`; `review_pass.WAYS`, `WORDS` `way_*`, `options`): a kind-`any`
   suggestion's options are `link:<E>` (Link…), `not_related:<E>` and the five ways `step`, `has_step`, `waits`, `frees`, `same` (option
   kind `way`). `step` / `waits` stage the row on the card's task; `has_step` / `frees` stage it on the other task, as a suggestion from the
-  other side does, so either card can say which way the two are linked. `link:<E>` on kind `any` stages nothing and is refused in the old
-  words. One row per evidence: a second way, on either task, deletes the first, and an answer on either card settles both cards (the item is
-  `answered`, Remove brings the question back on both). A way on an answered suggestion is `Stale`/`Gone` as `step` is, and one that cannot
-  be written at Apply is skipped with `step`'s reason. Tests: `tests/test_link_question_rule.py::test_has_step_and_frees_stage_the_row_on_the_other_task`,
-  `::test_either_answer_settles_both_cards`, `::test_a_second_way_replaces_the_first_across_tasks`, `::test_a_way_on_an_answered_suggestion_is_stale`,
-  `::test_a_reverse_way_that_cannot_be_written_behaves_as_step_does`.
+  other side does, so the one card that asks can say which way the two are linked. `link:<E>` on kind `any` stages nothing and is refused in
+  the old words. One row per evidence: a second way deletes the first. A way on an answered suggestion is `Stale`/`Gone` as `step` is, and
+  one that cannot be written at Apply is skipped with `step`'s reason. **Since 2026-12-11 a kind-`any` suggestion is asked on ONE card**, the
+  card of the task its row lives on (its `a`, `dir` "out"): `relations.asks_here(s)` is false only for kind `any` with `dir` "in", and
+  `lifecycle.review_reasons` (`link_suggested` only when one is asked here), `lifecycle.reason_texts` (the first asked here) and
+  `review_queue._finish` (`link_suggestions` only those asked here) use it; `rel["suggestions"]` and `relations.pending_suggestions` still list
+  it at both ends (the row badges, the opened task, `views`, `api`, `mcp_server`), and no SQL statement was added (`tests/test_assist_api.py`'s
+  counts). The other task, on Review for another reason, shows no question for it and an answer there is `Stale`. Before, one undirected
+  question put two cards on Review. A `part_of`, `waits_on` or `same_as` suggestion is asked on both cards as before. Tests:
+  `tests/test_link_question_rule.py::test_has_step_and_frees_stage_the_row_on_the_other_task`, `::test_an_answer_settles_the_one_card_that_asks`,
+  `::test_a_second_way_replaces_the_first_across_tasks`, `::test_a_way_on_an_answered_suggestion_is_stale`,
+  `::test_a_reverse_way_that_cannot_be_written_behaves_as_step_does`, `::test_asks_here_is_false_only_on_the_other_end_of_a_kind_any_suggestion`,
+  `::test_a_kind_any_suggestion_is_asked_on_its_own_card_only`, `::test_the_other_task_on_review_for_another_reason_shows_no_question`,
+  `::test_a_known_kinds_suggestion_is_still_asked_on_both_cards`, `::test_the_reason_text_is_about_the_first_suggestion_asked_here`.
 - **The options of a `part_of`, `waits_on` or `same_as` suggestion, and of an item with none, never gain a key** (2026-11-29;
   `review_pass.options`): they are compared key for key with literals taken from the code before the change, alone, all four on one card and
   with `link:<E>` staged. The recordings (`tests/golden/`, `tests/frozen/`) hold no kind-`any` suggestion, which is why the new options

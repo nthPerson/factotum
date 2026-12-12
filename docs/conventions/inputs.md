@@ -87,6 +87,17 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
   links, `Task-N` and addresses, so History's Undo is the safety net. A text over `ripple.TEXT_CAP` (1500) is
   shown cut and is never rewritten (review 2026-11-11: the rewrite replaced the whole text with what was built
   from its first 1500 characters); its ripple is the dated note (`ripple.TOO_LONG`).
+- **A ripple's note names the changed task the noted task is linked to** (2026-12-11; `ripple.apply`'s `heading`): "Ripple from Task-N" names
+  the first task of the run's `from` that the noted task is one link away from by `_neighbour_links` (another step of the changed task's goal
+  included), else the run's first. It named the run's first changed task for every note, so a task linked only to the second read "Ripple from
+  Task-<first>" and the text detector suggested a link nobody made. The batch's `cause` (`from`, …), the run's log line and `since` are about the
+  whole run and unchanged. `relations.annotate`'s `changed.by` (Review's "A linked task changed (Task-N)") still reads the cause's first `from`:
+  left as it is, outside this fix. Test: `tests/test_stage5_run.py::test_a_note_names_the_changed_task_it_is_linked_to`.
+- **The text detector never reads a ripple's own note** (2026-12-11; `suggestions.refs_in`, `_RIPPLE_NOTE`, bounded, matched at the start of
+  the casefolded line): a dated "YYYY-MM-DD: Ripple from Task-N" line, with a reason, none, or `ripple.WITHHELD`, yields no reference, neither the
+  heading's task nor any task the model's reason names (a model wrote them, not the owner). An undated "ripple from Task-N" the owner typed, and
+  every other line, is read as before. Tests: `tests/test_stage7_detect.py::test_a_ripples_own_note_is_not_read_as_the_owners_reference`,
+  `::test_a_task_whose_text_holds_only_a_ripple_note_gets_no_suggestion`.
 - **The trigger's subject prefix is a list, and a Plaud mail it passes over is logged** (2026-12-10): Plaud renamed its
   mail from `[Plaud-AutoFlow] …` to `[Plaud] …`, and the trigger passed eight recordings over in silence while the
   watermark moved on (they are never looked at again). `plaud.subject_prefixes` reads a string or a list, longest first,

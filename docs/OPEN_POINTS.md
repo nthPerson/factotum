@@ -602,3 +602,15 @@ the owner's open questions and the paid checks still to run. Newest stage last.
   - Possible later date bombs, not confirmed: `tests/test_review_order.py` (the back tests),
     `tests/test_aloud_session.py::test_a_failing_hook_never_fails_the_route`, the `GET /api/review` tests of `tests/test_review_followups_tag.py`.
   - The ops skill changed (`skills/factotum-ops/SKILL.md`, ntfy): its zip must be uploaded again (SETUP §18).
+
+## The suggested link that kept coming back (fixed 2026-12-11, branch `link-loop`, the server's part)
+
+- **A known kind's Keep still leaves its link waiting**: Keep leaves only a kind-`any` suggested link unlinked (`review_decide.KEEP_SETTLES`),
+  because a Keep on the goal end of a `part_of` suggestion is step 67 of the golden walk (`tests/golden/review_walk.json`), and Keep settling
+  it would change that step (the answer's keys gain `e:5`, the pass's staged count 18 to 19, the two link options marked staged, the tray). A
+  kept `part_of`, `waits_on` or `same_as` card still comes back after the Apply until Link or Not related; extending the rule needs a
+  deliberate re-recording, the owner's decision.
+- **Review's "A linked task changed (Task-N)" still names the ripple run's first changed task** (`relations.annotate`'s `changed.by`, from
+  the cause's first `from`): the note now names the right task, the card's line may not. Left as it is: outside the four approved fixes.
+- **Notes written before the fix** keep their old heading; the detector no longer reads any ripple note, so they make no new suggestion, but
+  a suggestion one already made stays pending until answered.

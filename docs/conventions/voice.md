@@ -355,7 +355,9 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
   step of <other>." (and "making <other> a step of it", "wait on"), read from the row through `spoken.change` with `own` the card's task, and marks the answer as data (the other task's name). A known kind's `link`, `same`,
   `merge`, `not_related` keep today's words ("Linked."). Tests: `tests/test_link_question_voice.py::test_link_it_on_kind_any_asks_which_way_and_the_next_words_decide`, `::test_each_way_is_said_back_with_its_direction`,
   `::test_a_known_kinds_link_and_the_same_task_say_todays_words`, `::test_change_in_words_without_own_is_as_before_and_with_own_says_the_direction`, `::test_the_new_words_pass_the_spoken_checks`.
-- **Keep says "Kept. The suggested link still waits, so it comes back." only on a card whose unanswered suggestion is of kind `any`** (2026-11-29; `review_mcp.SAID["kept_link"]`, `_link_waits`): said on a known kind's
-  card it changed a recorded answer in the golden walk (step 131, Keep on a `part_of` card), so the spoken line is kind `any` only; the page's Keep toast and line cover every kind (`page.md`). The guide lists "link it",
-  "not related" and "the other is a step of this one" in the matcher state "review link". Tests: `tests/test_link_question_voice.py::test_keep_on_a_link_card_says_the_link_still_waits`,
+- **Keep says "Kept, and not linked to the other task." only on a card whose unanswered suggestion is of kind `any`** (2026-11-29, reworded 2026-12-11
+  when Keep came to leave such a link unlinked, `review.md`; `review_mcp.SAID["kept_unlinked"]`, `_keep_unlinks`; it was `kept_link`, "Kept. The suggested
+  link still waits, so it comes back."): said on a known kind's card it changed a recorded answer in the golden walk (step 131, Keep on a `part_of` card),
+  so the spoken line is kind `any` only, and a known kind's Keep still leaves its link waiting. The guide lists "link it",
+  "not related" and "the other is a step of this one" in the matcher state "review link". Tests: `tests/test_link_question_voice.py::test_keep_on_a_link_card_says_it_is_left_unlinked`,
   `::test_the_guide_lists_the_link_cards_answers`, `::test_what_are_the_options_names_link_first_then_the_ways`.

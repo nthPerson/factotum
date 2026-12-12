@@ -1014,10 +1014,14 @@ Back only a decision does; Pin, Long-term or an answer there leave the cursor wh
 back) puts the item in front. An item is *waiting*, *passed* (left with Next), *decided* (a tray row decides it,
 or this pass's Apply wrote its decision), *answered* (no decision, but every reason it has is answered in the tray:
 its link suggestions linked or judged, its thread, Slack, planner or ripple evidence judged) or *gone* (it left
-the queue with no decision here; skipped by every move). Keep on a task whose reason is a suggested link does not
-answer the suggestion, so after the Apply it is back, undecided. A suggested link whose kind is not known is asked
-above the note box and the decisions (Link…, then the five ways `step`, `has_step`, `waits`, `frees`, `same`; Not
-related), and `has_step` / `frees` stage the link on the other task, so either card answers both. `lifecycle.review_cap` (15, minimum 5) is no
+the queue with no decision here; skipped by every move). Keep on a task whose reason is a suggested link of a known kind
+(`part_of`, `waits_on`, `same_as`) does not answer the suggestion, so after the Apply it is back, undecided; Keep on a
+suggested link whose kind is not known leaves it unlinked (since 2026-12-11, the owner's decision: `review_decide.KEEP_SETTLES`
+stages Not related's dismissal beside the Keep, labelled "not linked to Task-N", deciding the item). A suggested link whose
+kind is not known is asked on ONE card, the card of the task its row lives on (`relations.asks_here`, 2026-12-11; the other
+task's badges and opened view still show it), above the note box and the decisions (Link…, then the five ways `step`,
+`has_step`, `waits`, `frees`, `same`; Not related), and `has_step` / `frees` stage the link on the other task, so that one
+card says which way the two are linked. `lifecycle.review_cap` (15, minimum 5) is no
 longer a page size but **items per sitting**: after that many arrivals the pass stops at a checkpoint (Keep going ·
 Apply and stop · Finish for now). A pass ends `applied` when an Apply leaves nothing undecided, `finished` on
 Finish for now, `replaced` by Start again, `another_day` when found the next Review's day; ending never touches
@@ -2896,6 +2900,9 @@ with source `ripple`, through `batches.apply` with `expect` set to the text the 
 edited by hand meanwhile is skipped with the usual reason; a task closed or merged meanwhile is left alone.
 A rewrite that loses something (empty, too long, or it drops a web address, written with `https://` or without, an email address or a `Task-N` the old text had)
 is refused and becomes an `add_note` ("Ripple from Task-N: why"), dated by the server, in the same batch;
+Task-N is the first changed task of the run that the noted task is one link away from (a goal's other step included;
+since 2026-12-11, before always the run's first changed task), and the link detector never reads such a dated line as
+the owner naming a task (`suggestions.refs_in`);
 so does any rewrite of a text the run was shown cut (over 1500 characters: a rewrite would replace the whole
 text with what was built from its first part), History's line saying "the text is too long to rewrite safely,
 so a note was added";
@@ -3693,7 +3700,8 @@ shared person (`plaud_note`, `counterpart`) is provenance and never read. *Text*
 (`\bTask-(\d{1,7})\b`, case-insensitive) in a task's name or text, the first 4,000 characters, at most 10
 references per task; the kind comes from the 60 characters before it on the same line (part of, steps,
 after, waits on, same as, merged into, before, ...) or a list label (`Sub-tasks:`, `Steps:`) earlier on that
-line, else `any`; `#N` and "task 12" are not the form. A `why` is generated ("Task-10's text names Task-20")
+line, else `any`; `#N` and "task 12" are not the form; a ripple's own dated note ("2026-11-01: Ripple from
+Task-N…", `suggestions._RIPPLE_NOTE`) is a model's words and yields no reference at all (2026-12-11). A `why` is generated ("Task-10's text names Task-20")
 and never quotes the task's text. **One card per unordered pair, ever** (`suggestions.why_not`): a pair with any
 `link_suggestion` row (pending or judged, either order, any signal) or any `relations` row (active or removed)
 is never suggested again, so a dismissed, linked or unlinked pair stays decided.
