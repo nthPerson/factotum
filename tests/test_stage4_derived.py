@@ -69,6 +69,38 @@ def test_annotate_is_safe_against_a_loop_in_old_data_and_stops_at_five_hops(conn
     assert by[21]["needed_by"] is None and by[20]["needed_by"] is None                                             # 6 and 7
 
 
+def test_changed_names_the_changed_task_this_one_is_linked_to(conn):
+    """A ripple run over several changed tasks: the card names the one this task is one link away from (another step
+    of that task's goal included), not the run's first (2026-12-11: a task linked only to the second read the first)."""
+    for i in range(1, 9):
+        mk(conn, i)
+    link(conn, 1, 3, "waits_on")                                  # 1 is linked to 3 only, the run's second changed task
+    link(conn, 4, 6, "part_of"); link(conn, 5, 6, "part_of")      # 4 is another step of 5's goal
+    link(conn, 7, 2, "waits_on"); link(conn, 7, 3, "waits_on")    # 7 is linked to two of them: the first in the run's order
+    note = lambda tid: {"op": "set", "task_id": tid, "fields": {"context": f"news for {tid}"}}    # noqa: E731
+    batches.apply(conn, [note(1), note(4), note(7), note(8)], "ripple", TODAY, cause={"kind": "ripple", "from": [2, 3, 5], "run": 1})
+    by = {tid: (rel["changed"] or {}).get("by") for tid, rel in _rel(conn).items()}
+    assert (by[1], by[4], by[7]) == (3, 5, 2)
+    assert by[8] == 2                                             # linked to none of them: the run's first, as before
+    assert lifecycle.reason_texts({"rel": _rel(conn)[1]}, ["linked_changed"]) == {"linked_changed": "A linked task changed (Task-3)"}
+
+
+def test_one_link_away_is_the_ripples_own_neighbourhood(conn):
+    """`relations.one_link_away` (what the card's line reads) and `ripple._neighbour_links` (what the note's heading
+    reads) name the same tasks for every kind of link, both ways."""
+    from factotum import ripple
+    for i in range(1, 10):
+        mk(conn, i)
+    link(conn, 1, 2, "waits_on"); link(conn, 3, 1, "waits_on"); link(conn, 1, 4, "part_of"); link(conn, 5, 4, "part_of")
+    link(conn, 6, 4, "part_of"); link(conn, 8, 9, "waits_on")
+    assert batches.apply(conn, [{"op": "merge", "task_id": 7, "fields": {"into": 8}}], "ui", TODAY)["applied"] == 1
+    rels = rows(conn, "SELECT id, src, dst, kind FROM relations WHERE removed_at IS NULL ORDER BY id")
+    assert {r["kind"] for r in rels} == {"waits_on", "part_of", "same_as"} and len(rels) == 7
+    for c in range(1, 10):
+        assert relations.one_link_away(rels, c) - {c} == {n for n, _ in ripple._neighbour_links(conn, [c])} - {c}, c
+    assert relations.one_link_away(rels, 1) - {1} == {2, 3, 4, 5, 6}
+
+
 def test_changed_names_the_task_whose_batch_touched_this_one_since_last_seen(conn):
     mk(conn, 1); mk(conn, 5)
     res = batches.apply(conn, [{"op": "set", "task_id": 1, "fields": {"context": "the data arrived"}}], "ripple", TODAY, cause={"kind": "ripple", "from": [5], "run": 1})

@@ -610,8 +610,8 @@ the owner's open questions and the paid checks still to run. Newest stage last.
   it would change that step (the answer's keys gain `e:5`, the pass's staged count 18 to 19, the two link options marked staged, the tray). A
   kept `part_of`, `waits_on` or `same_as` card still comes back after the Apply until Link or Not related; extending the rule needs a
   deliberate re-recording, the owner's decision.
-- **Review's "A linked task changed (Task-N)" still names the ripple run's first changed task** (`relations.annotate`'s `changed.by`, from
-  the cause's first `from`): the note now names the right task, the card's line may not. Left as it is: outside the four approved fixes.
+- **Settled 2026-12-11, at the owner's order: Review's "A linked task changed (Task-N)" named the ripple run's first changed task.** The
+  card's line and its "Since you last looked" now name the changed tasks the card's task is linked to (`docs/conventions/inputs.md`).
 - **Notes written before the fix** keep their old heading; the detector no longer reads any ripple note, so they make no new suggestion, but
   a suggestion one already made stays pending until answered.
 - **A clock test failed once in the whole run before this release** (a finding, not fixed):

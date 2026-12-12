@@ -334,6 +334,26 @@ def _ripple_on_two(client) -> int:
     return out["batch_id"]
 
 
+def test_review_names_only_the_changed_tasks_the_card_is_linked_to(cfg, tmp_path):
+    """One ripple run over two changed tasks: a card linked to the second says "A linked task changed (Task-3)" and
+    its "Since you last looked" lists Task-3 alone (2026-12-11: both named the run's first changed task)."""
+    client = TestClient(create_app(cfg, db_path=str(tmp_path / "a.db")))
+    c = client.app.state.conn
+    mk(c, 1, name="Ask the chair"); mk(c, 3, name="Book the room"); mk(c, 2, context="Old"); mk(c, 4, context="Older")
+    link(c, 2, 3, "waits_on"); link(c, 4, 1, "waits_on")
+    client.post("/api/batches/apply", json={"source": "ui", "changes": [{"op": "done", "task_id": 1}, {"op": "done", "task_id": 3}]})
+    b = ripple.bundle(c, C.load(FIXTURE), [1, 3], TODAY)
+    assert b["from"] == [1, 3]
+    ripple.apply(c, {}, b, ripple.parse({"ripples": [entry(2, context="The room is booked.", why="Task-3 settled it"),
+                                                     entry(4, context="The chair answered.", why="Task-1 settled it")]}, b), None, TODAY)
+    items = {i["task"]["id"]: i for i in client.get("/api/review").json()["items"]}
+    assert items[2]["texts"]["linked_changed"] == "A linked task changed (Task-3)" and [x["id"] for x in items[2]["since"]["by"]] == [3]
+    assert items[4]["texts"]["linked_changed"] == "A linked task changed (Task-1)" and [x["id"] for x in items[4]["since"]["by"]] == [1]
+    batches.apply(c, [{"op": "unlink", "task_id": 2, "fields": {"kind": "waits_on", "other": 3}}], "ui", TODAY)
+    item = next(i for i in client.get("/api/review").json()["items"] if i["task"]["id"] == 2)       # linked to neither now: the whole run, as before
+    assert item["texts"]["linked_changed"] == "A linked task changed (Task-1)" and [x["id"] for x in item["since"]["by"]] == [1, 3]
+
+
 def test_review_says_what_the_linked_task_did_and_what_the_ripple_wrote(cfg, tmp_path):
     client = TestClient(create_app(cfg, db_path=str(tmp_path / "a.db")))
     r = _ripple_on_two(client)

@@ -3642,7 +3642,8 @@ Done never waits on it. After an Apply that queued a ripple the page asks `GET /
 only while a scheduler runs, the page is visible and one is pending (at most 10 minutes), then says "N
 linked tasks brought up to date" with See changes and Undo. A Review card a ripple changed shows, under
 "Since you last looked", what the linked task did (with its outcome) and that its text was brought up to
-date, with See what changed and Undo; a ripple's proposal reads "Ripple suggests" with Accept and Dismiss.
+date, with See what changed and Undo (of a run over several changed tasks, the card's "A linked task changed (Task-N)" and this block name
+only the ones its task is one link away from, since 2026-12-11; the whole run when none is); a ripple's proposal reads "Ripple suggests" with Accept and Dismiss.
 History and the Log say when a rewrite became a note and when a ripple's cause was undone. Settings →
 Claude has the Ripples controls and says when ripples wait because this instance runs no scheduler.
 

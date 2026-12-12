@@ -577,7 +577,10 @@ dismissal Not related makes, deciding the item, so Take back and Undo bring it b
 link; it is reversed for kind `any` only, because a Keep on a `part_of` card is in the golden walk's recording (step 67), which is never re-recorded. The voice says
 "Kept, and not linked to the other task." No migration, no setting, no new paid run kind. On the page (branch `link-loop-page`), the suggested link's block gained **Open**, which shows the other task's details inside the card, read-only, and
 turns into Hide; the Keep line says what Keep does for each kind. What it left open: OPEN_POINTS "The suggested link that kept coming back". The deploy is SETUP §18
-"This release: the suggested link that kept coming back".
+"This release: the suggested link that kept coming back". **The same day, at the owner's order, the card's own line**: Review's "A linked task
+changed (Task-N)" and the "Since you last looked" block named the ripple run's first changed task on every card; they name the changed tasks
+the card's task is one link away from, read from the links when the card is read (`relations.annotate`, `relations.one_link_away`,
+`ripple.since`), and the whole run when none is. Nothing stored, no migration.
 
 **The task-stats design is built out with this stage** (1a, 1f, 1s, 1v, 1b, 1t, 2 and 3). What the design still leaves open is only what OPEN_POINTS lists under each stage, above
 all "Known open points after task stats 3": two figures the design names and does not define (elapsed days for dated deliverables, the catalogue's F5), the reading of the resume's

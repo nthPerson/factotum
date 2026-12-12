@@ -91,8 +91,15 @@ code and, where one exists, the test that pins it. The always-loaded rules are i
   the first task of the run's `from` that the noted task is one link away from by `_neighbour_links` (another step of the changed task's goal
   included), else the run's first. It named the run's first changed task for every note, so a task linked only to the second read "Ripple from
   Task-<first>" and the text detector suggested a link nobody made. The batch's `cause` (`from`, …), the run's log line and `since` are about the
-  whole run and unchanged. `relations.annotate`'s `changed.by` (Review's "A linked task changed (Task-N)") still reads the cause's first `from`:
-  left as it is, outside this fix. Test: `tests/test_stage5_run.py::test_a_note_names_the_changed_task_it_is_linked_to`.
+  whole run and unchanged; what a card says of the run is the next bullet. Test: `tests/test_stage5_run.py::test_a_note_names_the_changed_task_it_is_linked_to`.
+- **A card a ripple changed names the changed tasks its task is linked to** (2026-12-11, at the owner's order; `relations.annotate`'s
+  `changed.by` through `_cause_from` and `relations.one_link_away`; `ripple.since`'s `by`): Review's "A linked task changed (Task-N)" names the
+  first task of the cause's `from` the card's task is one link away from, and "Since you last looked" lists only those tasks, both by the
+  links as they are when the card is read (so a card made before the fix is right too); when none is linked now, the run's first and the
+  whole run, as before. Both named the run's first changed task for every card. The batch's `cause` is not changed and nothing is stored.
+  `one_link_away` reads the links `annotate` already holds and must name the same tasks as `ripple._neighbour_links`. Tests:
+  `tests/test_stage4_derived.py::test_changed_names_the_changed_task_this_one_is_linked_to`,
+  `::test_one_link_away_is_the_ripples_own_neighbourhood`, `tests/test_stage5.py::test_review_names_only_the_changed_tasks_the_card_is_linked_to`.
 - **The text detector never reads a ripple's own note** (2026-12-11; `suggestions.refs_in`, `_RIPPLE_NOTE`, bounded, matched at the start of
   the casefolded line): a dated "YYYY-MM-DD: Ripple from Task-N" line, with a reason, none, or `ripple.WITHHELD`, yields no reference, neither the
   heading's task nor any task the model's reason names (a model wrote them, not the owner). An undated "ripple from Task-N" the owner typed, and

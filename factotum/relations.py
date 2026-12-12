@@ -308,14 +308,35 @@ def change_value(rel: dict, task_id: int, other_name: str | None) -> dict:
 
 # --- derived facts (design §7.1): one step in front of scoring and the lifecycle -------------------
 
-def _cause_from(cause_json: str | None) -> int | None:
-    """The first id of a batch cause's `from`, or None."""
+def one_link_away(rels: list[dict], c: int) -> set[int]:
+    """The tasks one link away from `c` among the active links `rels` (rows of src, dst, kind): the other end of each
+    of its links and the other steps of its goal. The same tasks as `ripple._neighbour_links`, read from memory."""
+    out: set[int] = set()
+    goals: set[int] = set()
+    for r in rels:
+        if r["src"] == c:
+            out.add(r["dst"])
+            if r["kind"] == "part_of":
+                goals.add(r["dst"])
+        elif r["dst"] == c:
+            out.add(r["src"])
+    out.update(r["src"] for r in rels if r["kind"] == "part_of" and r["dst"] in goals)
+    return out
+
+
+def _cause_from(cause_json: str | None, linked=None) -> int | None:
+    """The id of a batch cause's `from` that a card names: the first one `linked(id)` says yes to (the changed task
+    the card's task is one link away from, 2026-12-11), else the first id; None when there is none."""
     try:
         cause = json.loads(cause_json or "")
     except (TypeError, ValueError):
         return None
     src = cause.get("from") if isinstance(cause, dict) else None
     first = src[0] if isinstance(src, list) and src else None
+    if linked is not None and isinstance(src, list):
+        for c in src:
+            if type(c) is int and linked(c):
+                return c
     return first if type(first) is int else None
 
 
@@ -375,12 +396,19 @@ def annotate(db: Db, tasks: list[dict], cfg: dict | None = None) -> list[dict]:
             cands.append((hard_due(g), g, "goal"))
         return min(cands) if cands else None
 
+    nears: dict[int, set[int]] = {}          # a changed task → the tasks one link away from it now (read when a card needs it)
+
+    def near(c: int) -> set[int]:
+        if c not in nears:
+            nears[c] = one_link_away(rels, c)
+        return nears[c]
+
     changed: dict[int, dict] = {}            # only a ripple's batch (source RIPPLE_SOURCE) is a linked task's doing; a tray
     for r in db.execute(                     # Apply's or a card's cause names who applied it
             "SELECT c.task_id, b.id, b.applied_at, b.cause_json FROM changes c JOIN batches b ON b.id = c.batch_id JOIN tasks t ON t.id = c.task_id "
             "WHERE b.source = ? AND b.cause_json IS NOT NULL AND b.undone_at IS NULL AND c.task_id IN (SELECT value FROM json_each(?)) "
             "AND (t.neighbours_seen_at IS NULL OR b.applied_at > t.neighbours_seen_at) ORDER BY b.id", (RIPPLE_SOURCE, json.dumps(ids))):
-        changed[r["task_id"]] = {"by": _cause_from(r["cause_json"]), "at": r["applied_at"], "batch_id": r["id"]}
+        changed[r["task_id"]] = {"by": _cause_from(r["cause_json"], lambda c, t=r["task_id"]: t in near(c)), "at": r["applied_at"], "batch_id": r["id"]}
     sugg = pending_suggestions(db, set(ids))
     shown = shown_ids(db)
     if shown is not None:                      # today's few (the daily cap); a filing suggestion always shows

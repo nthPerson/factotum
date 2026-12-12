@@ -1105,8 +1105,10 @@ def since(conn: sqlite3.Connection, task_id: int, changed: dict | None) -> dict 
     cause = _load(row["cause_json"]) if row else None
     if not isinstance(cause, dict) or cause.get("kind") != RUN_KIND:
         return None
+    src = [f for f in cause.get("from") or [] if type(f) is int]
+    linked = [f for f in src if any(nid == task_id for nid, _ in _neighbour_links(conn, [f]))]
     by = []
-    for fid in cause.get("from") or []:
+    for fid in linked or src:                                # the changed tasks this card is linked to now; the whole run when none is
         t = get_task(conn, fid)
         if not t:
             continue
