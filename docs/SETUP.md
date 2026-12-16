@@ -3791,6 +3791,54 @@ line pinned to `ed2941513115ed087fb789a5f7bace92833e3d3d`, fast-forward from `dd
 the page answered 200 under a new PID with `NRestarts` one higher (2 to 3), `active`, the same PID after 20 s; "Application startup
 complete", no `Traceback`; version 3; the eight routes 200; the served `app.js` unchanged.
 
+**This release: every calendar of every Google account (built 2026-12-15, branch `calendar-accounts`; deployed 2026-12-15 at 17:25 PST as `da09a8b`, at the owner's order).**
+The owner reported events of his university calendar missing from the Calendar tab. The cause: `gcal.events` read ONE calendar
+(`calendar_id`) with ONE Google sign-in, and that sign-in is another of his accounts (asked of Google with the stored token: its calendar
+list holds its own calendar and a holiday calendar, nothing else). The fix is §6 step 9 and SPEC §6 "More than one Google account, more than
+one calendar": `sources.calendar.more_accounts`, `sources.calendar.every_calendar`, `google-auth --account NAME`, `calendar-check --calendars`
+(`factotum/gcal.py`, `factotum/__main__.py`; `docs/conventions/inputs.md`). **What ships:** code, the three YAML files, `.gitignore`
+(`config/google-token*.json`); the page is unchanged. **No migration**: no table, no column, `PRAGMA user_version` stays 3; one new setting,
+`state.calendar.signed_in`, written only once a further account has been read. **No Settings key, no paid run kind, no skill or prompt
+changed.** The owner's `config/factotum.yaml` gained `every_calendar: true` and two `more_accounts` entries at the deploy (his file as it
+was is beside the database backup).
+
+**Before the deploy, as seen.** The whole suite on the reviewed commit: 7454 passed, 2 skipped (`-n 8`, 13 minutes). One reviewer read the
+change; its findings were fixed before the commit (every sign-in's own calendar read before anyone's other calendars; a token file gone
+after it was read is a failure; a calendar id encoded once; a token file compared by its resolved path; `calendar-check --calendars` says
+which calendar cannot be read; one wrong sentence of §6). The new code was run against Google with the owner's main sign-in, read-only
+(keys, types and counts only; the holiday calendar's id holds a `#`). On a backup-API copy, with the two keys as deployed, `keep_job`
+answered "kept 227 events …; 0 removed, 0 pruned; not signed in: …" and the copy went from 203 stored events to 239 with none lost; the
+sweep on the copy did nothing else. No Claude run in flight, no live voice session, no hand-off live; the backup
+`data/backups/factotum-before-calendar-accounts-20261216T012450Z.db`, version 3, `integrity_check` ok.
+
+**The deploy.** No migration, so no stop-first rule: the one guarded line of "The deploy, step by step", pinned to
+`da09a8b9ad8d21a7d3f3bf001593018473547a65`, fast-forward from `ac2066a`; the old main PID ended at 17:25:02 PST on 2026-12-15. As seen:
+14 s later a new PID, `NRestarts` one higher (0 to 1), `active`, the same PID a minute later; "Application startup complete", no
+`Traceback`; version 3; `/api/review`, `/api/review/pass/now`, `/api/tray`, `/api/aloud`, `/api/voice/guide`, `/api/push`, `/api/settings`
+and `/` answer 200, and `/api/calendar` with a span answers 200 (without one it answers 400, as it always did).
+`python -m factotum calendar-check --calendars` named the main sign-in with its two calendars read and the two further accounts as "not
+signed in yet", each with its command; a hand-run `sweep calendar` stored the holiday calendar's events of the next 14 days (203 stored
+events to 205).
+
+**After the deploy** (GETs and one read-only command):
+
+- `systemctl show -p MainPID -p NRestarts -p ActiveState factotum`: a new PID, `NRestarts` one higher, `active`; `journalctl -u factotum -n 30 --no-pager`: "Application startup complete" and no `Traceback`.
+- `PRAGMA user_version` is still `3`; the eight routes above print `200`.
+- `.venv/bin/python -m factotum calendar-check --calendars`: every sign-in, the address it is, each calendar read or left out, none marked CANNOT BE READ.
+
+**Back out** if something is wrong after the start. ONE step FIRST: no Claude run in flight (`ps -eo pid,args | grep '[c]laude -p'`, one
+look). THEN take `every_calendar` and `more_accounts` out of `config/factotum.yaml` (an older build ignores them, so this is tidiness, and
+it is the whole back-out when only the extra calendars are unwanted: the next sweep and the next daily fetch remove their events), then
+`git -C "$CHECKOUT" status --porcelain` (it must print nothing), `git -C "$CHECKOUT" reset --hard ac2066a` (the commit the service ran
+before this release; the record of this release is a documents-only commit above the deployed one and goes with the reset), then end the
+service's main PID on the guarded line. **Nothing is restored**: no table, no column. The old build reads one calendar again and its
+next daily fetch deletes the stored events of the others; `state.calendar.signed_in` is a setting no older build reads.
+
+**FOR THE OWNER, after the deploy.** The fix reads an account only after that account has consented, and consent needs him in a browser:
+§6 step 9, once per further account (`python -m factotum google-auth --account NAME --manual`, the names as in his file). The command ends
+with the wide fetch, so that account's events are on the Calendar tab when it returns. If the account's organisation refuses the app, §6
+step 9's other way (share the calendar with the main account). Until then the daily `calendar_keep` line in the Log ends "; not signed in: …".
+
 ## 19. Notifications from the app
 
 Factotum sends reminders, "Task-N is free now", the evening review nudge and the public page's reminder
