@@ -15,6 +15,8 @@ Moved whole from `CLAUDE.md` on 2026-11-26. `CLAUDE.md` keeps the daily ones.
 .venv/bin/python -m factotum import-notion --new-only --apply # interim: pull rows plaud-sync created since
 .venv/bin/python -m factotum score | review | expire [--apply]
 .venv/bin/python -m factotum tick                  # one scheduler tick now; `brief [--send]`, `calendar-check`, `google-auth`
+.venv/bin/python -m factotum calendar-check --calendars       # each Google sign-in, the address it is, every calendar it reads or leaves out and why; then the next 7 days (migrates, as `calendar-check` does)
+.venv/bin/python -m factotum google-auth --account NAME --manual   # consent for one of sources.calendar.more_accounts (read-only, its own token file); ends with the wide fetch when the calendar is on, so it writes calendar_events
 .venv/bin/python -m factotum sync-file <plaud_id> --dry-run   # a real Claude run (~$0.15) that prints the JSON and writes nothing
 .venv/bin/python -m factotum claude-check | plaud-check       # the headless login; the Plaud CLI and the trigger mailbox
 .venv/bin/python -m factotum mail-check | canvas-check        # Mailbird's accounts vs the monitored ones; Canvas items vs rows

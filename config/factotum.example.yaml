@@ -232,6 +232,12 @@ sources:
     sweep_minutes: 30           # Settings → Inputs: how often passed events are checked and the look-ahead refreshed
     keep_days_back: 90          # file only: how many days back the Calendar tab's events are kept (one wide fetch a day)
     keep_days_ahead: 370        # file only: how many days ahead
+    every_calendar: false       # file only. true = for each Google sign-in, its own calendar AND every other calendar ticked in Google Calendar's
+                                # list (a shared one, a group's, holidays) are read; untick one there to leave it out. false = one calendar a sign-in
+    more_accounts: []           # file only. Further Google accounts whose calendars are read too (never written), each with a token file of its own:
+                                #   more_accounts:
+                                #     - { name: school, token_file: config/google-token-school.json }
+                                # then consent once per account: python -m factotum google-auth --account school --manual   (docs/SETUP.md §6)
 
 sinks:
   notion_notes:                 # one Notion page per recording (§5); NOTION_TOKEN in .env

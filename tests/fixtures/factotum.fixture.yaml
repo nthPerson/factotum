@@ -255,6 +255,8 @@ sources:
     sweep_minutes: 30             # how often passed events are checked and the look-ahead refreshed
     keep_days_back: 90            # file only: how many days back the Calendar tab's events are kept (one wide fetch a day)
     keep_days_ahead: 370          # file only: how many days ahead
+    every_calendar: false         # file only: every calendar ticked in Google Calendar's list, for each sign-in
+    more_accounts: []             # file only: further Google sign-ins, each { name, token_file }
 
 sinks:
   notion_notes:

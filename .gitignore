@@ -4,6 +4,7 @@ config/factotum.yaml
 push-keys.json
 config/google-credentials.json
 config/google-token.json
+config/google-token*.json
 
 # runtime
 data/

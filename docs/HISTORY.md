@@ -582,6 +582,16 @@ changed (Task-N)" and the "Since you last looked" block named the ripple run's f
 the card's task is one link away from, read from the links when the card is read (`relations.annotate`, `relations.one_link_away`,
 `ripple.since`), and the whole run when none is. Nothing stored, no migration.
 
+**Every calendar of every Google account** (built 2026-12-15, branch `calendar-accounts`, at the owner's report). Events on the owner's university
+calendar were not on the Calendar tab. The cause was the design, not a fault: `gcal.events` read one calendar with one token, the token was
+another of his Google accounts, and nothing anywhere said that a calendar he uses was not being read. Now the file names further sign-ins
+(`sources.calendar.more_accounts`, each read-only with a token file of its own, consented with `google-auth --account NAME`) and
+`sources.calendar.every_calendar: true` reads every calendar ticked in Google Calendar's list for each of them; the answers are one list, one
+event once; a failing sign-in stops the whole fetch so `store` never deletes what it could not answer, and one that has not consented is
+named in the Log every day; `calendar-check --calendars` shows what each sign-in reads and leaves out. No migration, no Settings key, nothing
+on the page, no paid run. SPEC §6 "More than one Google account, more than one calendar"; `docs/conventions/inputs.md`; SETUP §6 step 9 and
+§18. What it left open: OPEN_POINTS "Every calendar of every Google account".
+
 **The task-stats design is built out with this stage** (1a, 1f, 1s, 1v, 1b, 1t, 2 and 3). What the design still leaves open is only what OPEN_POINTS lists under each stage, above
 all "Known open points after task stats 3": two figures the design names and does not define (elapsed days for dated deliverables, the catalogue's F5), the reading of the resume's
 floors for large tasks, no egress row for the export, and what was not rehearsed.

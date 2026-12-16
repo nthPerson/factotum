@@ -92,7 +92,7 @@ sources:
   mail:     { enabled: false, suggest: { enabled: false } }
   slack:    { enabled: false }
   discord:  { enabled: false }
-  calendar: { enabled: false, keep_days_back: 90, keep_days_ahead: 370 }
+  calendar: { enabled: false, keep_days_back: 90, keep_days_ahead: 370, every_calendar: false, more_accounts: [] }
 
 sinks:
   notion_notes:        { enabled: false }

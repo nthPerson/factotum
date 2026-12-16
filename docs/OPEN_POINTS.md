@@ -618,3 +618,27 @@ the owner's open questions and the paid checks still to run. Newest stage last.
   `tests/test_aloud_session.py::test_a_question_reads_across_a_clock_that_steps_ahead[-599-True]` failed in the parallel run on the reviewed
   commit and passed alone. It reads the real clock twice, 599 s against a limit of 600 s, so a step of the machine's clock between the two
   reads fails it; neither the test nor `factotum/aloud/` was touched by the release. The fix is to hold the clock still in the test.
+
+## Every calendar of every Google account (built 2026-12-15, branch `calendar-accounts`)
+
+- **Each further account needs the owner's own consent**, once, in a browser (`python -m factotum google-auth --account NAME --manual`); until
+  then it is passed over and the daily `calendar_keep` line names it. An organisation may refuse the app; SETUP §6 step 9 gives the other way
+  (share the calendar with the main account). Neither was rehearsed against a real second account before the deploy: the fake Google of
+  `tests/test_calendar_accounts.py` was checked against one live response of the main account only (the calendar list's keys and types, and a
+  calendar id holding a `#`).
+- **The recording run still looks for an event already there on the main calendar alone** (`sync_file._calendar_writer` calls
+  `gcal.fetch_events` with the main token): a meeting a recording names that is already on another account's calendar is created again on the
+  main one, and the Calendar tab then draws both. Reading every account there would make a failing further sign-in stop event creation; not decided.
+- **An event does not say which calendar or account it is from** (no column, nothing on the page), and holidays and other subscribed
+  calendars are ordinary events to the brief, the planner and the summary once `every_calendar` is on. A per-calendar switch, a color or a
+  label would need a column and page work.
+- **The two keys are file only**: no control on Settings, and `python -m factotum effective` does not list them (as `keep_days_back`).
+- **A failing further sign-in stops the whole calendar** (on purpose, conventions/inputs.md). If that proves too strict in use, the change is
+  in `gcal.store` first (delete only what the answering accounts could have returned), which needs the account kept with each stored event.
+- **The same event on two calendars keeps the earlier sign-in's answer** (`self_status`): an invitation accepted with one address and not
+  answered with the other reads as the first sign-in's.
+- **The commands are pinned by their source text only** (`tests/test_calendar_accounts.py::test_the_commands_take_an_account_and_list_the_calendars`):
+  no test runs `google-auth --account` or `calendar-check --calendars`; `calendar-check --calendars` was run by hand against the owner's
+  main account at the deploy. `authorize` with a further account (the consent itself, its one scope) has no test and no rehearsal.
+- **A file with neither key still raises httpx's own error**, whose text holds the URL and so the configured `calendar_id` (as it always
+  did; `gcal._why` shortens it only on the path with more than one calendar).

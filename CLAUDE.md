@@ -43,6 +43,7 @@ One line per feature; the story of each stage is `docs/HISTORY.md`, what each le
 - **The December backlog round** (2026-12-11): ntfy removed, runs cut by a restart recorded, the target fixed before reading and the app's own voice (`…/2026-12-02-named-task-after-reading-design.md` §7), the rename read-back.
 - **The suggested link that kept coming back** (2026-12-11): asked on one card, Keep leaves a link of no known kind unlinked, Open on its block
   (`docs/conventions/review.md`; SETUP §18).
+- **Every calendar of every Google account** (2026-12-15): `sources.calendar.more_accounts`, `every_calendar` (`docs/conventions/inputs.md`; SETUP §6 step 9).
 
 ## Before you touch an area, read its conventions
 

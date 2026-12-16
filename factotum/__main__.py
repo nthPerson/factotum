@@ -8,8 +8,8 @@
     python -m factotum expire [--apply] # fade / lapse what is due to expire (only rows Review has shown)
     python -m factotum tick             # run one scheduler tick now (reminders, daily jobs that are due)
     python -m factotum brief [--send]   # print today's brief (text), or send it
-    python -m factotum google-auth [--manual]   # one-time Google consent (docs/SETUP.md §6)
-    python -m factotum calendar-check   # print the next 7 days of events
+    python -m factotum google-auth [--manual] [--account NAME]   # one-time Google consent (docs/SETUP.md §6); NAME is one of sources.calendar.more_accounts
+    python -m factotum calendar-check [--calendars]   # print the next 7 days of events; --calendars: each sign-in and the calendars it reads
     python -m factotum chat "text" [--attach 388 23] [--thread N] [--canned search_mail|draft_reply]   # one chat turn from the terminal
     python -m factotum effective [KEY ...] [--as-before]   # each switch's value and origin; read-only, no secrets
     python -m factotum sweep mail|canvas|calendar|slack|links   # one sweep now
@@ -1432,7 +1432,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--send", action="store_true")
     p = sub.add_parser("google-auth")
     p.add_argument("--manual", action="store_true", help="paste the redirect URL instead of a local callback")
-    sub.add_parser("calendar-check")
+    p.add_argument("--account", help="a further Google account, by its name in sources.calendar.more_accounts (read-only consent, its own token file)")
+    p = sub.add_parser("calendar-check")
+    p.add_argument("--calendars", action="store_true", help="each Google sign-in, the account it is, and every calendar it reads or leaves out")
     p = sub.add_parser("sync-file", help="sync one Plaud recording now (phase 3)")
     p.add_argument("plaud_id", nargs="?", help="recording id (plaud today / plaud search); or give --subject")
     p.add_argument("--subject", help="the Plaud mail subject, located within a day of --received (default today)")
@@ -1662,11 +1664,27 @@ def main(argv: list[str] | None = None) -> int:
         else:
             print(brief.build(conn, ecfg, today)["text"])
     elif a.cmd == "google-auth":
-        from . import gcal
-        path = gcal.authorize(ecfg, manual=a.manual)
+        from . import gcal, reminders
+        try:
+            acct = gcal.account(ecfg, a.account)
+        except RuntimeError as e:
+            raise SystemExit(str(e))
+        path = gcal.authorize(ecfg, manual=a.manual, account=acct)
         print(f"token written to {path}")
-        for e in gcal.events(ecfg, __import__("datetime").datetime.now(), __import__("datetime").datetime.now() + __import__("datetime").timedelta(days=7))[:10]:
-            print(f"  {e['start']:<16} {e['summary'] or '(no title)'}{'  · accepted' if e['self_status'] == 'accepted' else ''}")
+        told = {d["name"]: d for d in gcal.describe(ecfg)}
+        me = told[acct["name"]]
+        print(f"signed in as {me['as'] or '(unknown)'}" + (f"  ({me['error']})" if me["error"] else ""))
+        same = [n for n, d in told.items() if n != acct["name"] and me["as"] and d["as"] == me["as"]]
+        if same:
+            print(f"  that is the same Google account as the sign-in {same[0]}: run this again and pick the other account in the browser")
+        try:
+            for e in gcal.events(ecfg, __import__("datetime").datetime.now(), __import__("datetime").datetime.now() + __import__("datetime").timedelta(days=7))[:10]:
+                print(f"  {e['start']:<16} {e['summary'] or '(no title)'}{'  · accepted' if e['self_status'] == 'accepted' else ''}")
+            if C.get(ecfg, "sources.calendar.enabled", False):
+                print(gcal.keep_job(conn, ecfg, reminders.local_now(ecfg)))   # the wide fetch now, so the Calendar tab need not wait for midnight
+        except RuntimeError as e:
+            conn.rollback()
+            raise SystemExit(f"the token is written, but the calendar could not be read: {e}")
     elif a.cmd == "sync-file":
         from . import sync_file
         if not a.plaud_id and not a.subject:
@@ -1958,6 +1976,16 @@ def main(argv: list[str] | None = None) -> int:
     elif a.cmd == "calendar-check":
         from datetime import datetime, timedelta
         from . import gcal
+        if a.calendars:
+            for d in gcal.describe(ecfg):
+                state = (f"signed in as {d['as'] or '(unknown)'}" if d["signed_in"] else
+                         f"not signed in yet: run `python -m factotum google-auth --account {d['name']} --manual`" if not d["error"] else "cannot sign in")
+                print(f"{d['name']}: {state}" + (f"  ({d['error']})" if d["error"] else ""))
+                for c in d["calendars"]:
+                    print(f"  {'read    ' if c['read'] else 'left out'}  {c['name'] or c['id']}  ({c['why']})"
+                          + (f"  CANNOT BE READ: {c['error']}; untick it in Google Calendar or the whole calendar stays unread" if c.get("error") else ""))
+            if not gcal.every_calendar(ecfg):
+                print("sources.calendar.every_calendar is off: one calendar a sign-in is read")
         evs = gcal.events(ecfg, datetime.now(), datetime.now() + timedelta(days=7))
         for e in evs:
             print(f"  {e['start']:<16} {e['summary'] or '(no title)'}{'  · accepted' if e['self_status'] == 'accepted' else ''}")

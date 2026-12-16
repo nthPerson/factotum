@@ -160,6 +160,42 @@ differently for you, the old names are in brackets. Use the search box at the to
    `config/factotum.yaml`). `sources.calendar.calendar_id: primary` is the calendar of the
    account that consented; another calendar's id is under its Settings → "Integrate calendar".
 
+9. **Every calendar, and your other Google accounts** (2026-12-15; both keys are file only, so they are edited in
+   `config/factotum.yaml` and read at the next service start). Steps 1 to 8 give Factotum ONE Google account and ONE of its
+   calendars. To see everything you see in Google Calendar:
+   - `sources.calendar.every_calendar: true` reads, for each sign-in, its own calendar and every other calendar that is ticked in
+     Google Calendar's list on the left (a calendar shared with you, a group's, holidays). Untick one there to leave it out.
+   - For each further Google account (a university or work account, a second personal one), add it under `more_accounts`, give it
+     a token file of its own, and consent once with that account:
+     ```yaml
+     more_accounts:
+       - { name: school, token_file: config/google-token-school.json }
+     ```
+     ```bash
+     cd ~/factotum && .venv/bin/python -m factotum google-auth --account school --manual
+     ```
+     The flow is step 6's, with ONE permission to tick (reading; a further account is never written to). Pick the right account
+     in the browser: the command ends by printing the address it signed in as, says so when that is the account of another
+     sign-in, and then fetches the events at once (the line "kept N events …"). While the app is in *Testing* (step 7), add the
+     account under Audience → Test users first.
+   - **When the account's organisation refuses the app** (a university or company can stop its accounts from consenting to an
+     unverified app: Google refuses the sign-in with "admin_policy_enforced"): share that calendar with the main account
+     instead. In Google Calendar, signed in as the other account: the calendar's ⋮ → Settings and sharing → Share with specific
+     people → add the main account's address with "See all event details"; accept the mail that arrives at the main account;
+     keep the calendar ticked there. With `every_calendar: true` it is read at the next sweep, and its entry can leave
+     `more_accounts`. A share shows an event marked private with its times alone, so the account's own consent is the better way
+     where it is allowed; with both, the account's own copy of an event is the one kept.
+   - An account that is in the file and has not consented yet is passed over, never an error: the daily Log line of
+     `calendar_keep` ends "; not signed in: NAME" until it has. An account that HAS consented and then fails (a revoked or
+     expired sign-in) stops the whole calendar on purpose, with "Google account NAME: …" in the Log and in the brief, because a
+     calendar that quietly misses one account is worse than one that says it is not being read: run `google-auth --account NAME`
+     again, or take the entry out. The same holds for a token file that is moved or deleted after the account was read ("its
+     token file is gone"): to consent again, run the command again, which writes over the file; do not delete it first.
+
+Check: `.venv/bin/python -m factotum calendar-check --calendars` prints each sign-in, the address it is, and every calendar
+it reads or leaves out with the reason, then the next 7 days of events from all of them. A calendar marked CANNOT BE READ is
+the one that stops the whole fetch: untick it in Google Calendar.
+
 Check: `.venv/bin/python -m factotum calendar-check` prints the next 7 days of events. A
 `401`/`invalid_grant` there means the token expired or was revoked: run `google-auth` again.
 `0 events` in a week that is not empty means you consented with the wrong Google account: the

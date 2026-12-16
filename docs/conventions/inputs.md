@@ -274,3 +274,43 @@ public page; nothing is shown until the owner approves it.
   "middle", "end"), `from` / `to` (that day's own wall clocks) and `starts` / `ends` (the true span) let the page draw it without arithmetic; `start` / `end` stay what the grid draws (null on a later day), and a
   one-day event's item keeps every field it had. Counts count it once a day, so `counts[d]` still equals the day's list. Tests: `tests/test_calendar_route.py::test_a_timed_event_sits_on_every_day_it_covers`,
   `::test_counts_agree_with_the_days` (a three-day timed event), `::test_days_around_midnight_and_the_zone_offset`.
+- **The calendar reads every Google sign-in the file names, and with `every_calendar` every calendar ticked in each** (2026-12-15; `gcal.accounts`,
+  `account`, `unsigned`, `every_calendar`, `calendars`, `events`, `describe`, `whoami`, `READ_SCOPES`, `WHY`, `fetch_events(…, cal=)`): the owner's
+  events on a second Google account never reached the Calendar tab, the brief or the planner, because `events` read ONE calendar (`calendar_id`)
+  with ONE token, and nothing said so. Two file-only keys, each with its literal default in code equal to the example, the starter and the fixture:
+  `sources.calendar.more_accounts` (`[]`; each `{name, token_file}`, a token file of its own, read-only consent with
+  `python -m factotum google-auth --account NAME`) and `sources.calendar.every_calendar` (`false`; only the boolean true is on). A file with
+  neither asks Google exactly what it asked before: one request, one calendar, Google's own order, the main token asked for with the config alone.
+  Otherwise the answers are one list in order of start, and an event two calendars hold is kept once, since `calendar_events.id` is the
+  event's own id: every sign-in's OWN calendar is read before anyone's other calendars (two passes), so of one invitation to two of the
+  owner's addresses the earlier sign-in's copy is kept, and of an event also seen through a calendar shared with another sign-in the copy its
+  own account reads (a share shows a private event with its times alone). With `every_calendar` a sign-in's own calendar is always
+  read and another one when it is ticked in Google Calendar's list (`selected`) and shows more than free or busy; a calendar's id goes into the
+  URL percent-encoded whole and once, however the file writes it (`gcal._cal`, used by `fetch_events` and `create_event`; a holiday
+  calendar's holds a `#`: checked on one live response, keys and types only). Events are created only with
+  the main sign-in, on `calendar_id`. Tests: `tests/test_calendar_accounts.py::test_a_file_without_the_keys_asks_google_what_it_asked_before`,
+  `::test_every_calendar_reads_the_own_calendar_and_each_ticked_one`, `::test_each_sign_in_is_read_with_its_own_token_and_the_answers_are_one_list`,
+  `::test_the_two_keys_are_the_codes_in_the_three_files`, `::test_a_wrong_more_accounts_entry_is_refused_in_words`,
+  `::test_an_accounts_own_copy_wins_over_the_copy_shared_with_another_sign_in`, `::test_a_calendar_id_is_encoded_once_however_the_file_writes_it`.
+- **A sign-in that fails stops the whole fetch; one that has not consented is passed over and named** (2026-12-15; `gcal.events`, `_why`, `unsigned`,
+  `keep_job`'s line): `store` deletes every stored event inside the window that the fetch did not return, so a fetch that answered for some
+  accounts and not for another would delete the other's events. Any failure of any account therefore raises before a write, as
+  `RuntimeError("Google account NAME: …")`: a refused request is its status alone (httpx's own text carries the URL, and the URL a calendar's
+  id, which may be an address), and no calendar's id, name or title is in an error or a log line. The brief then says the calendar is
+  unavailable and why, and the sweep's failed row is in the Log. A further sign-in whose token file does not exist yet is not a failure: it
+  is passed over, and `keep_job`'s daily line ends "; not signed in: NAME" and `calendar-check --calendars` gives the command. Never make a
+  failing account partial without changing `store` first. **A token file that goes away after it was read is a failure too** (`gcal.READ_KEY`
+  `state.calendar.signed_in`, `_gone`, `_note_read`; the review's finding): the two jobs that store record the further sign-ins they read,
+  and raise before the fetch when one of those has no token file, since "passed over" plus `store` would empty that account's events in
+  silence at the next sweep. The setting is written only when it changes, never for a file with no further account; the readers that do
+  not store (the brief, the planner, the connector) still pass such an account over. `calendar-check --calendars` reads one day of every
+  calendar and says which one cannot be read (`describe`'s per-calendar `error`), because the error of a fetch names only the account. Tests: `tests/test_calendar_accounts.py::test_a_sign_in_that_fails_stops_the_whole_fetch_and_nothing_is_deleted`,
+  `::test_a_sign_in_that_has_not_consented_is_passed_over_and_named`, `::test_a_token_that_no_longer_works_names_its_account_and_the_command`,
+  `::test_a_token_file_that_goes_away_after_it_was_read_is_an_error_not_a_quiet_deletion`, `::test_a_calendar_list_that_fails_stops_the_whole_fetch_too`,
+  `::test_a_file_without_further_accounts_writes_no_setting`, `::test_describe_says_what_each_sign_in_reads`.
+- **`google-auth` ends with the wide fetch, and a second sign-in's token is ignored by git** (2026-12-15; `__main__` `google-auth`, `.gitignore`
+  `config/google-token*.json`): after a consent the command prints the address signed in (so a consent given with the wrong Google account is
+  seen at once, and says so when it is the account of another sign-in) and, when the calendar is on, runs `gcal.keep_job`, since the daily
+  wide fetch would otherwise bring an account's events past `days_ahead` only after midnight. It is a hand-run command that writes
+  `calendar_events` through `gcal.store` like `sweep calendar`. Tests: `tests/test_calendar_accounts.py::test_the_commands_take_an_account_and_list_the_calendars`,
+  `::test_the_token_of_another_sign_in_is_not_committed`.

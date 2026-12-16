@@ -2425,6 +2425,26 @@ shared with. Used for: closing Dated tasks on passed, accepted events; creating 
 the planner's 14-day look-ahead. With the provider off, nothing calendar-related runs and the
 Claude runs lose the calendar tools.
 
+**More than one Google account, more than one calendar** (built 2026-12-15; `factotum/gcal.py` `accounts`, `calendars`, `events`, `unsigned`,
+`describe`; `docs/conventions/inputs.md`; tests `tests/test_calendar_accounts.py`). The decision until now was one Google sign-in and one
+calendar (`calendar_id`); the owner's events on another of his Google accounts were therefore never read. The decision now: the calendar is
+everything the owner sees in Google Calendar, across his accounts.
+- **Further sign-ins.** The file-only list `sources.calendar.more_accounts` names further Google accounts, each `{name, token_file}`. Each
+  consents once (`python -m factotum google-auth --account NAME`), to reading only, into a token file of its own. Every reader of events (the
+  sweep, the daily wide fetch, the brief, the planner, the summary, the connector's `calendar_events`) gets all of them through `gcal.events`.
+- **Every ticked calendar.** With the file-only `sources.calendar.every_calendar: true`, each sign-in's own calendar is read and so is every
+  other calendar ticked in its Google Calendar list (a shared one, a group's, holidays), unless it shows only free or busy; unticking a
+  calendar in Google Calendar leaves it out. Off (the default, and what an old file means), one calendar a sign-in.
+- **One list.** An event that two of the owner's calendars hold is kept once; the list is in order of start. Every sign-in's own calendar
+  is read before anyone's other calendars, so the copy kept is the earlier sign-in's own (with that sign-in's answer), and never the
+  thinner copy that a calendar shared with another sign-in shows.
+- **All or nothing.** A sign-in that fails stops the whole fetch before anything is stored, named in the error, so the stored events of an
+  account that could not answer are never deleted; a sign-in that has not consented yet is passed over and named in the daily Log line; one
+  that was read before and whose token file is gone is a failure, not "not yet" (`state.calendar.signed_in`).
+- **Writing is unchanged.** Events are created only with the main sign-in, on `calendar_id`, and the recording run's check for an event
+  already there looks at that calendar alone (OPEN_POINTS).
+- **Nothing on the page, no Settings key, no migration.** The Calendar tab draws what is stored; an event does not say which calendar it is from.
+
 **Calendar events are kept** (built 2026-11-28, the Calendar tab, stage 2; `factotum/gcal.py` `store`, `prune`, `keep_job`, `stored_row`, `_instant`, `KEPT_KEY`; the table is in §4). Before this the sweep kept
 what it fetched in a module-level dict that nothing read, and every reader of events called Google itself; the API must not, so the events are in the database.
 - **The sweep stores.** `gcal.sweep_job` fetches as before (one day back to `days_ahead` ahead, every `sweep_minutes`), then `gcal.store` writes it and the job commits: inside the fetched window a stored
